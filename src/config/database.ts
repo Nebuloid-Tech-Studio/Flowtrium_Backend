@@ -1,0 +1,30 @@
+import { Sequelize } from 'sequelize-typescript';
+import { User } from '../models/user.model';
+import { Project } from '../models/project.model';
+import { OrganizationSetting } from '../models/organization.model';
+import { OrganizationWorkingSchedule } from '../models/organization-working-schedule.model';
+import { OrganizationNonWorkingDay } from '../models/organization-non-working-day.model';
+import { OrganizationHoliday } from '../models/organization-holiday.model';
+import { Role } from '../models/role.model';
+import { Module } from '../models/module.model';
+import { Permission } from '../models/permission.model';
+import { RolePermission } from '../models/role-permission.model';
+
+const sequelize = new Sequelize({
+  dialect: 'postgres',
+  host: process.env.DB_HOST || 'localhost',
+  port: Number(process.env.DB_PORT) || 5432,
+  database: process.env.DB_NAME || 'flowtrium',
+  username: process.env.DB_USER || 'postgres',
+  password: process.env.DB_PASSWORD || 'postgres',
+  models: [User, Project, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission],
+  logging: process.env.NODE_ENV === 'development' ? console.log : false,
+  pool: {
+    max: 10,
+    min: 1,
+    acquire: 30000,
+    idle: 10000,
+  },
+});
+
+export default sequelize;
