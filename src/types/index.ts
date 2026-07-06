@@ -6,6 +6,11 @@ export enum Role {
   EMPLOYEE = 'EMPLOYEE',
 }
 
+export enum UserStatus {
+  ACTIVE = 'ACTIVE',
+  INACTIVE = 'INACTIVE',
+}
+
 export enum AccessLevel {
   NONE = 'NONE',
   VIEW = 'VIEW',
@@ -30,11 +35,19 @@ export interface PaginationQuery {
   search?: string;
 }
 
+export interface UserQuery extends PaginationQuery {
+  roleId?: number;
+  departmentId?: number;
+  status?: string;
+}
+
 export interface SignupBody {
   name: string;
   phoneNumber: string;
   email: string;
   password: string;
+  companyName: string;
+  businessAddress: string;
 }
 
 export interface SigninBody {

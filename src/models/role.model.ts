@@ -11,6 +11,7 @@ import {
 } from 'sequelize-typescript';
 import { OrganizationSetting } from './organization.model';
 import { RolePermission } from './role-permission.model';
+import { User } from './user.model';
 
 @Table({
   tableName: 'roles',
@@ -55,6 +56,9 @@ export class Role extends Model {
 
   @HasMany(() => RolePermission)
   rolePermissions!: RolePermission[];
+
+  @HasMany(() => User)
+  users!: User[];
 
   @CreatedAt
   createdAt!: Date;

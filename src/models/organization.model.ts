@@ -11,6 +11,7 @@ import {
 import { OrganizationWorkingSchedule } from './organization-working-schedule.model';
 import { OrganizationNonWorkingDay } from './organization-non-working-day.model';
 import { OrganizationHoliday } from './organization-holiday.model';
+import { User } from './user.model';
 
 @Table({
   tableName: 'organization_settings',
@@ -69,6 +70,9 @@ export class OrganizationSetting extends Model {
 
   @HasMany(() => OrganizationHoliday)
   holidays!: OrganizationHoliday[];
+
+  @HasMany(() => User)
+  users!: User[];
 
   @CreatedAt
   createdAt!: Date;

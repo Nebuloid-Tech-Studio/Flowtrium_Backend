@@ -2,12 +2,15 @@ import { Request, Response, NextFunction } from 'express';
 import * as authService from '../services/auth.service';
 import { sendSuccess, sendError } from '../utils/response';
 import { AuthRequest } from '../types';
+import { User } from '../models/user.model';
+import { Role } from '../models/role.model';
+import { Department } from '../models/department.model';
 
 export async function signup(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { name, phoneNumber, email, password } = req.body;
-    const tokens = await authService.signup(name, phoneNumber, email, password);
-    sendSuccess(res, tokens, 'Account created successfully', 201);
+    const { name, phoneNumber, email, password, companyName, businessAddress } = req.body;
+    const tokens = await authService.signup(name, phoneNumber, email, password, companyName, businessAddress);
+    sendSuccess(res, tokens, 'Organization created successfully', 201);
   } catch (err) {
     if (err instanceof Error && (err.message === 'Email already registered' || err.message === 'Phone number already registered')) {
       sendError(res, err.message, 409);
@@ -56,9 +59,12 @@ export async function logout(req: AuthRequest, res: Response, next: NextFunction
 
 export async function me(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { User } = await import('../models/user.model');
     const user = await User.findByPk(req.user!.userId, {
       attributes: { exclude: ['password', 'refreshToken'] },
+      include: [
+        { model: Role, attributes: ['id', 'name', 'description'] },
+        { model: Department, attributes: ['id', 'name'] },
+      ],
     });
     sendSuccess(res, user, 'Profile fetched successfully');
   } catch (err) {

@@ -1,21 +1,47 @@
-import { Op } from 'sequelize';
+import { Op, Transaction } from 'sequelize';
 import bcrypt from 'bcryptjs';
+import sequelize from '../config/database';
 import { User } from '../models/user.model';
+import { Role } from '../models/role.model';
 import { OrganizationSetting } from '../models/organization.model';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/jwt';
-import { JwtPayload, TokenResponse } from '../types';
+import { JwtPayload, TokenResponse, Role as RoleEnum } from '../types';
 
 const SALT_ROUNDS = 12;
 
-async function getOrgId(): Promise<string> {
-  const org = await OrganizationSetting.findOne({ attributes: ['id'] });
-  if (!org) {
-    throw new Error('Organization not configured');
+async function getRoleName(roleId: number): Promise<string> {
+  const role = await Role.findByPk(roleId, { attributes: ['name'] });
+  if (!role) {
+    throw new Error('Role not found');
   }
-  return org.id;
+  return role.name.toUpperCase();
 }
 
-export async function signup(name: string, phoneNumber: string, email: string, password: string): Promise<TokenResponse> {
+async function cloneSystemRoles(organizationId: string): Promise<Record<string, number>> {
+  const systemRoles = await Role.findAll({ where: { isSystem: true } });
+  const roleMap: Record<string, number> = {};
+
+  for (const sr of systemRoles) {
+    const cloned = await Role.create({
+      name: sr.name.toUpperCase(),
+      description: sr.description,
+      organizationId,
+      isSystem: false,
+    });
+    roleMap[sr.name.toUpperCase()] = cloned.id;
+  }
+
+  return roleMap;
+}
+
+export async function signup(
+  name: string,
+  phoneNumber: string,
+  email: string,
+  password: string,
+  companyName: string,
+  businessAddress: string,
+): Promise<TokenResponse> {
   const existingEmail = await User.findOne({ where: { email } });
   if (existingEmail) {
     throw new Error('Email already registered');
@@ -27,16 +53,46 @@ export async function signup(name: string, phoneNumber: string, email: string, p
   }
 
   const hashed = await bcrypt.hash(password, SALT_ROUNDS);
-  const user = await User.create({ name, phoneNumber, email, password: hashed, role: 'EMPLOYEE' });
 
-  const orgId = await getOrgId();
-  const payload: JwtPayload = { userId: user.id, email: user.email, role: user.role, orgId };
-  const accessToken = generateAccessToken(payload);
-  const refreshToken = generateRefreshToken(payload);
+  return sequelize.transaction(async (t: Transaction) => {
+    const org = await OrganizationSetting.create(
+      { companyName, businessAddress },
+      { transaction: t },
+    );
 
-  await user.update({ refreshToken });
+    const roleMap = await cloneSystemRoles(org.id);
 
-  return { accessToken, refreshToken };
+    const ownerRoleId = roleMap['OWNER'];
+    if (!ownerRoleId) {
+      throw new Error('Failed to create Owner role');
+    }
+
+    const user = await User.create(
+      {
+        name,
+        phoneNumber,
+        email,
+        password: hashed,
+        organizationId: org.id,
+        roleId: ownerRoleId,
+      },
+      { transaction: t },
+    );
+
+    const payload: JwtPayload = {
+      userId: user.id,
+      email: user.email,
+      role: RoleEnum.OWNER,
+      orgId: org.id,
+    };
+
+    const accessToken = generateAccessToken(payload);
+    const refreshToken = generateRefreshToken(payload);
+
+    await user.update({ refreshToken }, { transaction: t });
+
+    return { accessToken, refreshToken };
+  });
 }
 
 export async function signin(email: string, password: string): Promise<TokenResponse> {
@@ -50,12 +106,19 @@ export async function signin(email: string, password: string): Promise<TokenResp
     throw new Error('Invalid email or password');
   }
 
-  const orgId = await getOrgId();
-  const payload: JwtPayload = { userId: user.id, email: user.email, role: user.role, orgId };
+  const roleName = await getRoleName(user.roleId);
+
+  const payload: JwtPayload = {
+    userId: user.id,
+    email: user.email,
+    role: roleName as RoleEnum,
+    orgId: user.organizationId,
+  };
+
   const accessToken = generateAccessToken(payload);
   const refreshToken = generateRefreshToken(payload);
 
-  await user.update({ refreshToken });
+  await user.update({ refreshToken, lastLogin: new Date() });
 
   return { accessToken, refreshToken };
 }
@@ -73,8 +136,15 @@ export async function refresh(token: string): Promise<TokenResponse> {
     throw new Error('Refresh token revoked');
   }
 
-  const orgId = await getOrgId();
-  const newPayload: JwtPayload = { userId: user.id, email: user.email, role: user.role, orgId };
+  const roleName = await getRoleName(user.roleId);
+
+  const newPayload: JwtPayload = {
+    userId: user.id,
+    email: user.email,
+    role: roleName as RoleEnum,
+    orgId: user.organizationId,
+  };
+
   const accessToken = generateAccessToken(newPayload);
   const refreshToken = generateRefreshToken(newPayload);
 

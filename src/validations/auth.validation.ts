@@ -21,6 +21,16 @@ export const signupValidation = [
     .notEmpty().withMessage('Password is required')
     .isLength({ min: 8, max: 128 }).withMessage('Password must be 8-128 characters')
     .matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/).withMessage('Password must contain uppercase, lowercase, and a number'),
+
+  body('companyName')
+    .trim()
+    .notEmpty().withMessage('Company name is required')
+    .isLength({ min: 2, max: 255 }).withMessage('Company name must be 2-255 characters'),
+
+  body('businessAddress')
+    .trim()
+    .notEmpty().withMessage('Business address is required')
+    .isLength({ max: 2000 }).withMessage('Business address must be at most 2000 characters'),
 ];
 
 export const signinValidation = [

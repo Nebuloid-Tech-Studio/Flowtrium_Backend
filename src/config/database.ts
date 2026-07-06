@@ -9,6 +9,7 @@ import { Role } from '../models/role.model';
 import { Module } from '../models/module.model';
 import { Permission } from '../models/permission.model';
 import { RolePermission } from '../models/role-permission.model';
+import { Department } from '../models/department.model';
 
 const sequelize = new Sequelize({
   dialect: 'postgres',
@@ -17,7 +18,7 @@ const sequelize = new Sequelize({
   database: process.env.DB_NAME || 'flowtrium',
   username: process.env.DB_USER || 'postgres',
   password: process.env.DB_PASSWORD || 'postgres',
-  models: [User, Project, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission],
+  models: [User, Project, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department],
   logging: process.env.NODE_ENV === 'development' ? console.log : false,
   pool: {
     max: 10,
