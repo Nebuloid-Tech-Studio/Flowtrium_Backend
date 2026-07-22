@@ -7,10 +7,15 @@ import {
   UpdatedAt,
   ForeignKey,
   BelongsTo,
+  HasMany,
 } from 'sequelize-typescript';
 import { OrganizationSetting } from './organization.model';
 import { Role } from './role.model';
 import { Department } from './department.model';
+import { ProjectTemplate } from './project-template.model';
+import { ProjectStatus } from './project-status.model';
+import { OrganizationApprovalWorkflow } from './organization-approval-workflow.model';
+import { OrganizationProjectDefault } from './organization-project-default.model';
 
 @Table({
   tableName: 'users',
@@ -23,6 +28,18 @@ export class User extends Model {
     autoIncrement: true,
   })
   id!: number;
+
+  @Column({
+    type: DataType.STRING(100),
+    allowNull: false,
+  })
+  firstName!: string;
+
+  @Column({
+    type: DataType.STRING(100),
+    allowNull: false,
+  })
+  lastName!: string;
 
   @Column({
     type: DataType.STRING(100),
@@ -96,6 +113,22 @@ export class User extends Model {
   avatar!: string | null;
 
   @Column({
+    type: DataType.JSONB,
+    allowNull: true,
+  })
+  skills!: string[] | null;
+
+  @ForeignKey(() => User)
+  @Column({
+    type: DataType.INTEGER,
+    allowNull: true,
+  })
+  createdBy!: number | null;
+
+  @BelongsTo(() => User, 'createdBy')
+  creator!: User | null;
+
+  @Column({
     type: DataType.ENUM('ACTIVE', 'INACTIVE'),
     allowNull: false,
     defaultValue: 'ACTIVE',
@@ -116,6 +149,30 @@ export class User extends Model {
 
   @BelongsTo(() => Department)
   department!: Department;
+
+  @HasMany(() => ProjectTemplate, 'createdBy')
+  createdTemplates!: ProjectTemplate[];
+
+  @HasMany(() => ProjectTemplate, 'updatedBy')
+  updatedTemplates!: ProjectTemplate[];
+
+  @HasMany(() => ProjectStatus, 'createdBy')
+  createdStatuses!: ProjectStatus[];
+
+  @HasMany(() => ProjectStatus, 'updatedBy')
+  updatedStatuses!: ProjectStatus[];
+
+  @HasMany(() => OrganizationApprovalWorkflow, 'createdBy')
+  createdApprovalWorkflows!: OrganizationApprovalWorkflow[];
+
+  @HasMany(() => OrganizationApprovalWorkflow, 'updatedBy')
+  updatedApprovalWorkflows!: OrganizationApprovalWorkflow[];
+
+  @HasMany(() => OrganizationProjectDefault, 'createdBy')
+  createdProjectDefaults!: OrganizationProjectDefault[];
+
+  @HasMany(() => OrganizationProjectDefault, 'updatedBy')
+  updatedProjectDefaults!: OrganizationProjectDefault[];
 
   @CreatedAt
   createdAt!: Date;

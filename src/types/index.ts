@@ -2,6 +2,7 @@ import { Request } from 'express';
 
 export enum Role {
   OWNER = 'OWNER',
+  ADMIN = 'ADMIN',
   MANAGER = 'MANAGER',
   EMPLOYEE = 'EMPLOYEE',
 }
@@ -9,6 +10,12 @@ export enum Role {
 export enum UserStatus {
   ACTIVE = 'ACTIVE',
   INACTIVE = 'INACTIVE',
+}
+
+export enum DepartmentStatus {
+  ACTIVE = 'ACTIVE',
+  INACTIVE = 'INACTIVE',
+  ARCHIVED = 'ARCHIVED',
 }
 
 export enum AccessLevel {
@@ -96,6 +103,33 @@ export enum HolidayType {
   PUBLIC = 'PUBLIC',
   OPTIONAL = 'OPTIONAL',
   COMPANY = 'COMPANY',
+}
+
+export enum TemplateCategory {
+  WEB_DEVELOPMENT = 'WEB_DEVELOPMENT',
+  MOBILE_APP = 'MOBILE_APP',
+  MARKETING = 'MARKETING',
+  UI_UX = 'UI_UX',
+  CUSTOM = 'CUSTOM',
+}
+
+export enum TemplateDefaultStatus {
+  ON_TRACK = 'ON_TRACK',
+  AT_RISK = 'AT_RISK',
+  ON_HOLD = 'ON_HOLD',
+}
+
+export enum TemplateTaskPriority {
+  LOW = 'LOW',
+  MEDIUM = 'MEDIUM',
+  HIGH = 'HIGH',
+  URGENT = 'URGENT',
+}
+
+export enum DefaultProjectVisibility {
+  PRIVATE = 'PRIVATE',
+  TEAM = 'TEAM',
+  ORGANIZATION = 'ORGANIZATION',
 }
 
 export interface ApiResponse<T = unknown> {

@@ -2,6 +2,11 @@
 
 module.exports = {
   up: async (queryInterface, Sequelize) => {
+    const tableExists = await queryInterface.tableExists('permissions');
+    if (tableExists) {
+      return;
+    }
+
     await queryInterface.createTable('permissions', {
       id: {
         type: Sequelize.INTEGER,

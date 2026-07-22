@@ -11,6 +11,7 @@ import {
 } from 'sequelize-typescript';
 import { OrganizationSetting } from './organization.model';
 import { User } from './user.model';
+import { ProjectTemplate } from './project-template.model';
 
 @Table({
   tableName: 'departments',
@@ -38,16 +39,75 @@ export class Department extends Model {
   name!: string;
 
   @Column({
-    type: DataType.STRING(500),
+    type: DataType.STRING(50),
+    allowNull: false,
+  })
+  code!: string;
+
+  @Column({
+    type: DataType.TEXT,
     allowNull: true,
   })
   description!: string | null;
+
+  @ForeignKey(() => User)
+  @Column({
+    type: DataType.INTEGER,
+    allowNull: true,
+  })
+  headOfDepartmentId!: number | null;
+
+  @BelongsTo(() => User, 'headOfDepartmentId')
+  headOfDepartment!: User | null;
+
+  @ForeignKey(() => Department)
+  @Column({
+    type: DataType.INTEGER,
+    allowNull: true,
+  })
+  parentDepartmentId!: number | null;
+
+  @BelongsTo(() => Department, 'parentDepartmentId')
+  parentDepartment!: Department | null;
+
+  @HasMany(() => Department, 'parentDepartmentId')
+  childDepartments!: Department[];
+
+  @Column({
+    type: DataType.ENUM('ACTIVE', 'INACTIVE', 'ARCHIVED'),
+    allowNull: false,
+    defaultValue: 'ACTIVE',
+  })
+  status!: string;
+
+  @ForeignKey(() => User)
+  @Column({
+    type: DataType.INTEGER,
+    allowNull: true,
+  })
+  createdBy!: number | null;
+
+  @BelongsTo(() => User, 'createdBy')
+  creator!: User | null;
+
+  @ForeignKey(() => User)
+  @Column({
+    type: DataType.INTEGER,
+    allowNull: true,
+  })
+  updatedBy!: number | null;
+
+  @BelongsTo(() => User, 'updatedBy')
+  updater!: User | null;
 
   @BelongsTo(() => OrganizationSetting)
   organization!: OrganizationSetting;
 
   @HasMany(() => User)
   users!: User[];
+
+  @HasMany(() => ProjectTemplate)
+  projectTemplates!: ProjectTemplate[];
 
   @CreatedAt
   createdAt!: Date;

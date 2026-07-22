@@ -2,47 +2,65 @@
 
 module.exports = {
   up: async (queryInterface, Sequelize) => {
+    const table = await queryInterface.describeTable('users');
+
     // 1. Add all new columns as nullable (no FK constraints yet)
-    await queryInterface.addColumn('users', 'organizationId', {
-      type: Sequelize.UUID,
-      allowNull: true,
-    });
+    if (!table.organizationId) {
+      await queryInterface.addColumn('users', 'organizationId', {
+        type: Sequelize.UUID,
+        allowNull: true,
+      });
+    }
 
-    await queryInterface.addColumn('users', 'roleId', {
-      type: Sequelize.INTEGER,
-      allowNull: true,
-    });
+    if (!table.roleId) {
+      await queryInterface.addColumn('users', 'roleId', {
+        type: Sequelize.INTEGER,
+        allowNull: true,
+      });
+    }
 
-    await queryInterface.addColumn('users', 'departmentId', {
-      type: Sequelize.INTEGER,
-      allowNull: true,
-    });
+    if (!table.departmentId) {
+      await queryInterface.addColumn('users', 'departmentId', {
+        type: Sequelize.INTEGER,
+        allowNull: true,
+      });
+    }
 
-    await queryInterface.addColumn('users', 'employeeCode', {
-      type: Sequelize.STRING(50),
-      allowNull: true,
-    });
+    if (!table.employeeCode) {
+      await queryInterface.addColumn('users', 'employeeCode', {
+        type: Sequelize.STRING(50),
+        allowNull: true,
+      });
+    }
 
-    await queryInterface.addColumn('users', 'designation', {
-      type: Sequelize.STRING(100),
-      allowNull: true,
-    });
+    if (!table.designation) {
+      await queryInterface.addColumn('users', 'designation', {
+        type: Sequelize.STRING(100),
+        allowNull: true,
+      });
+    }
 
-    await queryInterface.addColumn('users', 'avatar', {
-      type: Sequelize.STRING(500),
-      allowNull: true,
-    });
+    if (!table.avatar) {
+      await queryInterface.addColumn('users', 'avatar', {
+        type: Sequelize.STRING(500),
+        allowNull: true,
+      });
+    }
 
-    await queryInterface.addColumn('users', 'status', {
-      type: Sequelize.ENUM('ACTIVE', 'INACTIVE'),
-      allowNull: true,
-      defaultValue: 'ACTIVE',
-    });
+    if (!table.status) {
+      await queryInterface.addColumn('users', 'status', {
+        type: Sequelize.ENUM('ACTIVE', 'INACTIVE'),
+        allowNull: true,
+        defaultValue: 'ACTIVE',
+      });
+    }
 
-    await queryInterface.addColumn('users', 'lastLogin', {
-      type: Sequelize.DATE,
-      allowNull: true,
-    });
+    if (!table.lastLogin) {
+      await queryInterface.addColumn('users', 'lastLogin', {
+        type: Sequelize.DATE,
+        allowNull: true,
+      });
+    }
 
     // 2. Find or create default organization
     const orgs = await queryInterface.sequelize.query(
@@ -102,26 +120,29 @@ module.exports = {
     }
 
     // 4. Backfill existing users with the default org and map old role to new roleId
-    await queryInterface.sequelize.query(
-      `UPDATE users SET
-        "organizationId" = :orgId,
-        "roleId" = CASE role
-          WHEN 'OWNER' THEN :ownerRoleId
-          WHEN 'MANAGER' THEN :managerRoleId
-          WHEN 'EMPLOYEE' THEN :employeeRoleId
-          ELSE :employeeRoleId
-        END,
-        status = 'ACTIVE'
-       WHERE "organizationId" IS NULL`,
-      {
-        replacements: {
-          orgId,
-          ownerRoleId: roleMap.OWNER,
-          managerRoleId: roleMap.MANAGER,
-          employeeRoleId: roleMap.EMPLOYEE,
+    const hasOldRole = table.role !== undefined;
+    if (hasOldRole) {
+      await queryInterface.sequelize.query(
+        `UPDATE users SET
+          "organizationId" = :orgId,
+          "roleId" = CASE role
+            WHEN 'OWNER' THEN :ownerRoleId
+            WHEN 'MANAGER' THEN :managerRoleId
+            WHEN 'EMPLOYEE' THEN :employeeRoleId
+            ELSE :employeeRoleId
+          END,
+          status = 'ACTIVE'
+         WHERE "organizationId" IS NULL`,
+        {
+          replacements: {
+            orgId,
+            ownerRoleId: roleMap.OWNER,
+            managerRoleId: roleMap.MANAGER,
+            employeeRoleId: roleMap.EMPLOYEE,
+          },
         },
-      },
-    );
+      );
+    }
 
     // 5. Validate: no NULL organizationId should remain
     const nullOrgs = await queryInterface.sequelize.query(
@@ -146,68 +167,87 @@ module.exports = {
     }
 
     // 7. Drop the old role ENUM column (safe now — data migrated to roleId)
-    await queryInterface.removeColumn('users', 'role');
+    if (table.role) {
+      await queryInterface.removeColumn('users', 'role');
+    }
 
     // 8. Set organizationId to NOT NULL
-    await queryInterface.sequelize.query(
-      `ALTER TABLE "users" ALTER COLUMN "organizationId" SET NOT NULL`,
-    );
+    if (table.organizationId && !table.organizationId.allowNull) {
+      await queryInterface.sequelize.query(
+        `ALTER TABLE "users" ALTER COLUMN "organizationId" SET NOT NULL`,
+      );
+    }
 
     // 9. Set roleId to NOT NULL
-    await queryInterface.sequelize.query(
-      `ALTER TABLE "users" ALTER COLUMN "roleId" SET NOT NULL`,
-    );
+    if (table.roleId && !table.roleId.allowNull) {
+      await queryInterface.sequelize.query(
+        `ALTER TABLE "users" ALTER COLUMN "roleId" SET NOT NULL`,
+      );
+    }
 
     // 10. Set status to NOT NULL (rows already have 'ACTIVE')
-    await queryInterface.sequelize.query(
-      `ALTER TABLE "users" ALTER COLUMN "status" SET NOT NULL`,
+    if (table.status && !table.status.allowNull) {
+      await queryInterface.sequelize.query(
+        `ALTER TABLE "users" ALTER COLUMN "status" SET NOT NULL`,
+      );
+    }
+
+    // 11-14. Add constraints, skip if already exist
+    const constraintsResult = await queryInterface.sequelize.query(
+      `SELECT conname FROM pg_constraint WHERE conrelid = 'users'::regclass`,
+      { type: queryInterface.sequelize.QueryTypes.SELECT },
     );
+    const existingConstraints = constraintsResult.map(function(r) { return r.conname; });
 
-    // 11. Add FK: organizationId → organization_settings.id
-    await queryInterface.addConstraint('users', {
-      fields: ['organizationId'],
-      type: 'foreign key',
-      name: 'fk_users_organization',
-      references: {
-        table: 'organization_settings',
-        field: 'id',
-      },
-      onDelete: 'CASCADE',
-      onUpdate: 'CASCADE',
-    });
+    if (!existingConstraints.includes('fk_users_organization')) {
+      await queryInterface.addConstraint('users', {
+        fields: ['organizationId'],
+        type: 'foreign key',
+        name: 'fk_users_organization',
+        references: {
+          table: 'organization_settings',
+          field: 'id',
+        },
+        onDelete: 'CASCADE',
+        onUpdate: 'CASCADE',
+      });
+    }
 
-    // 12. Add FK: roleId → roles.id
-    await queryInterface.addConstraint('users', {
-      fields: ['roleId'],
-      type: 'foreign key',
-      name: 'fk_users_role',
-      references: {
-        table: 'roles',
-        field: 'id',
-      },
-      onDelete: 'SET NULL',
-      onUpdate: 'CASCADE',
-    });
+    if (!existingConstraints.includes('fk_users_role') && !existingConstraints.includes('users_roleId_fkey')) {
+      await queryInterface.addConstraint('users', {
+        fields: ['roleId'],
+        type: 'foreign key',
+        name: 'fk_users_role',
+        references: {
+          table: 'roles',
+          field: 'id',
+        },
+        onDelete: 'SET NULL',
+        onUpdate: 'CASCADE',
+      });
+    }
 
-    // 13. Add FK: departmentId → departments.id (nullable)
-    await queryInterface.addConstraint('users', {
-      fields: ['departmentId'],
-      type: 'foreign key',
-      name: 'fk_users_department',
-      references: {
-        table: 'departments',
-        field: 'id',
-      },
-      onDelete: 'SET NULL',
-      onUpdate: 'CASCADE',
-    });
+    if (!existingConstraints.includes('fk_users_department') && !existingConstraints.includes('users_departmentId_fkey')) {
+      await queryInterface.addConstraint('users', {
+        fields: ['departmentId'],
+        type: 'foreign key',
+        name: 'fk_users_department',
+        references: {
+          table: 'departments',
+          field: 'id',
+        },
+        onDelete: 'SET NULL',
+        onUpdate: 'CASCADE',
+      });
+    }
 
-    // 14. Add unique constraint: (organizationId, employeeCode)
-    await queryInterface.addConstraint('users', {
-      fields: ['organizationId', 'employeeCode'],
-      type: 'unique',
-      name: 'unique_org_employee_code',
-    });
+    if (!existingConstraints.includes('unique_org_employee_code')) {
+      await queryInterface.addConstraint('users', {
+        fields: ['organizationId', 'employeeCode'],
+        type: 'unique',
+        name: 'unique_org_employee_code',
+      });
+    }
   },
 
   down: async (queryInterface, Sequelize) => {

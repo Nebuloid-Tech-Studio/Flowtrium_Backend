@@ -11,7 +11,12 @@ import {
 import { OrganizationWorkingSchedule } from './organization-working-schedule.model';
 import { OrganizationNonWorkingDay } from './organization-non-working-day.model';
 import { OrganizationHoliday } from './organization-holiday.model';
+import { OrganizationApprovalWorkflow } from './organization-approval-workflow.model';
 import { User } from './user.model';
+import { Department } from './department.model';
+import { ProjectTemplate } from './project-template.model';
+import { ProjectStatus } from './project-status.model';
+import { OrganizationProjectDefault } from './organization-project-default.model';
 
 @Table({
   tableName: 'organization_settings',
@@ -65,6 +70,9 @@ export class OrganizationSetting extends Model {
   @HasOne(() => OrganizationWorkingSchedule)
   workingSchedule!: OrganizationWorkingSchedule;
 
+  @HasOne(() => OrganizationApprovalWorkflow)
+  approvalWorkflow!: OrganizationApprovalWorkflow;
+
   @HasMany(() => OrganizationNonWorkingDay)
   nonWorkingDays!: OrganizationNonWorkingDay[];
 
@@ -73,6 +81,18 @@ export class OrganizationSetting extends Model {
 
   @HasMany(() => User)
   users!: User[];
+
+  @HasMany(() => Department)
+  departments!: Department[];
+
+  @HasMany(() => ProjectTemplate)
+  projectTemplates!: ProjectTemplate[];
+
+  @HasMany(() => ProjectStatus)
+  projectStatuses!: ProjectStatus[];
+
+  @HasOne(() => OrganizationProjectDefault)
+  projectDefaults!: OrganizationProjectDefault;
 
   @CreatedAt
   createdAt!: Date;

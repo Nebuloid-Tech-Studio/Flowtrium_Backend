@@ -1,5 +1,6 @@
 import { Op, Transaction } from 'sequelize';
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 import sequelize from '../config/database';
 import { User } from '../models/user.model';
 import { Role } from '../models/role.model';
@@ -21,6 +22,30 @@ function buildOrgWhere(organizationId: string) {
   return { organizationId };
 }
 
+function generateTempPassword(): string {
+  const upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const lower = 'abcdefghijklmnopqrstuvwxyz';
+  const digits = '0123456789';
+  const all = upper + lower + digits;
+
+  const chars = [
+    upper[crypto.randomInt(upper.length)],
+    lower[crypto.randomInt(lower.length)],
+    digits[crypto.randomInt(digits.length)],
+  ];
+
+  for (let i = 0; i < 9; i++) {
+    chars.push(all[crypto.randomInt(all.length)]);
+  }
+
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+
+  return chars.join('');
+}
+
 export async function getUsers(organizationId: string, query: UserQuery) {
   const page = query.page || 1;
   const limit = query.limit || 20;
@@ -31,6 +56,8 @@ export async function getUsers(organizationId: string, query: UserQuery) {
   if (query.search) {
     where[Op.or] = [
       { name: { [Op.iLike]: `%${query.search}%` } },
+      { firstName: { [Op.iLike]: `%${query.search}%` } },
+      { lastName: { [Op.iLike]: `%${query.search}%` } },
       { email: { [Op.iLike]: `%${query.search}%` } },
       { employeeCode: { [Op.iLike]: `%${query.search}%` } },
     ];
@@ -85,20 +112,21 @@ export async function getUserById(organizationId: string, targetId: number) {
 async function generateEmployeeCode(organizationId: string): Promise<string> {
   const count = await User.count({ where: { organizationId } });
   const padded = String(count + 1).padStart(4, '0');
-  return `EMP${padded}`;
+  return `EMP-${padded}`;
 }
 
 export async function createUser(
   organizationId: string,
+  currentUserId: number,
   data: {
-    name: string;
+    firstName: string;
+    lastName: string;
     email: string;
     phoneNumber: string;
-    password: string;
     roleId: number;
     departmentId?: number | null;
     designation?: string;
-    employeeCode?: string;
+    skills?: string[];
   },
 ) {
   const existingEmail = await User.findOne({ where: { email: data.email } });
@@ -111,9 +139,11 @@ export async function createUser(
     throw new Error('Phone number already registered');
   }
 
-  const role = await Role.findByPk(data.roleId);
+  const role = await Role.findOne({
+    where: { id: data.roleId, organizationId },
+  });
   if (!role) {
-    throw new Error('Role not found');
+    throw new Error('Role not found in your organization');
   }
 
   if (data.departmentId) {
@@ -126,7 +156,7 @@ export async function createUser(
   }
 
   return sequelize.transaction(async (t: Transaction) => {
-    const employeeCode = data.employeeCode || (await generateEmployeeCode(organizationId));
+    const employeeCode = await generateEmployeeCode(organizationId);
 
     const existingCode = await User.findOne({
       where: { employeeCode, organizationId },
@@ -136,11 +166,16 @@ export async function createUser(
       throw new Error('Employee code already exists in your organization');
     }
 
-    const hashed = await bcrypt.hash(data.password, SALT_ROUNDS);
+    const tempPassword = generateTempPassword();
+    const hashed = await bcrypt.hash(tempPassword, SALT_ROUNDS);
+
+    const name = `${data.firstName} ${data.lastName}`.trim();
 
     const user = await User.create(
       {
-        name: data.name,
+        firstName: data.firstName,
+        lastName: data.lastName,
+        name,
         email: data.email,
         phoneNumber: data.phoneNumber,
         password: hashed,
@@ -149,6 +184,9 @@ export async function createUser(
         departmentId: data.departmentId || null,
         designation: data.designation || null,
         employeeCode,
+        skills: data.skills || null,
+        createdBy: currentUserId,
+        status: 'ACTIVE',
       },
       { transaction: t },
     );
@@ -159,7 +197,10 @@ export async function createUser(
       transaction: t,
     });
 
-    return result;
+    return {
+      ...result!.toJSON(),
+      temporaryPassword: tempPassword,
+    };
   });
 }
 

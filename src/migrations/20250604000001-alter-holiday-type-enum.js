@@ -2,6 +2,16 @@
 
 module.exports = {
   up: async (queryInterface, Sequelize) => {
+    const result = await queryInterface.sequelize.query(
+      `SELECT enumlabel FROM pg_enum e JOIN pg_type t ON e.enumtypid = t.oid WHERE t.typname = 'enum_organization_holidays_holidayType' ORDER BY e.enumsortorder`,
+      { type: queryInterface.sequelize.QueryTypes.SELECT },
+    );
+    const currentValues = result.map(function(r) { return r.enumlabel; });
+    const targetValues = ['GAZETTED', 'PUBLIC', 'OPTIONAL', 'COMPANY'];
+    if (JSON.stringify(currentValues) === JSON.stringify(targetValues)) {
+      return;
+    }
+
     await queryInterface.sequelize.query(`
       UPDATE "organization_holidays" SET "holidayType" = 'GAZETTED' WHERE "holidayType" = 'NATIONAL';
     `);

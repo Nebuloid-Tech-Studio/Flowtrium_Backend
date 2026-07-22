@@ -6,6 +6,10 @@ import { Role } from '../models/role.model';
 import { OrganizationSetting } from '../models/organization.model';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/jwt';
 import { JwtPayload, TokenResponse, Role as RoleEnum } from '../types';
+import { createDefaultDepartments } from './department.service';
+import { ProjectStatus } from '../models/project-status.model';
+import { OrganizationApprovalWorkflow } from '../models/organization-approval-workflow.model';
+import { OrganizationProjectDefault } from '../models/organization-project-default.model';
 
 const SALT_ROUNDS = 12;
 
@@ -17,8 +21,8 @@ async function getRoleName(roleId: number): Promise<string> {
   return role.name.toUpperCase();
 }
 
-async function cloneSystemRoles(organizationId: string): Promise<Record<string, number>> {
-  const systemRoles = await Role.findAll({ where: { isSystem: true } });
+async function cloneSystemRoles(organizationId: string, transaction: Transaction): Promise<Record<string, number>> {
+  const systemRoles = await Role.findAll({ where: { isSystem: true }, transaction });
   const roleMap: Record<string, number> = {};
 
   for (const sr of systemRoles) {
@@ -27,7 +31,7 @@ async function cloneSystemRoles(organizationId: string): Promise<Record<string, 
       description: sr.description,
       organizationId,
       isSystem: false,
-    });
+    }, { transaction });
     roleMap[sr.name.toUpperCase()] = cloned.id;
   }
 
@@ -60,12 +64,14 @@ export async function signup(
       { transaction: t },
     );
 
-    const roleMap = await cloneSystemRoles(org.id);
+    const roleMap = await cloneSystemRoles(org.id, t);
 
     const ownerRoleId = roleMap['OWNER'];
     if (!ownerRoleId) {
       throw new Error('Failed to create Owner role');
     }
+
+    await createDefaultDepartments(org.id, t);
 
     const user = await User.create(
       {
@@ -75,6 +81,43 @@ export async function signup(
         password: hashed,
         organizationId: org.id,
         roleId: ownerRoleId,
+      },
+      { transaction: t },
+    );
+
+    const defaultStatuses = [
+      { name: 'Planning', description: 'Initial planning and requirement gathering', color: '#3B82F6', sortOrder: 1, isDefault: true, isCompleted: false },
+      { name: 'In Progress', description: 'Actively being worked on', color: '#F97316', sortOrder: 2, isDefault: false, isCompleted: false },
+      { name: 'Review', description: 'Under review or quality assurance', color: '#8B5CF6', sortOrder: 3, isDefault: false, isCompleted: false },
+      { name: 'On Hold', description: 'Paused or blocked', color: '#EF4444', sortOrder: 4, isDefault: false, isCompleted: false },
+      { name: 'Completed', description: 'Work has been completed', color: '#22C55E', sortOrder: 5, isDefault: false, isCompleted: true },
+      { name: 'Archived', description: 'No longer active', color: '#6B7280', sortOrder: 6, isDefault: false, isCompleted: false },
+    ];
+
+    for (const status of defaultStatuses) {
+      await ProjectStatus.create(
+        {
+          ...status,
+          organizationId: org.id,
+          createdBy: user.id,
+        },
+        { transaction: t },
+      );
+    }
+
+    await OrganizationApprovalWorkflow.create(
+      {
+        organizationId: org.id,
+        createdBy: user.id,
+      },
+      { transaction: t },
+    );
+
+    await OrganizationProjectDefault.create(
+      {
+        organizationId: org.id,
+        defaultProjectManagerId: user.id,
+        createdBy: user.id,
       },
       { transaction: t },
     );

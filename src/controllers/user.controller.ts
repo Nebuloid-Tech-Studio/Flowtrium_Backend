@@ -36,16 +36,16 @@ export async function getUserById(req: AuthRequest, res: Response, next: NextFun
 
 export async function createUser(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { name, email, phoneNumber, password, roleId, departmentId, designation, employeeCode } = req.body;
-    const user = await userService.createUser(req.user!.orgId, {
-      name,
+    const { firstName, lastName, email, phoneNumber, roleId, departmentId, designation, skills } = req.body;
+    const user = await userService.createUser(req.user!.orgId, req.user!.userId, {
+      firstName,
+      lastName,
       email,
       phoneNumber,
-      password,
       roleId,
       departmentId: departmentId ?? null,
       designation,
-      employeeCode,
+      skills,
     });
     sendSuccess(res, user, 'User created successfully', 201);
   } catch (err) {
@@ -53,7 +53,7 @@ export async function createUser(req: AuthRequest, res: Response, next: NextFunc
       sendError(res, err.message, 409);
       return;
     }
-    if (err instanceof Error && err.message === 'Role not found') {
+    if (err instanceof Error && err.message === 'Role not found in your organization') {
       sendError(res, err.message, 404);
       return;
     }

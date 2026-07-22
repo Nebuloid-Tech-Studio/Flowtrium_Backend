@@ -12,6 +12,7 @@ import {
 import { OrganizationSetting } from './organization.model';
 import { RolePermission } from './role-permission.model';
 import { User } from './user.model';
+import { ProjectTemplateTask } from './project-template-task.model';
 
 @Table({
   tableName: 'roles',
@@ -59,6 +60,9 @@ export class Role extends Model {
 
   @HasMany(() => User)
   users!: User[];
+
+  @HasMany(() => ProjectTemplateTask)
+  templateTasks!: ProjectTemplateTask[];
 
   @CreatedAt
   createdAt!: Date;

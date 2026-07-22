@@ -5,6 +5,11 @@ import userRoutes from './user.routes';
 import projectRoutes from './project.routes';
 import organizationRoutes from './organization.routes';
 import roleRoutes from './role.routes';
+import departmentRoutes from './department.routes';
+import projectTemplateRoutes from './project-template.routes';
+import projectStatusRoutes from './project-status.routes';
+import approvalWorkflowRoutes from './approval-workflow.routes';
+import projectDefaultsRoutes from './project-defaults.routes';
 
 const router = Router();
 
@@ -14,5 +19,10 @@ router.use('/users', userRoutes);
 router.use('/projects', projectRoutes);
 router.use('/organization', organizationRoutes);
 router.use('/roles', roleRoutes);
+router.use('/departments', departmentRoutes);
+router.use('/project-templates', projectTemplateRoutes);
+router.use('/project-statuses', projectStatusRoutes);
+router.use('/approval-workflow', approvalWorkflowRoutes);
+router.use('/project-defaults', projectDefaultsRoutes);
 
 export default router;

@@ -2,11 +2,14 @@
 
 module.exports = {
   up: async (queryInterface, Sequelize) => {
-    await queryInterface.addColumn('organization_working_schedules', 'shiftType', {
-      type: Sequelize.ENUM('MORNING', 'AFTERNOON', 'EVENING', 'NIGHT', 'CUSTOM'),
-      allowNull: false,
-      defaultValue: 'CUSTOM',
-    });
+    const table = await queryInterface.describeTable('organization_working_schedules');
+    if (!table.shiftType) {
+      await queryInterface.addColumn('organization_working_schedules', 'shiftType', {
+        type: Sequelize.ENUM('MORNING', 'AFTERNOON', 'EVENING', 'NIGHT', 'CUSTOM'),
+        allowNull: false,
+        defaultValue: 'CUSTOM',
+      });
+    }
   },
 
   down: async (queryInterface) => {

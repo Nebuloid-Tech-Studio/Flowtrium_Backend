@@ -10,6 +10,11 @@ import { Module } from '../models/module.model';
 import { Permission } from '../models/permission.model';
 import { RolePermission } from '../models/role-permission.model';
 import { Department } from '../models/department.model';
+import { ProjectTemplate } from '../models/project-template.model';
+import { ProjectTemplateTask } from '../models/project-template-task.model';
+import { ProjectStatus } from '../models/project-status.model';
+import { OrganizationApprovalWorkflow } from '../models/organization-approval-workflow.model';
+import { OrganizationProjectDefault } from '../models/organization-project-default.model';
 
 const sequelize = new Sequelize({
   dialect: 'postgres',
@@ -18,7 +23,7 @@ const sequelize = new Sequelize({
   database: process.env.DB_NAME || 'flowtrium',
   username: process.env.DB_USER || 'postgres',
   password: process.env.DB_PASSWORD || 'postgres',
-  models: [User, Project, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department],
+  models: [User, Project, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department, ProjectTemplate, ProjectTemplateTask, ProjectStatus, OrganizationApprovalWorkflow, OrganizationProjectDefault],
   logging: process.env.NODE_ENV === 'development' ? console.log : false,
   pool: {
     max: 10,

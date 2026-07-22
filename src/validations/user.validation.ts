@@ -2,10 +2,15 @@ import { body, param, query } from 'express-validator';
 import { UserStatus } from '../types';
 
 export const createUserValidation = [
-  body('name')
+  body('firstName')
     .trim()
-    .notEmpty().withMessage('Name is required')
-    .isLength({ min: 2, max: 100 }).withMessage('Name must be 2-100 characters'),
+    .notEmpty().withMessage('First name is required')
+    .isLength({ min: 1, max: 100 }).withMessage('First name must be 1-100 characters'),
+
+  body('lastName')
+    .trim()
+    .notEmpty().withMessage('Last name is required')
+    .isLength({ min: 1, max: 100 }).withMessage('Last name must be 1-100 characters'),
 
   body('phoneNumber')
     .trim()
@@ -17,11 +22,6 @@ export const createUserValidation = [
     .notEmpty().withMessage('Email is required')
     .isEmail().withMessage('Invalid email format')
     .normalizeEmail(),
-
-  body('password')
-    .notEmpty().withMessage('Password is required')
-    .isLength({ min: 8, max: 128 }).withMessage('Password must be 8-128 characters')
-    .matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/).withMessage('Password must contain uppercase, lowercase, and a number'),
 
   body('roleId')
     .notEmpty().withMessage('Role is required')
@@ -38,10 +38,15 @@ export const createUserValidation = [
     .trim()
     .isLength({ max: 100 }).withMessage('Designation must be at most 100 characters'),
 
-  body('employeeCode')
+  body('skills')
     .optional()
+    .isArray().withMessage('Skills must be an array'),
+
+  body('skills.*')
+    .optional()
+    .isString().withMessage('Each skill must be a string')
     .trim()
-    .isLength({ max: 50 }).withMessage('Employee code must be at most 50 characters'),
+    .notEmpty().withMessage('Skill cannot be empty'),
 ];
 
 export const updateUserValidation = [

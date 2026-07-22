@@ -2,11 +2,14 @@
 
 module.exports = {
   up: async (queryInterface, Sequelize) => {
-    await queryInterface.addColumn('organization_holidays', 'holidayType', {
-      type: Sequelize.ENUM('NATIONAL', 'COMPANY', 'FESTIVAL', 'OPTIONAL'),
-      allowNull: false,
-      defaultValue: 'COMPANY',
-    });
+    const table = await queryInterface.describeTable('organization_holidays');
+    if (!table.holidayType) {
+      await queryInterface.addColumn('organization_holidays', 'holidayType', {
+        type: Sequelize.ENUM('NATIONAL', 'COMPANY', 'FESTIVAL', 'OPTIONAL'),
+        allowNull: false,
+        defaultValue: 'COMPANY',
+      });
+    }
   },
 
   down: async (queryInterface) => {

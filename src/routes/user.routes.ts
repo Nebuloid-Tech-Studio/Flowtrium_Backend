@@ -34,7 +34,7 @@ router.get(
 router.post(
   '/',
   authenticate,
-  authorize(Role.OWNER),
+  authorize(Role.OWNER, Role.ADMIN),
   createUserValidation,
   validate,
   userController.createUser,
