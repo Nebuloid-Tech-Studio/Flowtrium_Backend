@@ -1,5 +1,7 @@
 import { body, param } from 'express-validator';
-import { ProjectStatus, ProjectPriority } from '../types';
+import { ProjectPriority, ProjectVisibility, ProjectApprovalState } from '../types';
+
+const ALLOWED_SORT = ['createdAt', 'updatedAt', 'priority', 'startDate', 'endDate', 'projectCode'];
 
 export const createProjectValidation = [
   body('name')
@@ -12,16 +14,12 @@ export const createProjectValidation = [
     .trim()
     .isLength({ max: 2000 }).withMessage('Description must be at most 2000 characters'),
 
-  body('status')
-    .optional()
-    .isIn(Object.values(ProjectStatus)).withMessage(`Status must be one of: ${Object.values(ProjectStatus).join(', ')}`),
-
   body('priority')
     .optional()
     .isIn(Object.values(ProjectPriority)).withMessage(`Priority must be one of: ${Object.values(ProjectPriority).join(', ')}`),
 
   body('managerId')
-    .notEmpty().withMessage('Manager ID is required')
+    .optional({ values: 'null' })
     .isInt({ min: 1 }).withMessage('Manager ID must be a positive integer'),
 
   body('startDate')
@@ -31,6 +29,31 @@ export const createProjectValidation = [
   body('deadline')
     .optional({ values: 'null' })
     .isISO8601().withMessage('Deadline must be a valid date'),
+
+  body('projectType')
+    .optional()
+    .trim()
+    .isLength({ max: 100 }).withMessage('Project type must be at most 100 characters'),
+
+  body('departmentId')
+    .optional({ values: 'null' })
+    .isInt({ min: 1 }).withMessage('Department ID must be a positive integer'),
+
+  body('templateId')
+    .optional({ values: 'null' })
+    .isUUID().withMessage('Template ID must be a valid UUID'),
+
+  body('visibility')
+    .optional()
+    .isIn(Object.values(ProjectVisibility)).withMessage(`Visibility must be one of: ${Object.values(ProjectVisibility).join(', ')}`),
+
+  body('estimatedDuration')
+    .optional({ values: 'null' })
+    .isInt({ min: 1 }).withMessage('Estimated duration must be a positive integer'),
+
+  body('endDate')
+    .optional({ values: 'null' })
+    .isISO8601().withMessage('End date must be a valid date'),
 ];
 
 export const updateProjectValidation = [
@@ -45,10 +68,6 @@ export const updateProjectValidation = [
     .trim()
     .isLength({ max: 2000 }).withMessage('Description must be at most 2000 characters'),
 
-  body('status')
-    .optional()
-    .isIn(Object.values(ProjectStatus)).withMessage(`Status must be one of: ${Object.values(ProjectStatus).join(', ')}`),
-
   body('priority')
     .optional()
     .isIn(Object.values(ProjectPriority)).withMessage(`Priority must be one of: ${Object.values(ProjectPriority).join(', ')}`),
@@ -61,9 +80,55 @@ export const updateProjectValidation = [
     .optional({ values: 'null' })
     .isISO8601().withMessage('Start date must be a valid date'),
 
+  body('endDate')
+    .optional({ values: 'null' })
+    .isISO8601().withMessage('End date must be a valid date'),
+
   body('deadline')
     .optional({ values: 'null' })
     .isISO8601().withMessage('Deadline must be a valid date'),
+
+  body('projectType')
+    .optional()
+    .trim()
+    .isLength({ max: 100 }).withMessage('Project type must be at most 100 characters'),
+
+  body('departmentId')
+    .optional({ values: 'null' })
+    .isInt({ min: 1 }).withMessage('Department ID must be a positive integer'),
+
+  body('templateId')
+    .optional({ values: 'null' })
+    .isUUID().withMessage('Template ID must be a valid UUID'),
+
+  body('visibility')
+    .optional()
+    .isIn(Object.values(ProjectVisibility)).withMessage(`Visibility must be one of: ${Object.values(ProjectVisibility).join(', ')}`),
+
+  body('estimatedDuration')
+    .optional({ values: 'null' })
+    .isInt({ min: 1 }).withMessage('Estimated duration must be a positive integer'),
+
+  body('actualCompletionDate')
+    .optional({ values: 'null' })
+    .isISO8601().withMessage('Actual completion date must be a valid date'),
+
+  body('progress')
+    .optional()
+    .isInt({ min: 0, max: 100 }).withMessage('Progress must be between 0 and 100'),
+
+  body('approvalState')
+    .optional()
+    .isIn(Object.values(ProjectApprovalState)).withMessage(`Approval state must be one of: ${Object.values(ProjectApprovalState).join(', ')}`),
+
+  body('statusId')
+    .optional()
+    .isUUID().withMessage('Status ID must be a valid UUID'),
+
+  body('organizationId').not().exists().withMessage('Organization ID cannot be changed'),
+  body('projectCode').not().exists().withMessage('Project code cannot be changed'),
+  body('createdBy').not().exists().withMessage('Creator cannot be changed'),
+  body('ownerId').not().exists().withMessage('Owner cannot be changed'),
 ];
 
 export const projectIdParam = [
@@ -71,3 +136,5 @@ export const projectIdParam = [
     .notEmpty().withMessage('Project ID is required')
     .isUUID().withMessage('Invalid project ID'),
 ];
+
+

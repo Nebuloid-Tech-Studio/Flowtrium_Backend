@@ -17,6 +17,7 @@ import { Department } from './department.model';
 import { ProjectTemplate } from './project-template.model';
 import { ProjectStatus } from './project-status.model';
 import { OrganizationProjectDefault } from './organization-project-default.model';
+import { Project } from './project.model';
 
 @Table({
   tableName: 'organization_settings',
@@ -93,6 +94,9 @@ export class OrganizationSetting extends Model {
 
   @HasOne(() => OrganizationProjectDefault)
   projectDefaults!: OrganizationProjectDefault;
+
+  @HasMany(() => Project)
+  projects!: Project[];
 
   @CreatedAt
   createdAt!: Date;

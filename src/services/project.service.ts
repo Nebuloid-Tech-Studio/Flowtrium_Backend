@@ -1,62 +1,269 @@
+import crypto from 'crypto';
 import { Op } from 'sequelize';
+import sequelize from '../config/database';
 import { Project } from '../models/project.model';
 import { User } from '../models/user.model';
-import { Role, ProjectStatus, ProjectPriority } from '../types';
+import { ProjectStatus } from '../models/project-status.model';
+import { Department } from '../models/department.model';
+import { ProjectTemplate } from '../models/project-template.model';
+import { ProjectTemplateTask } from '../models/project-template-task.model';
+import { Role } from '../models/role.model';
+import { Role as RoleEnum, ProjectStatus as ProjectStatusEnum, ProjectPriority, ProjectVisibility, ProjectApprovalState } from '../types';
+import { getProjectCreationDefaults } from './project-defaults.service';
 
 interface ProjectQuery {
   page?: number;
   limit?: number;
   search?: string;
   status?: string;
+  statusId?: string;
   priority?: string;
+  projectType?: string;
+  visibility?: string;
+  approvalState?: string;
+  departmentId?: number;
+  archived?: boolean;
+  sort?: string;
+  order?: 'ASC' | 'DESC';
 }
 
 interface CreateProjectInput {
   name: string;
   description?: string;
-  status?: ProjectStatus;
   priority?: ProjectPriority;
-  managerId: number;
+  managerId?: number;
   startDate?: string;
   deadline?: string;
+  endDate?: string;
+  projectType?: string;
+  departmentId?: number;
+  templateId?: string;
+  visibility?: ProjectVisibility;
+  estimatedDuration?: number;
 }
 
 interface UpdateProjectInput {
   name?: string;
   description?: string;
-  status?: ProjectStatus;
   priority?: ProjectPriority;
   managerId?: number;
   startDate?: string;
+  endDate?: string;
   deadline?: string;
+  projectType?: string;
+  departmentId?: number | null;
+  templateId?: string | null;
+  visibility?: ProjectVisibility;
+  estimatedDuration?: number | null;
+  actualCompletionDate?: string | null;
+  progress?: number;
+  approvalState?: ProjectApprovalState;
+  statusId?: string;
 }
 
-export async function createProject(currentUserRole: Role, currentUserId: number, data: CreateProjectInput) {
-  if (currentUserRole !== Role.OWNER && currentUserRole !== Role.MANAGER) {
+function generateProjectCode(): string {
+  return 'PRJ-' + crypto.randomBytes(4).toString('hex').toUpperCase();
+}
+
+async function resolveStatusId(organizationId: string): Promise<string> {
+  const defaultStatus = await ProjectStatus.findOne({
+    where: { organizationId, isDefault: true },
+    order: [['sortOrder', 'ASC']],
+  });
+  if (defaultStatus) return defaultStatus.id;
+
+  const firstStatus = await ProjectStatus.findOne({
+    where: { organizationId },
+    order: [['sortOrder', 'ASC']],
+  });
+  if (firstStatus) return firstStatus.id;
+
+  const anyStatus = await ProjectStatus.findOne({ order: [['sortOrder', 'ASC']] });
+  if (anyStatus) return anyStatus.id;
+
+  throw new Error('No project status found');
+}
+
+async function getProjectManagers(organizationId: string) {
+  const managerRoles = await Role.findAll({
+    where: {
+      organizationId,
+      name: { [Op.in]: ['OWNER', 'ADMIN', 'MANAGER'] },
+    },
+    attributes: ['id'],
+  });
+  const roleIds = managerRoles.map((r) => r.id);
+  if (roleIds.length === 0) return [];
+
+  return User.findAll({
+    where: {
+      organizationId,
+      roleId: { [Op.in]: roleIds },
+      status: 'ACTIVE',
+    },
+    attributes: ['id', 'firstName', 'lastName', 'email', 'avatar', 'designation'],
+    include: [{ model: Role, attributes: ['id', 'name'] }],
+    order: [['firstName', 'ASC']],
+  });
+}
+
+export async function getCreateProjectData(organizationId: string) {
+  const defaults = await getProjectCreationDefaults(organizationId);
+
+  const departments = await Department.findAll({
+    where: { organizationId, status: 'ACTIVE' },
+    attributes: ['id', 'name', 'code', 'status'],
+    order: [['name', 'ASC']],
+  });
+
+  const managers = await getProjectManagers(organizationId);
+
+  if (defaults.projectManager) {
+    const alreadyInList = managers.some((m) => m.id === defaults.projectManager!.id);
+    if (!alreadyInList) {
+      const pm = await User.findByPk(defaults.projectManager.id, {
+        attributes: ['id', 'firstName', 'lastName', 'email', 'avatar', 'designation'],
+        include: [{ model: Role, attributes: ['id', 'name'] }],
+      });
+      if (pm) managers.push(pm);
+    }
+  }
+
+  const templates = await ProjectTemplate.findAll({
+    where: { organizationId },
+    attributes: ['id', 'name', 'description', 'category'],
+    order: [['name', 'ASC']],
+  });
+
+  const templateIds = templates.map((t) => t.id);
+  const taskCountMap: Record<string, number> = {};
+  if (templateIds.length > 0) {
+    const taskCountResults = await ProjectTemplateTask.findAll({
+      attributes: [
+        'templateId',
+        [sequelize.fn('COUNT', sequelize.col('id')), 'taskCount'],
+      ],
+      where: { templateId: { [Op.in]: templateIds } },
+      group: ['templateId'],
+    });
+    taskCountResults.forEach((r) => {
+      const row = r.toJSON() as { templateId: string; taskCount: string };
+      taskCountMap[row.templateId] = Number(row.taskCount);
+    });
+  }
+
+  const templatesWithCount = templates.map((t) => ({
+    id: t.id,
+    name: t.name,
+    description: t.description,
+    category: t.category,
+    defaultTaskCount: taskCountMap[t.id] || 0,
+  }));
+
+  return {
+    defaults: {
+      priority: defaults.priority,
+      visibility: defaults.visibility,
+      projectManager: defaults.projectManager,
+      department: defaults.department,
+    },
+    templates: templatesWithCount,
+    departments,
+    projectManagers: managers,
+    statuses: defaults.projectStatuses,
+    approvalWorkflow: defaults.approvalWorkflow,
+    workingSchedule: defaults.workingSchedule,
+  };
+}
+
+export async function createProject(
+  currentUserRole: RoleEnum,
+  currentUserId: number,
+  organizationId: string,
+  data: CreateProjectInput,
+) {
+  if (currentUserRole !== RoleEnum.OWNER && currentUserRole !== RoleEnum.MANAGER) {
     throw new Error('Forbidden');
   }
 
-  const manager = await User.findByPk(data.managerId);
-  if (!manager) {
-    throw new Error('Manager not found');
+  const defaults = await getProjectCreationDefaults(organizationId);
+
+  let managerId = data.managerId;
+  if (!managerId) {
+    if (!defaults.projectManager) {
+      throw new Error('No default project manager configured. Please specify a manager.');
+    }
+    managerId = defaults.projectManager.id;
   }
 
+  const manager = await User.findOne({ where: { id: managerId, organizationId } });
+  if (!manager) {
+    throw new Error('Manager not found in your organization');
+  }
+
+  let departmentId = data.departmentId;
+  if (!departmentId && defaults.department) {
+    departmentId = defaults.department.id;
+  }
+
+  if (departmentId) {
+    const dept = await Department.findOne({ where: { id: departmentId, organizationId } });
+    if (!dept) {
+      throw new Error('Department not found in your organization');
+    }
+  }
+
+  if (data.templateId) {
+    const template = await ProjectTemplate.findOne({ where: { id: data.templateId, organizationId } });
+    if (!template) {
+      throw new Error('Template not found in your organization');
+    }
+  }
+
+  if (data.startDate && data.endDate && new Date(data.endDate) < new Date(data.startDate)) {
+    throw new Error('End date must be on or after start date');
+  }
+
+  const endDate = data.endDate || data.deadline || null;
+
   const project = await Project.create({
-    ...data,
+    name: data.name,
+    description: data.description,
+    priority: data.priority || (defaults.priority as ProjectPriority) || ProjectPriority.MEDIUM,
+    managerId,
+    startDate: data.startDate || null,
+    deadline: data.deadline || null,
+    endDate,
+    projectType: data.projectType || null,
+    departmentId: departmentId || null,
+    templateId: data.templateId || null,
+    visibility: data.visibility || (defaults.visibility as ProjectVisibility) || ProjectVisibility.PRIVATE,
+    estimatedDuration: data.estimatedDuration || null,
+    organizationId,
+    ownerId: currentUserId,
+    projectCode: generateProjectCode(),
+    statusId: await resolveStatusId(organizationId),
+    progress: 0,
+    approvalState: ProjectApprovalState.NOT_REQUIRED,
     createdBy: currentUserId,
   });
 
   return project;
 }
 
-export async function getProjects(currentUserRole: Role, currentUserId: number, query: ProjectQuery) {
+export async function getProjects(
+  currentUserRole: RoleEnum,
+  currentUserId: number,
+  organizationId: string,
+  query: ProjectQuery,
+) {
   const page = query.page || 1;
   const limit = query.limit || 20;
   const offset = (page - 1) * limit;
 
-  const where: any = {};
+  const where: any = { organizationId };
 
-  if (currentUserRole === Role.MANAGER) {
+  if (currentUserRole === RoleEnum.MANAGER) {
     where.managerId = currentUserId;
   }
 
@@ -71,18 +278,51 @@ export async function getProjects(currentUserRole: Role, currentUserId: number, 
     where.status = query.status;
   }
 
+  if (query.statusId) {
+    where.statusId = query.statusId;
+  }
+
   if (query.priority) {
     where.priority = query.priority;
   }
+
+  if (query.projectType) {
+    where.projectType = query.projectType;
+  }
+
+  if (query.visibility) {
+    where.visibility = query.visibility;
+  }
+
+  if (query.approvalState) {
+    where.approvalState = query.approvalState;
+  }
+
+  if (query.departmentId) {
+    where.departmentId = query.departmentId;
+  }
+
+  if (query.archived === true) {
+    where.archivedAt = { [Op.ne]: null };
+  } else if (query.archived === false) {
+    where.archivedAt = null;
+  }
+
+  const sortField = query.sort || 'createdAt';
+  const sortOrder = query.order || 'DESC';
 
   const { rows, count } = await Project.findAndCountAll({
     where,
     limit,
     offset,
-    order: [['createdAt', 'DESC']],
+    order: [[sortField, sortOrder]],
     include: [
       { model: User, as: 'manager', attributes: ['id', 'name', 'email'] },
       { model: User, as: 'creator', attributes: ['id', 'name', 'email'] },
+      { model: User, as: 'owner', attributes: ['id', 'name', 'email'] },
+      { model: ProjectStatus, as: 'projectStatus', attributes: ['id', 'name', 'color'] },
+      { model: Department, as: 'department', attributes: ['id', 'name'] },
+      { model: ProjectTemplate, as: 'template', attributes: ['id', 'name'] },
     ],
   });
 
@@ -97,11 +337,22 @@ export async function getProjects(currentUserRole: Role, currentUserId: number, 
   };
 }
 
-export async function getProjectById(currentUserRole: Role, currentUserId: number, projectId: string) {
-  const project = await Project.findByPk(projectId, {
+export async function getProjectById(
+  currentUserRole: RoleEnum,
+  currentUserId: number,
+  organizationId: string,
+  projectId: string,
+) {
+  const project = await Project.findOne({
+    where: { id: projectId, organizationId },
     include: [
       { model: User, as: 'manager', attributes: ['id', 'name', 'email'] },
       { model: User, as: 'creator', attributes: ['id', 'name', 'email'] },
+      { model: User, as: 'owner', attributes: ['id', 'name', 'email'] },
+      { model: User, as: 'updater', attributes: ['id', 'name', 'email'] },
+      { model: ProjectStatus, as: 'projectStatus', attributes: ['id', 'name', 'color'] },
+      { model: Department, as: 'department', attributes: ['id', 'name'] },
+      { model: ProjectTemplate, as: 'template', attributes: ['id', 'name'] },
     ],
   });
 
@@ -109,49 +360,66 @@ export async function getProjectById(currentUserRole: Role, currentUserId: numbe
     throw new Error('Project not found');
   }
 
-  if (currentUserRole === Role.MANAGER && project.managerId !== currentUserId) {
+  if (currentUserRole === RoleEnum.MANAGER && project.managerId !== currentUserId) {
     throw new Error('Forbidden');
   }
 
   return project;
 }
 
-export async function updateProject(currentUserRole: Role, currentUserId: number, projectId: string, data: UpdateProjectInput) {
-  if (currentUserRole !== Role.OWNER && currentUserRole !== Role.MANAGER) {
+export async function updateProject(
+  currentUserRole: RoleEnum,
+  currentUserId: number,
+  organizationId: string,
+  projectId: string,
+  data: UpdateProjectInput,
+) {
+  if (currentUserRole !== RoleEnum.OWNER && currentUserRole !== RoleEnum.MANAGER) {
     throw new Error('Forbidden');
   }
 
-  const project = await Project.findByPk(projectId);
+  const project = await Project.findOne({
+    where: { id: projectId, organizationId },
+  });
+
   if (!project) {
     throw new Error('Project not found');
   }
 
-  if (currentUserRole === Role.MANAGER && project.managerId !== currentUserId) {
+  if (currentUserRole === RoleEnum.MANAGER && project.managerId !== currentUserId) {
     throw new Error('Forbidden');
   }
 
   if (data.managerId) {
-    const manager = await User.findByPk(data.managerId);
+    const manager = await User.findOne({ where: { id: data.managerId, organizationId } });
     if (!manager) {
       throw new Error('Manager not found');
     }
   }
 
-  await project.update(data);
+  await project.update({ ...data, updatedBy: currentUserId });
   return project;
 }
 
-export async function deleteProject(currentUserRole: Role, currentUserId: number, projectId: string) {
-  if (currentUserRole !== Role.OWNER && currentUserRole !== Role.MANAGER) {
+export async function deleteProject(
+  currentUserRole: RoleEnum,
+  currentUserId: number,
+  organizationId: string,
+  projectId: string,
+) {
+  if (currentUserRole !== RoleEnum.OWNER && currentUserRole !== RoleEnum.MANAGER) {
     throw new Error('Forbidden');
   }
 
-  const project = await Project.findByPk(projectId);
+  const project = await Project.findOne({
+    where: { id: projectId, organizationId },
+  });
+
   if (!project) {
     throw new Error('Project not found');
   }
 
-  if (currentUserRole === Role.MANAGER && project.managerId !== currentUserId) {
+  if (currentUserRole === RoleEnum.MANAGER && project.managerId !== currentUserId) {
     throw new Error('Forbidden');
   }
 

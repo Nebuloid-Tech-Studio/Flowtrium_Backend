@@ -78,6 +78,20 @@ export enum ProjectPriority {
   LOW = 'LOW',
   MEDIUM = 'MEDIUM',
   HIGH = 'HIGH',
+  URGENT = 'URGENT',
+}
+
+export enum ProjectVisibility {
+  PRIVATE = 'PRIVATE',
+  TEAM = 'TEAM',
+  ORGANIZATION = 'ORGANIZATION',
+}
+
+export enum ProjectApprovalState {
+  PENDING = 'PENDING',
+  APPROVED = 'APPROVED',
+  REJECTED = 'REJECTED',
+  NOT_REQUIRED = 'NOT_REQUIRED',
 }
 
 export enum DayOfWeek {
@@ -126,11 +140,7 @@ export enum TemplateTaskPriority {
   URGENT = 'URGENT',
 }
 
-export enum DefaultProjectVisibility {
-  PRIVATE = 'PRIVATE',
-  TEAM = 'TEAM',
-  ORGANIZATION = 'ORGANIZATION',
-}
+export { ProjectVisibility as DefaultProjectVisibility };
 
 export interface ApiResponse<T = unknown> {
   success: boolean;

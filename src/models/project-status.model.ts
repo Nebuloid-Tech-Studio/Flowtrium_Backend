@@ -7,9 +7,11 @@ import {
   UpdatedAt,
   ForeignKey,
   BelongsTo,
+  HasMany,
 } from 'sequelize-typescript';
 import { OrganizationSetting } from './organization.model';
 import { User } from './user.model';
+import { Project } from './project.model';
 
 @Table({
   tableName: 'project_statuses',
@@ -97,6 +99,9 @@ export class ProjectStatus extends Model {
 
   @BelongsTo(() => User, 'updatedBy')
   updater!: User | null;
+
+  @HasMany(() => Project)
+  projects!: Project[];
 
   @CreatedAt
   createdAt!: Date;

@@ -16,6 +16,7 @@ import { ProjectTemplate } from './project-template.model';
 import { ProjectStatus } from './project-status.model';
 import { OrganizationApprovalWorkflow } from './organization-approval-workflow.model';
 import { OrganizationProjectDefault } from './organization-project-default.model';
+import { Project } from './project.model';
 
 @Table({
   tableName: 'users',
@@ -173,6 +174,21 @@ export class User extends Model {
 
   @HasMany(() => OrganizationProjectDefault, 'updatedBy')
   updatedProjectDefaults!: OrganizationProjectDefault[];
+
+  @HasMany(() => Project, 'ownerId')
+  ownedProjects!: Project[];
+
+  @HasMany(() => Project, 'managerId')
+  managedProjects!: Project[];
+
+  @HasMany(() => Project, 'createdBy')
+  createdProjects!: Project[];
+
+  @HasMany(() => Project, 'updatedBy')
+  updatedProjects!: Project[];
+
+  @HasMany(() => Project, 'archivedBy')
+  archivedProjects!: Project[];
 
   @CreatedAt
   createdAt!: Date;

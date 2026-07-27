@@ -15,6 +15,7 @@ const router = Router();
 router.use(authenticate);
 router.use(authorize(Role.OWNER, Role.MANAGER));
 
+router.get('/create', projectController.getCreateData);
 router.post('/', createProjectValidation, validate, projectController.create);
 router.get('/', projectController.list);
 router.get('/:id', projectIdParam, validate, projectController.getById);

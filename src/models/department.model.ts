@@ -12,6 +12,7 @@ import {
 import { OrganizationSetting } from './organization.model';
 import { User } from './user.model';
 import { ProjectTemplate } from './project-template.model';
+import { Project } from './project.model';
 
 @Table({
   tableName: 'departments',
@@ -108,6 +109,9 @@ export class Department extends Model {
 
   @HasMany(() => ProjectTemplate)
   projectTemplates!: ProjectTemplate[];
+
+  @HasMany(() => Project)
+  projects!: Project[];
 
   @CreatedAt
   createdAt!: Date;
