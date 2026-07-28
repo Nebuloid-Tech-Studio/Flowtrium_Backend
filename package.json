@@ -7,7 +7,8 @@
     "build": "tsc",
     "start": "node dist/app.js",
     "lint": "eslint src --ext .ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "db:bootstrap": "ts-node src/bootstrap/run.ts"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

@@ -1,6 +1,5 @@
 import { Op } from 'sequelize';
 import sequelize from '../config/database';
-import { OrganizationSetting } from '../models/organization.model';
 import { OrganizationWorkingSchedule } from '../models/organization-working-schedule.model';
 import { OrganizationNonWorkingDay } from '../models/organization-non-working-day.model';
 import { OrganizationHoliday } from '../models/organization-holiday.model';
@@ -16,21 +15,11 @@ const DAY_ORDER_LOWER: Record<DayOfWeek, string> = {
   [DayOfWeek.SUNDAY]: 'sunday',
 };
 
-async function getOrganizationId(): Promise<string> {
-  const org = await OrganizationSetting.findOne({ attributes: ['id'] });
-  if (!org) {
-    throw new Error('Organization not found');
-  }
-  return org.id;
-}
-
-export async function getSchedule(): Promise<OrganizationWorkingSchedule | null> {
-  const organizationId = await getOrganizationId();
+export async function getSchedule(organizationId: string): Promise<OrganizationWorkingSchedule | null> {
   return OrganizationWorkingSchedule.findOne({ where: { organizationId } });
 }
 
-export async function upsertSchedule(startTime: string, endTime: string, shiftType: ShiftType, nonWorkingDays?: DayOfWeek[]): Promise<OrganizationWorkingSchedule> {
-  const organizationId = await getOrganizationId();
+export async function upsertSchedule(organizationId: string, startTime: string, endTime: string, shiftType: ShiftType, nonWorkingDays?: DayOfWeek[]): Promise<OrganizationWorkingSchedule> {
 
   return sequelize.transaction(async (t) => {
     let schedule = await OrganizationWorkingSchedule.findOne({ where: { organizationId }, transaction: t });
@@ -67,25 +56,21 @@ function buildWorkingDaysMap(nonWorkingDays: OrganizationNonWorkingDay[]): Recor
   return result;
 }
 
-export async function getNonWorkingDays(): Promise<DayOfWeek[]> {
-  const organizationId = await getOrganizationId();
+export async function getNonWorkingDays(organizationId: string): Promise<DayOfWeek[]> {
   const rows = await OrganizationNonWorkingDay.findAll({ where: { organizationId } });
   return rows.map((r) => r.dayOfWeek);
 }
 
-export async function getWorkingDays(): Promise<{ workingDays: Record<string, boolean> }> {
-  const organizationId = await getOrganizationId();
+export async function getWorkingDays(organizationId: string): Promise<{ workingDays: Record<string, boolean> }> {
   const nonWorkingDays = await OrganizationNonWorkingDay.findAll({ where: { organizationId } });
   return { workingDays: buildWorkingDaysMap(nonWorkingDays) };
 }
 
-export async function updateWorkingDays(days: { dayOfWeek: DayOfWeek; isWorkingDay: boolean }[]): Promise<{ workingDays: Record<string, boolean> }> {
+export async function updateWorkingDays(organizationId: string, days: { dayOfWeek: DayOfWeek; isWorkingDay: boolean }[]): Promise<{ workingDays: Record<string, boolean> }> {
   const hasWorkingDay = days.some((d) => d.isWorkingDay);
   if (!hasWorkingDay) {
     throw new Error('At least one working day must be enabled');
   }
-
-  const organizationId = await getOrganizationId();
   const nonWorkingDays = days.filter((d) => !d.isWorkingDay).map((d) => ({
     dayOfWeek: d.dayOfWeek,
     organizationId,
@@ -102,16 +87,14 @@ export async function updateWorkingDays(days: { dayOfWeek: DayOfWeek; isWorkingD
   return { workingDays: buildWorkingDaysMap(saved) };
 }
 
-export async function getHolidays(): Promise<OrganizationHoliday[]> {
-  const organizationId = await getOrganizationId();
+export async function getHolidays(organizationId: string): Promise<OrganizationHoliday[]> {
   return OrganizationHoliday.findAll({
     where: { organizationId },
     order: [['holidayDate', 'ASC']],
   });
 }
 
-export async function createHoliday(data: { name: string; holidayDate: string; holidayType: HolidayType; description?: string }): Promise<OrganizationHoliday> {
-  const organizationId = await getOrganizationId();
+export async function createHoliday(organizationId: string, data: { name: string; holidayDate: string; holidayType: HolidayType; description?: string }): Promise<OrganizationHoliday> {
 
   const existing = await OrganizationHoliday.findOne({
     where: { organizationId, holidayDate: data.holidayDate },
@@ -124,10 +107,10 @@ export async function createHoliday(data: { name: string; holidayDate: string; h
 }
 
 export async function updateHoliday(
+  organizationId: string,
   holidayId: string,
   data: { name?: string; holidayDate?: string; holidayType?: HolidayType; description?: string },
 ): Promise<OrganizationHoliday> {
-  const organizationId = await getOrganizationId();
 
   const holiday = await OrganizationHoliday.findOne({ where: { id: holidayId, organizationId } });
   if (!holiday) {
@@ -147,8 +130,7 @@ export async function updateHoliday(
   return holiday;
 }
 
-export async function deleteHoliday(holidayId: string): Promise<void> {
-  const organizationId = await getOrganizationId();
+export async function deleteHoliday(organizationId: string, holidayId: string): Promise<void> {
 
   const holiday = await OrganizationHoliday.findOne({ where: { id: holidayId, organizationId } });
   if (!holiday) {

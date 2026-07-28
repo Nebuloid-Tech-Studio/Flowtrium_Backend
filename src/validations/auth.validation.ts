@@ -1,10 +1,15 @@
 import { body, param } from 'express-validator';
 
 export const signupValidation = [
-  body('name')
+  body('firstName')
     .trim()
-    .notEmpty().withMessage('Name is required')
-    .isLength({ min: 2, max: 100 }).withMessage('Name must be 2-100 characters'),
+    .notEmpty().withMessage('First name is required')
+    .isLength({ min: 1, max: 100 }).withMessage('First name must be 1-100 characters'),
+
+  body('lastName')
+    .trim()
+    .notEmpty().withMessage('Last name is required')
+    .isLength({ min: 1, max: 100 }).withMessage('Last name must be 1-100 characters'),
 
   body('phoneNumber')
     .trim()

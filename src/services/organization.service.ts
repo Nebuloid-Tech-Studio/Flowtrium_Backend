@@ -18,8 +18,8 @@ interface UpdateOrganizationInput {
   businessAddress?: string;
 }
 
-export async function getOrganization(): Promise<OrganizationSetting | null> {
-  return OrganizationSetting.findOne();
+export async function getOrganization(organizationId: string): Promise<OrganizationSetting | null> {
+  return OrganizationSetting.findOne({ where: { id: organizationId } });
 }
 
 export async function createOrganization(data: CreateOrganizationInput): Promise<OrganizationSetting> {
@@ -31,8 +31,8 @@ export async function createOrganization(data: CreateOrganizationInput): Promise
   return OrganizationSetting.create(data as any);
 }
 
-export async function updateOrganization(data: UpdateOrganizationInput): Promise<OrganizationSetting> {
-  const org = await OrganizationSetting.findOne();
+export async function updateOrganization(organizationId: string, data: UpdateOrganizationInput): Promise<OrganizationSetting> {
+  const org = await OrganizationSetting.findOne({ where: { id: organizationId } });
   if (!org) {
     throw new Error('Organization settings not found');
   }

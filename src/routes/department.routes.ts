@@ -29,6 +29,13 @@ router.get(
 );
 
 router.get(
+  '/head-candidates',
+  authenticate,
+  authorize(Role.OWNER, Role.ADMIN),
+  departmentController.getDepartmentHeadCandidates,
+);
+
+router.get(
   '/',
   authenticate,
   authorize(Role.OWNER, Role.ADMIN, Role.MANAGER, Role.EMPLOYEE),

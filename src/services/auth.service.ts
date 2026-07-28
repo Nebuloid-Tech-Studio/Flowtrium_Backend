@@ -3,10 +3,13 @@ import bcrypt from 'bcryptjs';
 import sequelize from '../config/database';
 import { User } from '../models/user.model';
 import { Role } from '../models/role.model';
+import { RolePermission } from '../models/role-permission.model';
 import { OrganizationSetting } from '../models/organization.model';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/jwt';
-import { JwtPayload, TokenResponse, Role as RoleEnum } from '../types';
+import { JwtPayload, TokenResponse, Role as RoleEnum, DayOfWeek, ShiftType } from '../types';
 import { createDefaultDepartments } from './department.service';
+import { OrganizationWorkingSchedule } from '../models/organization-working-schedule.model';
+import { OrganizationNonWorkingDay } from '../models/organization-non-working-day.model';
 import { ProjectStatus } from '../models/project-status.model';
 import { OrganizationApprovalWorkflow } from '../models/organization-approval-workflow.model';
 import { OrganizationProjectDefault } from '../models/organization-project-default.model';
@@ -32,6 +35,24 @@ async function cloneSystemRoles(organizationId: string, transaction: Transaction
       organizationId,
       isSystem: false,
     }, { transaction });
+
+    const systemPermissions = await RolePermission.findAll({
+      where: { roleId: sr.id },
+      attributes: ['permissionId', 'accessLevel'],
+      transaction,
+    });
+
+    if (systemPermissions.length > 0) {
+      await RolePermission.bulkCreate(
+        systemPermissions.map((rp) => ({
+          roleId: cloned.id,
+          permissionId: rp.permissionId,
+          accessLevel: rp.accessLevel,
+        })),
+        { transaction },
+      );
+    }
+
     roleMap[sr.name.toUpperCase()] = cloned.id;
   }
 
@@ -39,7 +60,8 @@ async function cloneSystemRoles(organizationId: string, transaction: Transaction
 }
 
 export async function signup(
-  name: string,
+  firstName: string,
+  lastName: string,
   phoneNumber: string,
   email: string,
   password: string,
@@ -73,8 +95,12 @@ export async function signup(
 
     await createDefaultDepartments(org.id, t);
 
+    const name = `${firstName} ${lastName}`.trim();
+
     const user = await User.create(
       {
+        firstName,
+        lastName,
         name,
         phoneNumber,
         email,
@@ -119,6 +145,24 @@ export async function signup(
         defaultProjectManagerId: user.id,
         createdBy: user.id,
       },
+      { transaction: t },
+    );
+
+    await OrganizationWorkingSchedule.create(
+      {
+        organizationId: org.id,
+        startTime: '09:00',
+        endTime: '18:00',
+        shiftType: ShiftType.CUSTOM,
+      },
+      { transaction: t },
+    );
+
+    await OrganizationNonWorkingDay.bulkCreate(
+      [
+        { organizationId: org.id, dayOfWeek: DayOfWeek.SATURDAY },
+        { organizationId: org.id, dayOfWeek: DayOfWeek.SUNDAY },
+      ],
       { transaction: t },
     );
 

@@ -5,6 +5,8 @@ import { User } from '../models/user.model';
 import { Role } from '../models/role.model';
 import { Transaction } from 'sequelize';
 
+const HEAD_CANDIDATE_ATTRIBUTES = ['id', 'name', 'email', 'designation'];
+
 const DEPARTMENT_INCLUDE = [
   {
     model: User,
@@ -241,6 +243,11 @@ export async function updateDepartment(
     if (!headUser) {
       throw new Error('Department head not found in your organization');
     }
+    if (data.headOfDepartmentId !== department.headOfDepartmentId) {
+      if (headUser.departmentId !== department.id) {
+        throw new Error('Department head must be a member of the department');
+      }
+    }
   }
 
   const updateData: Record<string, unknown> = {};
@@ -335,6 +342,25 @@ export async function getAvailableUsers(organizationId: string) {
   });
 
   return users;
+}
+
+export async function getDepartmentHeadCandidates(
+  organizationId: string,
+  departmentId?: number | null,
+) {
+  if (departmentId) {
+    return User.findAll({
+      where: { departmentId, organizationId },
+      attributes: HEAD_CANDIDATE_ATTRIBUTES,
+      order: [['name', 'ASC']],
+    });
+  }
+
+  return User.findAll({
+    where: { organizationId },
+    attributes: HEAD_CANDIDATE_ATTRIBUTES,
+    order: [['name', 'ASC']],
+  });
 }
 
 export async function deleteDepartment(organizationId: string, id: number) {

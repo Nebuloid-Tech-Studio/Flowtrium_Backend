@@ -8,8 +8,8 @@ import { Department } from '../models/department.model';
 
 export async function signup(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { name, phoneNumber, email, password, companyName, businessAddress } = req.body;
-    const tokens = await authService.signup(name, phoneNumber, email, password, companyName, businessAddress);
+    const { firstName, lastName, phoneNumber, email, password, companyName, businessAddress } = req.body;
+    const tokens = await authService.signup(firstName, lastName, phoneNumber, email, password, companyName, businessAddress);
     sendSuccess(res, tokens, 'Organization created successfully', 201);
   } catch (err) {
     if (err instanceof Error && (err.message === 'Email already registered' || err.message === 'Phone number already registered')) {

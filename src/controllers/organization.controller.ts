@@ -6,7 +6,7 @@ import { AuthRequest } from '../types';
 
 export async function get(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const org = await organizationService.getOrganization();
+    const org = await organizationService.getOrganization(req.user!.orgId);
     sendSuccess(res, org, 'Organization settings fetched successfully');
   } catch (err) {
     next(err);
@@ -28,7 +28,7 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
 
 export async function update(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const org = await organizationService.updateOrganization(req.body);
+    const org = await organizationService.updateOrganization(req.user!.orgId, req.body);
     sendSuccess(res, org, 'Organization settings updated successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'Organization settings not found') {
@@ -41,8 +41,8 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
 
 export async function getSchedule(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const schedule = await organizationScheduleService.getSchedule();
-    const nonWorkingDays = await organizationScheduleService.getNonWorkingDays();
+    const schedule = await organizationScheduleService.getSchedule(req.user!.orgId);
+    const nonWorkingDays = await organizationScheduleService.getNonWorkingDays(req.user!.orgId);
     sendSuccess(res, { ...schedule?.toJSON(), nonWorkingDays }, 'Working schedule fetched successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'Organization not found') {
@@ -56,7 +56,7 @@ export async function getSchedule(req: AuthRequest, res: Response, next: NextFun
 export async function upsertSchedule(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const { startTime, endTime, shiftType, nonWorkingDays } = req.body;
-    const schedule = await organizationScheduleService.upsertSchedule(startTime, endTime, shiftType, nonWorkingDays);
+    const schedule = await organizationScheduleService.upsertSchedule(req.user!.orgId, startTime, endTime, shiftType, nonWorkingDays);
     sendSuccess(res, schedule, 'Working schedule updated successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'Organization not found') {
@@ -69,7 +69,7 @@ export async function upsertSchedule(req: AuthRequest, res: Response, next: Next
 
 export async function getWorkingDays(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const result = await organizationScheduleService.getWorkingDays();
+    const result = await organizationScheduleService.getWorkingDays(req.user!.orgId);
     sendSuccess(res, result, 'Working days fetched successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'Organization not found') {
@@ -82,7 +82,7 @@ export async function getWorkingDays(req: AuthRequest, res: Response, next: Next
 
 export async function updateWorkingDays(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const result = await organizationScheduleService.updateWorkingDays(req.body.days);
+    const result = await organizationScheduleService.updateWorkingDays(req.user!.orgId, req.body.days);
     sendSuccess(res, result, 'Working days updated successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'Organization not found') {
@@ -99,7 +99,7 @@ export async function updateWorkingDays(req: AuthRequest, res: Response, next: N
 
 export async function getHolidays(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const holidays = await organizationScheduleService.getHolidays();
+    const holidays = await organizationScheduleService.getHolidays(req.user!.orgId);
     sendSuccess(res, holidays, 'Holidays fetched successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'Organization not found') {
@@ -112,7 +112,7 @@ export async function getHolidays(req: AuthRequest, res: Response, next: NextFun
 
 export async function createHoliday(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const holiday = await organizationScheduleService.createHoliday(req.body);
+    const holiday = await organizationScheduleService.createHoliday(req.user!.orgId, req.body);
     sendSuccess(res, holiday, 'Holiday created successfully', 201);
   } catch (err) {
     if (err instanceof Error && err.message === 'Organization not found') {
@@ -129,7 +129,7 @@ export async function createHoliday(req: AuthRequest, res: Response, next: NextF
 
 export async function updateHoliday(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const holiday = await organizationScheduleService.updateHoliday(req.params.id as string, req.body);
+    const holiday = await organizationScheduleService.updateHoliday(req.user!.orgId, req.params.id as string, req.body);
     sendSuccess(res, holiday, 'Holiday updated successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'Organization not found') {
@@ -150,7 +150,7 @@ export async function updateHoliday(req: AuthRequest, res: Response, next: NextF
 
 export async function deleteHoliday(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    await organizationScheduleService.deleteHoliday(req.params.id as string);
+    await organizationScheduleService.deleteHoliday(req.user!.orgId, req.params.id as string);
     sendSuccess(res, null, 'Holiday deleted successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'Organization not found') {

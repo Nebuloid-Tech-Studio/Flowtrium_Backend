@@ -17,7 +17,7 @@ async function resolveOrgId(req: AuthRequest): Promise<string> {
 
 export async function getRoles(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const roles = await roleService.getRoles();
+    const roles = await roleService.getRoles(req.user!.orgId);
     sendSuccess(res, roles, 'Roles fetched successfully');
   } catch (err) {
     next(err);

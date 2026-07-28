@@ -16,8 +16,9 @@ interface UpdatePermissionInput {
   accessLevel: AccessLevel;
 }
 
-export async function getRoles(): Promise<Role[]> {
+export async function getRoles(organizationId: string): Promise<Role[]> {
   return Role.findAll({
+    where: { organizationId },
     order: [['name', 'ASC']],
   });
 }
@@ -36,28 +37,32 @@ export async function getRolePermissions(roleId: number) {
     throw new Error('Role not found');
   }
 
+  const modules = await Module.findAll({
+    include: [{ model: Permission }],
+    order: [['sortOrder', 'ASC']],
+  });
+
   const rolePermissions = await RolePermission.findAll({
     where: { roleId },
-    include: [
-      {
-        model: Permission,
-        include: [{ model: Module }],
-      },
-    ],
   });
+
+  const accessMap = new Map(
+    rolePermissions.map((rp) => [rp.permissionId, rp.accessLevel])
+  );
 
   return {
     role,
-    permissions: rolePermissions.map((rp) => ({
-      id: rp.id,
-      permissionId: rp.permissionId,
-      permissionKey: rp.permission.key,
-      permissionDisplayName: rp.permission.displayName,
-      moduleId: rp.permission.module.id,
-      moduleKey: rp.permission.module.key,
-      moduleDisplayName: rp.permission.module.displayName,
-      accessLevel: rp.accessLevel,
-    })),
+    permissions: modules.flatMap((mod) =>
+      (mod.permissions ?? []).map((perm) => ({
+        permissionId: perm.id,
+        permissionKey: perm.key,
+        permissionDisplayName: perm.displayName,
+        moduleId: mod.id,
+        moduleKey: mod.key,
+        moduleDisplayName: mod.displayName,
+        accessLevel: accessMap.get(perm.id) ?? AccessLevel.NONE,
+      }))
+    ),
   };
 }
 
@@ -94,23 +99,30 @@ export async function updateRolePermissions(
   const transaction = await sequelize.transaction();
 
   try {
-    await RolePermission.destroy({
-      where: { roleId },
-      transaction,
-    });
+    const deleteIds = permissions
+      .filter((p) => p.accessLevel === AccessLevel.NONE)
+      .map((p) => p.permissionId);
 
-    if (permissions.length > 0) {
-      const records = permissions
-        .filter((p) => p.accessLevel !== AccessLevel.NONE)
-        .map((p) => ({
-          roleId,
-          permissionId: p.permissionId,
-          accessLevel: p.accessLevel,
-        }));
+    if (deleteIds.length > 0) {
+      await RolePermission.destroy({
+        where: { roleId, permissionId: deleteIds },
+        transaction,
+      });
+    }
 
-      if (records.length > 0) {
-        await RolePermission.bulkCreate(records, { transaction });
-      }
+    const upsertRecords = permissions
+      .filter((p) => p.accessLevel !== AccessLevel.NONE)
+      .map((p) => ({
+        roleId,
+        permissionId: p.permissionId,
+        accessLevel: p.accessLevel,
+      }));
+
+    if (upsertRecords.length > 0) {
+      await RolePermission.bulkCreate(upsertRecords, {
+        updateOnDuplicate: ['accessLevel'],
+        transaction,
+      });
     }
 
     await transaction.commit();

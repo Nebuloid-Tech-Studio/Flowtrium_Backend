@@ -109,6 +109,10 @@ export async function updateDepartment(req: AuthRequest, res: Response, next: Ne
       sendError(res, err.message, 422);
       return;
     }
+    if (err instanceof Error && err.message === 'Department head must be a member of the department') {
+      sendError(res, err.message, 422);
+      return;
+    }
     if (err instanceof Error && err.message === 'A department cannot be its own parent') {
       sendError(res, err.message, 422);
       return;
@@ -155,6 +159,16 @@ export async function removeDepartmentMember(req: AuthRequest, res: Response, ne
       sendError(res, err.message, 422);
       return;
     }
+    next(err);
+  }
+}
+
+export async function getDepartmentHeadCandidates(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const departmentId = req.query.departmentId ? Number(req.query.departmentId) : null;
+    const users = await departmentService.getDepartmentHeadCandidates(req.user!.orgId, departmentId);
+    sendSuccess(res, users, 'Head candidates fetched successfully');
+  } catch (err) {
     next(err);
   }
 }

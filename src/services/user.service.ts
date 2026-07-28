@@ -311,7 +311,7 @@ export async function deleteUser(organizationId: string, targetId: number, curre
       },
     });
 
-    if (activeOwners <= 1) {
+    if (user.roleId === ownerRole.id && activeOwners <= 1) {
       throw new Error('Cannot delete the last Owner in the organization');
     }
   }
