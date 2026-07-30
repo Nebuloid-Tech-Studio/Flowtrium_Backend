@@ -18,6 +18,13 @@ import { ProjectTemplate } from './project-template.model';
 import { ProjectStatus } from './project-status.model';
 import { OrganizationProjectDefault } from './organization-project-default.model';
 import { Project } from './project.model';
+import { TaskStatus } from './task-status.model';
+import { Task } from './task.model';
+import { ProjectMember } from './project-member.model';
+import { TaskMember } from './task-member.model';
+import { TaskComment } from './task-comment.model';
+import { TaskAttachment } from './task-attachment.model';
+import { TaskActivityLog } from './task-activity-log.model';
 
 @Table({
   tableName: 'organization_settings',
@@ -97,6 +104,27 @@ export class OrganizationSetting extends Model {
 
   @HasMany(() => Project)
   projects!: Project[];
+
+  @HasMany(() => TaskStatus)
+  taskStatuses!: TaskStatus[];
+
+  @HasMany(() => Task)
+  tasks!: Task[];
+
+  @HasMany(() => ProjectMember)
+  projectMembers!: ProjectMember[];
+
+  @HasMany(() => TaskMember)
+  taskMembers!: TaskMember[];
+
+  @HasMany(() => TaskComment)
+  taskComments!: TaskComment[];
+
+  @HasMany(() => TaskAttachment)
+  taskAttachments!: TaskAttachment[];
+
+  @HasMany(() => TaskActivityLog)
+  taskActivityLogs!: TaskActivityLog[];
 
   @CreatedAt
   createdAt!: Date;

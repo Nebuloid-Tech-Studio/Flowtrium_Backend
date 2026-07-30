@@ -13,6 +13,7 @@ import { OrganizationSetting } from './organization.model';
 import { User } from './user.model';
 import { ProjectTemplate } from './project-template.model';
 import { Project } from './project.model';
+import { Task } from './task.model';
 
 @Table({
   tableName: 'departments',
@@ -112,6 +113,9 @@ export class Department extends Model {
 
   @HasMany(() => Project)
   projects!: Project[];
+
+  @HasMany(() => Task)
+  tasks!: Task[];
 
   @CreatedAt
   createdAt!: Date;

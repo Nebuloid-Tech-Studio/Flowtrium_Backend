@@ -8,12 +8,15 @@ import {
   DeletedAt,
   ForeignKey,
   BelongsTo,
+  HasMany,
 } from 'sequelize-typescript';
 import { OrganizationSetting } from './organization.model';
 import { User } from './user.model';
 import { Department } from './department.model';
 import { ProjectStatus } from './project-status.model';
 import { ProjectTemplate } from './project-template.model';
+import { Task } from './task.model';
+import { ProjectMember } from './project-member.model';
 import { ProjectPriority, ProjectVisibility, ProjectApprovalState, ProjectStatus as ProjectStatusEnum } from '../types';
 
 @Table({
@@ -217,6 +220,12 @@ export class Project extends Model {
 
   @BelongsTo(() => User, 'archivedBy')
   archiver!: User | null;
+
+  @HasMany(() => Task)
+  tasks!: Task[];
+
+  @HasMany(() => ProjectMember)
+  projectMembers!: ProjectMember[];
 
   @CreatedAt
   createdAt!: Date;

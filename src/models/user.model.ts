@@ -17,6 +17,13 @@ import { ProjectStatus } from './project-status.model';
 import { OrganizationApprovalWorkflow } from './organization-approval-workflow.model';
 import { OrganizationProjectDefault } from './organization-project-default.model';
 import { Project } from './project.model';
+import { TaskStatus } from './task-status.model';
+import { Task } from './task.model';
+import { ProjectMember } from './project-member.model';
+import { TaskMember } from './task-member.model';
+import { TaskComment } from './task-comment.model';
+import { TaskAttachment } from './task-attachment.model';
+import { TaskActivityLog } from './task-activity-log.model';
 
 @Table({
   tableName: 'users',
@@ -160,6 +167,12 @@ export class User extends Model {
   @HasMany(() => ProjectStatus, 'createdBy')
   createdStatuses!: ProjectStatus[];
 
+  @HasMany(() => TaskStatus, 'createdBy')
+  createdTaskStatuses!: TaskStatus[];
+
+  @HasMany(() => TaskStatus, 'updatedBy')
+  updatedTaskStatuses!: TaskStatus[];
+
   @HasMany(() => ProjectStatus, 'updatedBy')
   updatedStatuses!: ProjectStatus[];
 
@@ -189,6 +202,30 @@ export class User extends Model {
 
   @HasMany(() => Project, 'archivedBy')
   archivedProjects!: Project[];
+
+  @HasMany(() => Task, 'assigneeId')
+  assignedTasks!: Task[];
+
+  @HasMany(() => Task, 'createdBy')
+  createdTasks!: Task[];
+
+  @HasMany(() => Task, 'updatedBy')
+  updatedTasks!: Task[];
+
+  @HasMany(() => ProjectMember)
+  projectMemberships!: ProjectMember[];
+
+  @HasMany(() => TaskMember)
+  taskMemberships!: TaskMember[];
+
+  @HasMany(() => TaskComment)
+  taskComments!: TaskComment[];
+
+  @HasMany(() => TaskAttachment, 'uploadedBy')
+  uploadedAttachments!: TaskAttachment[];
+
+  @HasMany(() => TaskActivityLog)
+  taskActivityLogs!: TaskActivityLog[];
 
   @CreatedAt
   createdAt!: Date;

@@ -34,6 +34,7 @@ export interface JwtPayload {
 
 export interface AuthRequest extends Request {
   user?: JwtPayload;
+  permissionsMap?: Map<string, AccessLevel>;
 }
 
 export interface PaginationQuery {
@@ -138,6 +139,27 @@ export enum TemplateTaskPriority {
   MEDIUM = 'MEDIUM',
   HIGH = 'HIGH',
   URGENT = 'URGENT',
+}
+
+export enum TaskPriority {
+  LOW = 'LOW',
+  MEDIUM = 'MEDIUM',
+  HIGH = 'HIGH',
+  URGENT = 'URGENT',
+}
+
+export enum TaskActivityAction {
+  CREATED = 'CREATED',
+  UPDATED = 'UPDATED',
+  STATUS_CHANGED = 'STATUS_CHANGED',
+  ASSIGNED = 'ASSIGNED',
+  COMMENT_ADDED = 'COMMENT_ADDED',
+  ATTACHMENT_UPLOADED = 'ATTACHMENT_UPLOADED',
+  SUBTASK_CREATED = 'SUBTASK_CREATED',
+  SUBTASK_COMPLETED = 'SUBTASK_COMPLETED',
+  OWNER_CHANGED = 'OWNER_CHANGED',
+  PRIORITY_CHANGED = 'PRIORITY_CHANGED',
+  COMPLETED = 'COMPLETED',
 }
 
 export { ProjectVisibility as DefaultProjectVisibility };

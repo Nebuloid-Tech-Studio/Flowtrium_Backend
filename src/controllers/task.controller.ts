@@ -1,0 +1,134 @@
+import { Response, NextFunction } from 'express';
+import * as taskService from '../services/task.service';
+import { sendSuccess, sendError } from '../utils/response';
+import { AuthRequest } from '../types';
+
+export async function list(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { page, limit, search, statusId, priority, departmentId, assigneeId } = req.query;
+    const result = await taskService.getTasksByProject(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.projectId as string,
+      {
+        page: page ? Number(page) : undefined,
+        limit: limit ? Number(limit) : undefined,
+        search: search as string | undefined,
+        statusId: statusId as string | undefined,
+        priority: priority as string | undefined,
+        departmentId: departmentId ? Number(departmentId) : undefined,
+        assigneeId: assigneeId ? Number(assigneeId) : undefined,
+      },
+    );
+    sendSuccess(res, result, 'Tasks fetched successfully');
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Project not found') {
+      sendError(res, err.message, 404);
+      return;
+    }
+    if (err instanceof Error && err.message === 'Forbidden') {
+      sendError(res, err.message, 403);
+      return;
+    }
+    next(err);
+  }
+}
+
+export async function getById(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const task = await taskService.getTaskById(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+    );
+    sendSuccess(res, task, 'Task fetched successfully');
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Task not found') {
+      sendError(res, err.message, 404);
+      return;
+    }
+    if (err instanceof Error && err.message === 'Forbidden') {
+      sendError(res, err.message, 403);
+      return;
+    }
+    next(err);
+  }
+}
+
+export async function create(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const task = await taskService.createTask(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.projectId as string,
+      req.body,
+    );
+    sendSuccess(res, task, 'Task created successfully', 201);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Forbidden') {
+      sendError(res, err.message, 403);
+      return;
+    }
+    if (err instanceof Error && (err.message === 'Project not found' || err.message === 'Department not found in your organization' || err.message === 'Assignee not found in your organization' || err.message === 'Task status not found in your organization' || err.message === 'No task status found. Please create a task status first.')) {
+      sendError(res, err.message, 404);
+      return;
+    }
+    if (err instanceof Error && err.message === 'Assignee is not a member of this project') {
+      sendError(res, err.message, 422);
+      return;
+    }
+    next(err);
+  }
+}
+
+export async function update(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const task = await taskService.updateTask(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.body,
+    );
+    sendSuccess(res, task, 'Task updated successfully');
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Task not found') {
+      sendError(res, err.message, 404);
+      return;
+    }
+    if (err instanceof Error && err.message === 'Forbidden') {
+      sendError(res, err.message, 403);
+      return;
+    }
+    if (err instanceof Error && (err.message === 'Department not found in your organization' || err.message === 'Assignee not found in your organization' || err.message === 'Task status not found in your organization')) {
+      sendError(res, err.message, 404);
+      return;
+    }
+    next(err);
+  }
+}
+
+export async function remove(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    await taskService.deleteTask(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+    );
+    sendSuccess(res, null, 'Task deleted successfully');
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Task not found') {
+      sendError(res, err.message, 404);
+      return;
+    }
+    if (err instanceof Error && err.message === 'Forbidden') {
+      sendError(res, err.message, 403);
+      return;
+    }
+    next(err);
+  }
+}

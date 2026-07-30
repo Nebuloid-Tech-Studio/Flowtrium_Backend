@@ -15,6 +15,14 @@ import { ProjectTemplateTask } from '../models/project-template-task.model';
 import { ProjectStatus } from '../models/project-status.model';
 import { OrganizationApprovalWorkflow } from '../models/organization-approval-workflow.model';
 import { OrganizationProjectDefault } from '../models/organization-project-default.model';
+import { TaskStatus } from '../models/task-status.model';
+import { Task } from '../models/task.model';
+import { TaskSubtask } from '../models/task-subtask.model';
+import { ProjectMember } from '../models/project-member.model';
+import { TaskMember } from '../models/task-member.model';
+import { TaskComment } from '../models/task-comment.model';
+import { TaskAttachment } from '../models/task-attachment.model';
+import { TaskActivityLog } from '../models/task-activity-log.model';
 
 const sequelize = new Sequelize({
   dialect: 'postgres',
@@ -23,7 +31,8 @@ const sequelize = new Sequelize({
   database: process.env.DB_NAME || 'flowtrium',
   username: process.env.DB_USER || 'postgres',
   password: process.env.DB_PASSWORD || 'postgres',
-  models: [User, Project, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department, ProjectTemplate, ProjectTemplateTask, ProjectStatus, OrganizationApprovalWorkflow, OrganizationProjectDefault],
+  models: [User, Project, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department, ProjectTemplate, ProjectTemplateTask, ProjectStatus, OrganizationApprovalWorkflow,            OrganizationProjectDefault, TaskStatus, Task, TaskSubtask,
+           ProjectMember, TaskMember, TaskComment, TaskAttachment, TaskActivityLog],
   logging: process.env.NODE_ENV === 'development' ? console.log : false,
   pool: {
     max: 10,
