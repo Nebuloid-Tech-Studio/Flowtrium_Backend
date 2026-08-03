@@ -1,6 +1,40 @@
 import { body, param, query } from 'express-validator';
 import { TaskPriority } from '../types';
 
+function rejectUnknownFields(allowedFields: string[]) {
+  return body().custom((_, { req }) => {
+    const unknown = Object.keys(req.body || {}).filter((field) => !allowedFields.includes(field));
+    if (unknown.length > 0) {
+      throw new Error(`Unknown field${unknown.length > 1 ? 's' : ''} are not allowed: ${unknown.join(', ')}`);
+    }
+    return true;
+  });
+}
+
+const CREATE_ALLOWED_FIELDS = [
+  'title',
+  'description',
+  'priority',
+  'deadline',
+  'departmentId',
+  'assigneeId',
+  'statusId',
+  'estimatedHours',
+];
+
+const UPDATE_ALLOWED_FIELDS = [
+  'title',
+  'description',
+  'priority',
+  'deadline',
+  'departmentId',
+  'assigneeId',
+  'statusId',
+  'progress',
+  'estimatedHours',
+  'actualHours',
+];
+
 export const projectIdParam = [
   param('projectId')
     .notEmpty().withMessage('Project ID is required')
@@ -41,6 +75,44 @@ export const listTasksValidation = [
     .toInt(),
 ];
 
+export const globalListTasksValidation = [
+  query('page')
+    .optional()
+    .isInt({ min: 1 }).withMessage('Page must be a positive integer')
+    .toInt(),
+  query('limit')
+    .optional()
+    .isInt({ min: 1, max: 100 }).withMessage('Limit must be between 1 and 100')
+    .toInt(),
+  query('search')
+    .optional()
+    .trim(),
+  query('projectId')
+    .optional()
+    .isUUID().withMessage('Invalid project ID'),
+  query('statusId')
+    .optional()
+    .isUUID().withMessage('Invalid status ID'),
+  query('priority')
+    .optional()
+    .isIn(Object.values(TaskPriority)).withMessage(`Priority must be one of: ${Object.values(TaskPriority).join(', ')}`),
+  query('departmentId')
+    .optional()
+    .isInt({ min: 1 }).withMessage('Department ID must be a positive integer')
+    .toInt(),
+  query('assigneeId')
+    .optional()
+    .isInt({ min: 1 }).withMessage('Assignee ID must be a positive integer')
+    .toInt(),
+  query('dueDate')
+    .optional()
+    .isISO8601().withMessage('Due date must be a valid date'),
+  query('overdue')
+    .optional()
+    .isBoolean().withMessage('Overdue must be a boolean')
+    .toBoolean(),
+];
+
 export const createTaskValidation = [
   body('title')
     .trim()
@@ -68,6 +140,8 @@ export const createTaskValidation = [
   body('estimatedHours')
     .optional({ values: 'null' })
     .isFloat({ min: 0 }).withMessage('Estimated hours must be a positive number'),
+
+  rejectUnknownFields(CREATE_ALLOWED_FIELDS),
 ];
 
 export const updateTaskValidation = [
@@ -104,7 +178,6 @@ export const updateTaskValidation = [
   body('actualHours')
     .optional({ values: 'null' })
     .isFloat({ min: 0 }).withMessage('Actual hours must be a positive number'),
-  body('organizationId').not().exists().withMessage('Organization ID cannot be changed'),
-  body('projectId').not().exists().withMessage('Project ID cannot be changed'),
-  body('createdBy').not().exists().withMessage('Creator cannot be changed'),
+
+  rejectUnknownFields(UPDATE_ALLOWED_FIELDS),
 ];

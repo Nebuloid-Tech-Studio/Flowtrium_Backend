@@ -13,6 +13,7 @@ import { OrganizationNonWorkingDay } from '../models/organization-non-working-da
 import { ProjectStatus } from '../models/project-status.model';
 import { OrganizationApprovalWorkflow } from '../models/organization-approval-workflow.model';
 import { OrganizationProjectDefault } from '../models/organization-project-default.model';
+import { createDefaultTaskStatuses } from './task-status.service';
 
 const SALT_ROUNDS = 12;
 
@@ -130,6 +131,8 @@ export async function signup(
         { transaction: t },
       );
     }
+
+    await createDefaultTaskStatuses(org.id, user.id, t);
 
     await OrganizationApprovalWorkflow.create(
       {

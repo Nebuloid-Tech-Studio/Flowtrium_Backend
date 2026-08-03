@@ -35,6 +35,37 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction):
   }
 }
 
+export async function listGlobal(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { page, limit, search, projectId, statusId, priority, departmentId, assigneeId, dueDate } = req.query;
+    const overdue = req.query.overdue as string | boolean | undefined;
+    const result = await taskService.getGlobalTasks(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      {
+        page: page ? Number(page) : undefined,
+        limit: limit ? Number(limit) : undefined,
+        search: search as string | undefined,
+        projectId: projectId as string | undefined,
+        statusId: statusId as string | undefined,
+        priority: priority as string | undefined,
+        departmentId: departmentId ? Number(departmentId) : undefined,
+        assigneeId: assigneeId ? Number(assigneeId) : undefined,
+        dueDate: dueDate as string | undefined,
+        overdue: overdue === 'true' || overdue === true,
+      },
+    );
+    sendSuccess(res, result, 'Tasks fetched successfully');
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Forbidden') {
+      sendError(res, err.message, 403);
+      return;
+    }
+    next(err);
+  }
+}
+
 export async function getById(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const task = await taskService.getTaskById(
@@ -76,7 +107,7 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
       sendError(res, err.message, 404);
       return;
     }
-    if (err instanceof Error && err.message === 'Assignee is not a member of this project') {
+    if (err instanceof Error && err.message === 'Assignee is not part of this project\'s department') {
       sendError(res, err.message, 422);
       return;
     }
