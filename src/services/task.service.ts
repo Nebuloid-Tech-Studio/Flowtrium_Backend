@@ -1,9 +1,6 @@
 import { Op, Transaction, ProjectionAlias } from 'sequelize';
 import sequelize from '../config/database';
 import { Task } from '../models/task.model';
-import { TaskSubtask } from '../models/task-subtask.model';
-import { TaskMember } from '../models/task-member.model';
-import { TaskActivityLog } from '../models/task-activity-log.model';
 import { TaskStatus } from '../models/task-status.model';
 import { Department } from '../models/department.model';
 import { User } from '../models/user.model';
@@ -16,6 +13,8 @@ import {
   TaskPermissions,
   ProjectMemberRole,
 } from './task-authorization.service';
+import { createActivityLog, ensureTaskMember, resolveTaskStatus } from './task-activity.service';
+import * as taskReviewService from './task-review.service';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -83,16 +82,6 @@ const GLOBAL_TASK_LIST_INCLUDE = [
   { model: Project, as: 'project', attributes: ['id', 'name', 'managerId'] },
 ];
 
-const TASK_DETAIL_INCLUDE = [
-  { model: User, as: 'assignee', attributes: ['id', 'name', 'email', 'avatar'] },
-  { model: Department, as: 'department', attributes: ['id', 'name'] },
-  { model: TaskStatus, as: 'taskStatus', attributes: ['id', 'name', 'color'] },
-  { model: User, as: 'creator', attributes: ['id', 'name', 'email', 'avatar'] },
-  { model: User, as: 'updater', attributes: ['id', 'name', 'email', 'avatar'] },
-  { model: TaskSubtask, as: 'subtasks', attributes: ['id', 'title', 'completed', 'sortOrder'] },
-  { model: TaskMember, as: 'taskMembers', include: [{ model: User, attributes: ['id', 'name', 'email', 'avatar'] }] },
-];
-
 const TASK_LIST_COUNTS: ProjectionAlias[] = [
   [sequelize.literal('(SELECT COUNT(*)::int FROM "task_subtasks" WHERE "task_subtasks"."taskId" = "Task"."id")'), 'subtaskCount'],
   [sequelize.literal('(SELECT COUNT(*)::int FROM "task_subtasks" WHERE "task_subtasks"."taskId" = "Task"."id" AND "task_subtasks"."completed" = true)'), 'completedSubtasks'],
@@ -100,71 +89,6 @@ const TASK_LIST_COUNTS: ProjectionAlias[] = [
   [sequelize.literal('(SELECT COUNT(*)::int FROM "task_comments" WHERE "task_comments"."taskId" = "Task"."id")'), 'commentsCount'],
 ];
 
-const TASK_DETAIL_COUNTS: ProjectionAlias[] = [
-  [sequelize.literal('(SELECT COUNT(*)::int FROM "task_subtasks" WHERE "task_subtasks"."taskId" = "Task"."id")'), 'subtaskCount'],
-  [sequelize.literal('(SELECT COUNT(*)::int FROM "task_subtasks" WHERE "task_subtasks"."taskId" = "Task"."id" AND "task_subtasks"."completed" = true)'), 'completedSubtasks'],
-  [sequelize.literal('(SELECT COUNT(*)::int FROM "task_comments" WHERE "task_comments"."taskId" = "Task"."id")'), 'commentsCount'],
-  [sequelize.literal('(SELECT COUNT(*)::int FROM "task_attachments" WHERE "task_attachments"."taskId" = "Task"."id")'), 'attachmentsCount'],
-  [sequelize.literal('(SELECT COUNT(*)::int FROM "task_activity_logs" WHERE "task_activity_logs"."taskId" = "Task"."id")'), 'activityCount'],
-  [sequelize.literal('(SELECT COUNT(*)::int FROM "task_members" WHERE "task_members"."taskId" = "Task"."id")'), 'memberCount'],
-];
-
-async function createActivityLog(
-  organizationId: string,
-  taskId: string,
-  userId: number,
-  action: TaskActivityAction,
-  details?: object | null,
-  transaction?: Transaction,
-): Promise<void> {
-  await TaskActivityLog.create(
-    { organizationId, taskId, userId, action, details: details || null },
-    { transaction },
-  );
-}
-
-async function ensureTaskMember(
-  organizationId: string,
-  taskId: string,
-  userId: number,
-  transaction?: Transaction,
-): Promise<void> {
-  const existing = await TaskMember.findOne({ where: { taskId, userId }, transaction });
-  if (!existing) {
-    await TaskMember.create(
-      { organizationId, taskId, userId, joinedAt: new Date() },
-      { transaction },
-    );
-  }
-}
-
-async function resolveTaskStatus(organizationId: string, statusId?: string): Promise<string> {
-  if (statusId) {
-    const status = await TaskStatus.findOne({ where: { id: statusId, organizationId } });
-    if (!status) {
-      throw new Error('Task status not found in your organization');
-    }
-    return statusId;
-  }
-
-  const defaultStatus = await TaskStatus.findOne({
-    where: { organizationId, isDefault: true },
-    order: [['sortOrder', 'ASC']],
-  });
-  if (defaultStatus) {
-    return defaultStatus.id;
-  }
-
-  const firstStatus = await TaskStatus.findOne({
-    where: { organizationId },
-    order: [['sortOrder', 'ASC']],
-  });
-  if (firstStatus) {
-    return firstStatus.id;
-  }
-
-  throw new Error('No task status found. Please create a task status first.');
-}
 
 function assertAllowedEditor(ctx: TaskAccessContext, data: UpdateTaskInput): void {
   if (taskAuthorization.canEditTask(ctx)) {
@@ -447,38 +371,7 @@ export async function getTaskById(
   organizationId: string,
   taskId: string,
 ) {
-  const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
-
-  if (!taskAuthorization.canViewTask(ctx)) {
-    throw new Error('Forbidden');
-  }
-
-  const fullTask = await Task.findOne({
-    where: { id: taskId, organizationId },
-    attributes: { include: TASK_DETAIL_COUNTS },
-    include: TASK_DETAIL_INCLUDE,
-  });
-
-  if (!fullTask) {
-    throw new Error('Task not found');
-  }
-
-  const result = fullTask.toJSON() as any;
-
-  const summary = {
-    subtaskCount: Number(result.subtaskCount) || 0,
-    completedSubtasks: Number(result.completedSubtasks) || 0,
-    commentsCount: Number(result.commentsCount) || 0,
-    attachmentsCount: Number(result.attachmentsCount) || 0,
-    activityCount: Number(result.activityCount) || 0,
-    memberCount: Number(result.memberCount) || 0,
-  };
-
-  return {
-    ...result,
-    summary,
-    permissions: taskAuthorization.getPermissions(ctx),
-  };
+  return taskReviewService.getTaskReviewPage(userRole, userId, organizationId, taskId);
 }
 
 export async function createTask(

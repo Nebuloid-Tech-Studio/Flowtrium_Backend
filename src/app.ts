@@ -6,14 +6,20 @@ import express from 'express';
 import cors from 'cors';
 import sequelize from './config/database';
 import routes from './routes';
+import { getStaticMountDirectory } from './services/storage.service';
 import { sendError } from './utils/response';
 
 const app = express();
 const PORT = process.env.PORT || 4000;
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
+
+const staticDir = getStaticMountDirectory();
+if (staticDir) {
+  app.use('/uploads', express.static(staticDir));
+}
 
 app.use('/api', routes);
 

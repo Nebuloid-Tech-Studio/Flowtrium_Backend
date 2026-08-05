@@ -47,6 +47,24 @@ export const taskIdParam = [
     .isUUID().withMessage('Invalid task ID'),
 ];
 
+export const commentIdParam = [
+  param('commentId')
+    .notEmpty().withMessage('Comment ID is required')
+    .isUUID().withMessage('Invalid comment ID'),
+];
+
+export const attachmentIdParam = [
+  param('attachmentId')
+    .notEmpty().withMessage('Attachment ID is required')
+    .isUUID().withMessage('Invalid attachment ID'),
+];
+
+export const subtaskIdParam = [
+  param('subtaskId')
+    .notEmpty().withMessage('Subtask ID is required')
+    .isUUID().withMessage('Invalid subtask ID'),
+];
+
 export const listTasksValidation = [
   query('page')
     .optional()
@@ -180,4 +198,59 @@ export const updateTaskValidation = [
     .isFloat({ min: 0 }).withMessage('Actual hours must be a positive number'),
 
   rejectUnknownFields(UPDATE_ALLOWED_FIELDS),
+];
+
+export const rejectTaskValidation = [
+  body('reason')
+    .trim()
+    .notEmpty().withMessage('Reason is required')
+    .isLength({ max: 2000 }).withMessage('Reason must be at most 2000 characters'),
+
+  rejectUnknownFields(['reason']),
+];
+
+export const createCommentValidation = [
+  body('comment')
+    .trim()
+    .notEmpty().withMessage('Comment is required')
+    .isLength({ max: 10000 }).withMessage('Comment must be at most 10000 characters'),
+
+  rejectUnknownFields(['comment']),
+];
+
+export const updateCommentValidation = [
+  body('comment')
+    .trim()
+    .notEmpty().withMessage('Comment is required')
+    .isLength({ max: 10000 }).withMessage('Comment must be at most 10000 characters'),
+
+  rejectUnknownFields(['comment']),
+];
+
+export const createSubtaskValidation = [
+  body('title')
+    .trim()
+    .notEmpty().withMessage('Title is required')
+    .isLength({ max: 255 }).withMessage('Title must be at most 255 characters'),
+  body('sortOrder')
+    .optional()
+    .isInt().withMessage('Sort order must be an integer'),
+
+  rejectUnknownFields(['title', 'sortOrder']),
+];
+
+export const updateSubtaskValidation = [
+  body('title')
+    .optional()
+    .trim()
+    .notEmpty().withMessage('Title cannot be empty')
+    .isLength({ max: 255 }).withMessage('Title must be at most 255 characters'),
+  body('completed')
+    .optional()
+    .isBoolean().withMessage('Completed must be a boolean'),
+  body('sortOrder')
+    .optional()
+    .isInt().withMessage('Sort order must be an integer'),
+
+  rejectUnknownFields(['title', 'completed', 'sortOrder']),
 ];

@@ -181,6 +181,31 @@ export class TaskAuthorizationService {
     return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
   }
 
+  public canSubmitReview(ctx: TaskAccessContext): boolean {
+    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
+  }
+
+  /**
+   * Whether the user may act at a given approval stage.
+   * - `manager` stage: the project manager, plus org Owner/Admin (override).
+   * - `owner` stage: only org Owner/Admin.
+   * Employees can never approve.
+   */
+  public canApproveStage(ctx: TaskAccessContext, stage: 'manager' | 'owner'): boolean {
+    if (stage === 'owner') {
+      return this.isOrgAdmin(ctx);
+    }
+    return this.isOrgAdmin(ctx) || this.isManager(ctx);
+  }
+
+  public canManageSubtasks(ctx: TaskAccessContext): boolean {
+    return this.isOrgAdmin(ctx) || this.isManager(ctx);
+  }
+
+  public canUpdateSubtask(ctx: TaskAccessContext): boolean {
+    return this.canManageSubtasks(ctx) || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
+  }
+
   public getPermissions(ctx: TaskAccessContext): TaskPermissions {
     return {
       canEdit: this.canEditTask(ctx),

@@ -1,0 +1,759 @@
+import { Includeable, Transaction } from 'sequelize';
+import sequelize from '../config/database';
+import { Task } from '../models/task.model';
+import { Project } from '../models/project.model';
+import { Department } from '../models/department.model';
+import { User } from '../models/user.model';
+import { TaskStatus } from '../models/task-status.model';
+import { TaskSubtask } from '../models/task-subtask.model';
+import { TaskMember } from '../models/task-member.model';
+import { TaskComment } from '../models/task-comment.model';
+import { TaskAttachment } from '../models/task-attachment.model';
+import { TaskActivityLog } from '../models/task-activity-log.model';
+import { OrganizationApprovalWorkflow } from '../models/organization-approval-workflow.model';
+import { Role, TaskActivityAction } from '../types';
+import {
+  TaskAuthorizationService,
+  TaskAccessContext,
+  TaskPermissions,
+} from './task-authorization.service';
+import {
+  createActivityLog,
+  getUnderReviewStatus,
+  getCompletedStatus,
+  getRevisionRequiredStatus,
+} from './task-activity.service';
+import { getStorageProvider } from './storage.service';
+
+const taskAuthorization = new TaskAuthorizationService();
+
+const USER_ATTRS = ['id', 'name', 'email', 'avatar'];
+
+const PROJECT_ATTRS = [
+  'id',
+  'name',
+  'projectCode',
+  'description',
+  'statusId',
+  'priority',
+  'visibility',
+  'startDate',
+  'endDate',
+  'deadline',
+  'departmentId',
+  'ownerId',
+  'managerId',
+  'progress',
+  'createdAt',
+  'updatedAt',
+];
+
+const REVIEW_INCLUDE: Includeable[] = [
+  {
+    model: Project,
+    as: 'project',
+    attributes: PROJECT_ATTRS,
+    include: [
+      { model: User, as: 'manager', attributes: USER_ATTRS },
+      { model: User, as: 'owner', attributes: USER_ATTRS },
+    ],
+  },
+  { model: Department, as: 'department', attributes: ['id', 'name', 'code'] },
+  { model: User, as: 'assignee', attributes: USER_ATTRS },
+  { model: TaskStatus, as: 'taskStatus', attributes: ['id', 'name', 'color', 'isCompleted'] },
+  { model: User, as: 'creator', attributes: USER_ATTRS },
+  { model: User, as: 'updater', attributes: USER_ATTRS },
+  {
+    model: TaskSubtask,
+    as: 'subtasks',
+    attributes: ['id', 'title', 'completed', 'sortOrder'],
+    order: [['sortOrder', 'ASC'], ['createdAt', 'ASC']],
+  },
+  {
+    model: TaskMember,
+    as: 'taskMembers',
+    include: [{ model: User, attributes: USER_ATTRS }],
+  },
+  {
+    model: TaskComment,
+    as: 'comments',
+    include: [{ model: User, attributes: USER_ATTRS }],
+    order: [['createdAt', 'ASC']],
+  },
+  {
+    model: TaskAttachment,
+    as: 'attachments',
+    include: [{ model: User, as: 'uploader', attributes: USER_ATTRS }],
+    order: [['createdAt', 'ASC']],
+  },
+  {
+    model: TaskActivityLog,
+    as: 'activityLogs',
+    include: [{ model: User, attributes: USER_ATTRS }],
+    order: [['createdAt', 'ASC']],
+  },
+];
+
+export interface ReviewActor {
+  id: number;
+  name: string;
+  email: string;
+  avatar: string | null;
+}
+
+export interface ReviewLog {
+  id: string;
+  action: string;
+  details: Record<string, unknown> | null;
+  createdAt: Date;
+  user?: ReviewActor | null;
+}
+
+export interface TimelineStep {
+  title: string;
+  completed: boolean;
+  completedAt: Date | string | null;
+  user: ReviewActor | null;
+}
+
+export interface ApprovalInfo {
+  approvalRequired: boolean;
+  canApprove: boolean;
+  canReject: boolean;
+  currentStage: 'manager' | 'owner' | null;
+  waitingFor: string | null;
+}
+
+export interface TaskReviewPermissions extends TaskPermissions {
+  canSubmitReview: boolean;
+  canApprove: boolean;
+  canReject: boolean;
+}
+
+type ApprovalStage = 'manager' | 'owner';
+
+function toReviewLogs(logs: unknown[]): ReviewLog[] {
+  return (logs || []).map((log) => log as ReviewLog);
+}
+
+function detailsOf(log: ReviewLog): Record<string, any> {
+  return (log.details || {}) as Record<string, any>;
+}
+
+function firstWhere(logs: ReviewLog[], predicate: (log: ReviewLog) => boolean): ReviewLog | null {
+  return logs.find(predicate) || null;
+}
+
+function lastWhere(logs: ReviewLog[], predicate: (log: ReviewLog) => boolean): ReviewLog | null {
+  for (let i = logs.length - 1; i >= 0; i -= 1) {
+    if (predicate(logs[i])) {
+      return logs[i];
+    }
+  }
+  return null;
+}
+
+function statusNameOf(statusId: unknown, map: Map<string, string>): string | null {
+  if (typeof statusId !== 'string') {
+    return null;
+  }
+  return map.get(statusId) || null;
+}
+
+function isStartEvent(log: ReviewLog, statusNames: Map<string, string>): boolean {
+  const d = detailsOf(log);
+  if (log.action === TaskActivityAction.STATUS_CHANGED) {
+    const toName =
+      (d.toName as string | undefined) ||
+      statusNameOf(d.toStatusId, statusNames) ||
+      statusNameOf(d.new, statusNames);
+    if (toName && toName.toLowerCase() === 'in progress') {
+      return true;
+    }
+  }
+  if (log.action === TaskActivityAction.UPDATED) {
+    const changes: Array<{ field: string; old: unknown; new: unknown }> = Array.isArray(d.changes)
+      ? d.changes
+      : [];
+    const progressChange = changes.find((c) => c.field === 'progress');
+    if (progressChange && Number(progressChange.old) === 0 && Number(progressChange.new) > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function buildReviewTimeline(
+  task: Record<string, any>,
+  logs: ReviewLog[],
+  statusNames: Map<string, string>,
+): TimelineStep[] {
+  const createdLog = firstWhere(logs, (l) => l.action === TaskActivityAction.CREATED);
+  const assignedLog = firstWhere(logs, (l) => l.action === TaskActivityAction.ASSIGNED);
+  const startedLog = firstWhere(logs, (l) => isStartEvent(l, statusNames));
+  const submittedLog = firstWhere(logs, (l) => detailsOf(l).transition === 'SUBMITTED_FOR_REVIEW');
+  const finalApprovalLog = lastWhere(
+    logs,
+    (l) => detailsOf(l).transition === 'APPROVED' && detailsOf(l).completed === true,
+  );
+  const completedLog = lastWhere(logs, (l) => l.action === TaskActivityAction.COMPLETED);
+
+  const completed =
+    task.taskStatus?.isCompleted === true || !!finalApprovalLog || !!completedLog;
+
+  return [
+    {
+      title: 'Task Created',
+      completed: true,
+      completedAt: createdLog?.createdAt || task.createdAt || null,
+      user: createdLog?.user || task.creator || null,
+    },
+    {
+      title: 'Assigned',
+      completed: !!task.assigneeId || !!assignedLog,
+      completedAt: assignedLog?.createdAt || null,
+      user: assignedLog?.user || null,
+    },
+    {
+      title: 'Task Started',
+      completed: !!startedLog || Number(task.progress) > 0,
+      completedAt: startedLog?.createdAt || null,
+      user: startedLog?.user || null,
+    },
+    {
+      title: 'Submitted For Review',
+      completed: !!submittedLog,
+      completedAt: submittedLog?.createdAt || null,
+      user: submittedLog?.user || null,
+    },
+    {
+      title: 'Review',
+      completed: !!finalApprovalLog,
+      completedAt: finalApprovalLog?.createdAt || null,
+      user: finalApprovalLog?.user || null,
+    },
+    {
+      title: 'Completed',
+      completed,
+      completedAt: completed ? (finalApprovalLog?.createdAt || completedLog?.createdAt || task.updatedAt || null) : null,
+      user: completedLog?.user || finalApprovalLog?.user || null,
+    },
+  ];
+}
+
+export function buildApprovalStages(workflow: OrganizationApprovalWorkflow | null): ApprovalStage[] {
+  if (!workflow || !workflow.approvalRequiredBeforeCompletion) {
+    return [];
+  }
+  const stages: ApprovalStage[] = [];
+  if (workflow.managerApprovalRequired) {
+    stages.push('manager');
+  }
+  if (workflow.ownerApprovalRequired) {
+    stages.push('owner');
+  }
+  if (stages.length === 0) {
+    stages.push('owner');
+  }
+  return stages;
+}
+
+function reviewPhaseOf(logs: ReviewLog[]): 'none' | 'in_review' | 'revision' | 'completed' {
+  let phase: 'none' | 'in_review' | 'revision' | 'completed' = 'none';
+  for (const log of logs) {
+    const d = detailsOf(log);
+    if (d.transition === 'SUBMITTED_FOR_REVIEW') {
+      phase = 'in_review';
+    } else if (d.transition === 'REJECTED') {
+      phase = 'revision';
+    } else if (d.transition === 'APPROVED' && d.completed === true) {
+      phase = 'completed';
+    } else if (log.action === TaskActivityAction.COMPLETED) {
+      phase = 'completed';
+    }
+  }
+  return phase;
+}
+
+function computePendingStage(logs: ReviewLog[], stages: ApprovalStage[]): ApprovalStage | null {
+  if (stages.length === 0) {
+    return null;
+  }
+  const approved = new Set<ApprovalStage>();
+  for (const log of logs) {
+    const d = detailsOf(log);
+    if (d.transition === 'SUBMITTED_FOR_REVIEW' || d.transition === 'REJECTED') {
+      approved.clear();
+    }
+    if (d.transition === 'APPROVED' && typeof d.stage === 'string') {
+      approved.add(d.stage as ApprovalStage);
+    }
+  }
+  for (const stage of stages) {
+    if (!approved.has(stage)) {
+      return stage;
+    }
+  }
+  return null;
+}
+
+function stageLabel(stage: ApprovalStage | null): string | null {
+  if (stage === 'owner') {
+    return 'Owner/Admin';
+  }
+  if (stage === 'manager') {
+    return 'Project Manager';
+  }
+  return null;
+}
+
+function isTaskCompleted(task: Record<string, any>): boolean {
+  return task.taskStatus?.isCompleted === true;
+}
+
+function isUnderReviewStatus(task: Record<string, any>): boolean {
+  return (task.taskStatus?.name || '').toLowerCase() === 'under review';
+}
+
+export function computeApproval(
+  workflow: OrganizationApprovalWorkflow | null,
+  task: Record<string, any>,
+  logs: ReviewLog[],
+  ctx: TaskAccessContext,
+): ApprovalInfo {
+  if (!workflow || !workflow.approvalRequiredBeforeCompletion) {
+    return {
+      approvalRequired: false,
+      canApprove: false,
+      canReject: false,
+      currentStage: null,
+      waitingFor: null,
+    };
+  }
+
+  const stages = buildApprovalStages(workflow);
+  const phase = reviewPhaseOf(logs);
+  const completed = isTaskCompleted(task);
+  const pendingStage = computePendingStage(logs, stages);
+  const inReview = !completed && (phase === 'in_review' || isUnderReviewStatus(task));
+
+  let canApprove = false;
+  let canReject = false;
+  if (pendingStage && inReview) {
+    canApprove = taskAuthorization.canApproveStage(ctx, pendingStage);
+    canReject = canApprove;
+  }
+
+  return {
+    approvalRequired: true,
+    canApprove,
+    canReject,
+    currentStage: completed ? null : pendingStage,
+    waitingFor: stageLabel(completed ? null : pendingStage),
+  };
+}
+
+export function buildReviewPagePermissions(
+  ctx: TaskAccessContext,
+  approval: ApprovalInfo,
+): TaskReviewPermissions {
+  return {
+    ...taskAuthorization.getPermissions(ctx),
+    canSubmitReview: taskAuthorization.canSubmitReview(ctx),
+    canApprove: approval.canApprove,
+    canReject: approval.canReject,
+  };
+}
+
+export async function getTaskReviewPage(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  taskId: string,
+): Promise<Record<string, unknown>> {
+  const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
+
+  if (!taskAuthorization.canViewTask(ctx)) {
+    throw new Error('Forbidden');
+  }
+
+  const fullTask = await Task.findOne({
+    where: { id: taskId, organizationId },
+    include: REVIEW_INCLUDE,
+  });
+
+  if (!fullTask) {
+    throw new Error('Task not found');
+  }
+
+  const [workflow, statuses] = await Promise.all([
+    OrganizationApprovalWorkflow.findOne({ where: { organizationId } }),
+    TaskStatus.findAll({ where: { organizationId } }),
+  ]);
+
+  const statusNames = new Map(statuses.map((s) => [s.id, s.name]));
+  const t = fullTask.toJSON() as any;
+  const logs = toReviewLogs(t.activityLogs || []);
+
+  const subtasks: Array<Record<string, unknown>> = (t.subtasks || []).map((s: any) => ({
+    id: s.id,
+    title: s.title,
+    completed: s.completed,
+    sortOrder: s.sortOrder,
+  }));
+
+  const members: Array<Record<string, unknown>> = (t.taskMembers || []).map((m: any) => ({
+    id: m.id,
+    userId: m.userId,
+    joinedAt: m.joinedAt,
+    user: m.user || null,
+  }));
+
+  const provider = getStorageProvider();
+  const attachments: Array<Record<string, unknown>> = (t.attachments || []).map((a: any) => ({
+    ...a,
+    url: provider.getPublicUrl ? provider.getPublicUrl(a.storageKey) : null,
+  }));
+
+  const comments: Array<Record<string, unknown>> = (t.comments || []).map((c: any) => ({
+    id: c.id,
+    comment: c.comment,
+    editedAt: c.editedAt,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+    user: c.user || null,
+  }));
+
+  const approval = computeApproval(workflow, t, logs, ctx);
+  const reviewTimeline = buildReviewTimeline(t, logs, statusNames);
+  const activityTimeline: Array<Record<string, unknown>> = logs
+    .slice()
+    .reverse()
+    .map((log) => ({
+      id: log.id,
+      actor: log.user || null,
+      action: log.action,
+      details: log.details,
+      createdAt: log.createdAt,
+    }));
+
+  const summary = {
+    subtaskCount: subtasks.length,
+    completedSubtasks: subtasks.filter((s) => s.completed === true).length,
+    commentsCount: comments.length,
+    attachmentsCount: attachments.length,
+    activityCount: logs.length,
+    memberCount: members.length,
+  };
+
+  const project = t.project
+    ? {
+        id: t.project.id,
+        name: t.project.name,
+        projectCode: t.project.projectCode,
+        description: t.project.description,
+        statusId: t.project.statusId,
+        priority: t.project.priority,
+        visibility: t.project.visibility,
+        startDate: t.project.startDate,
+        endDate: t.project.endDate,
+        deadline: t.project.deadline,
+        departmentId: t.project.departmentId,
+        ownerId: t.project.ownerId,
+        managerId: t.project.managerId,
+        progress: t.project.progress,
+        createdAt: t.project.createdAt,
+        updatedAt: t.project.updatedAt,
+        owner: t.project.owner || null,
+        manager: t.project.manager || null,
+      }
+    : null;
+
+  const taskCore = {
+    id: t.id,
+    title: t.title,
+    description: t.description,
+    priority: t.priority,
+    progress: t.progress,
+    deadline: t.deadline,
+    estimatedHours: t.estimatedHours,
+    actualHours: t.actualHours,
+    statusId: t.statusId,
+    projectId: t.projectId,
+    departmentId: t.departmentId,
+    assigneeId: t.assigneeId,
+    createdBy: t.createdBy,
+    updatedBy: t.updatedBy,
+    createdAt: t.createdAt,
+    updatedAt: t.updatedAt,
+  };
+
+  return {
+    task: taskCore,
+    project,
+    department: t.department || null,
+    assignee: t.assignee || null,
+    members,
+    status: t.taskStatus || null,
+    summary,
+    permissions: buildReviewPagePermissions(ctx, approval),
+    subtasks,
+    attachments,
+    comments,
+    activityTimeline,
+    reviewTimeline,
+    approval,
+    // Backwards-compatible flat fields (existing task detail consumers).
+    ...taskCore,
+    assigneeId: t.assigneeId,
+    departmentId: t.departmentId,
+    taskStatus: t.taskStatus || null,
+    creator: t.creator || null,
+    updater: t.updater || null,
+    taskMembers: t.taskMembers || [],
+  };
+}
+
+export async function getTaskActivity(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  taskId: string,
+): Promise<Array<Record<string, unknown>>> {
+  const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
+
+  if (!taskAuthorization.canViewTask(ctx)) {
+    throw new Error('Forbidden');
+  }
+
+  const logs = await TaskActivityLog.findAll({
+    where: { organizationId, taskId },
+    include: [{ model: User, attributes: USER_ATTRS }],
+    order: [['createdAt', 'DESC']],
+  });
+
+  return logs.map((log) => {
+    const j = log.toJSON() as any;
+    return {
+      id: j.id,
+      actor: j.user || null,
+      action: j.action,
+      details: j.details,
+      createdAt: j.createdAt,
+    };
+  });
+}
+
+async function assertCanSubmitForReview(task: Task, organizationId: string): Promise<void> {
+  const t = task.toJSON() as any;
+  if (t.taskStatus?.isCompleted) {
+    throw new Error('Cannot submit a completed task for review');
+  }
+  const underReview = await getUnderReviewStatus(organizationId);
+  if (task.statusId === underReview.id) {
+    throw new Error('Task is already under review');
+  }
+}
+
+export async function submitForReview(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  taskId: string,
+): Promise<Record<string, unknown>> {
+  const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
+
+  if (!taskAuthorization.canSubmitReview(ctx)) {
+    throw new Error('Forbidden');
+  }
+
+  const task = ctx.task!;
+  const t = task.toJSON() as any;
+  const oldStatusId = task.statusId;
+  const oldStatusName = t.taskStatus?.name || null;
+
+  await assertCanSubmitForReview(task, organizationId);
+  const target = await getUnderReviewStatus(organizationId);
+
+  await sequelize.transaction(async (tx: Transaction) => {
+    await task.update({ statusId: target.id, updatedBy: userId }, { transaction: tx });
+    await createActivityLog(
+      organizationId,
+      task.id,
+      userId,
+      TaskActivityAction.STATUS_CHANGED,
+      {
+        transition: 'SUBMITTED_FOR_REVIEW',
+        stage: null,
+        fromStatusId: oldStatusId,
+        toStatusId: target.id,
+        fromName: oldStatusName,
+        toName: target.name,
+      },
+      tx,
+    );
+  });
+
+  return getTaskReviewPage(userRole, userId, organizationId, taskId);
+}
+
+async function loadWorkflow(organizationId: string): Promise<OrganizationApprovalWorkflow | null> {
+  return OrganizationApprovalWorkflow.findOne({ where: { organizationId } });
+}
+
+async function loadReviewLogs(organizationId: string, taskId: string): Promise<ReviewLog[]> {
+  const rows = await TaskActivityLog.findAll({
+    where: { organizationId, taskId },
+    include: [{ model: User, attributes: USER_ATTRS }],
+    order: [['createdAt', 'ASC']],
+  });
+  return rows.map((row) => row.toJSON() as unknown as ReviewLog);
+}
+
+async function assertApprovalEnabled(workflow: OrganizationApprovalWorkflow | null): Promise<void> {
+  if (!workflow || !workflow.approvalRequiredBeforeCompletion) {
+    throw new Error('Approval workflow is disabled for this organization');
+  }
+}
+
+async function assertTaskAwaitingApproval(
+  task: Task,
+  logs: ReviewLog[],
+  workflow: OrganizationApprovalWorkflow | null,
+): Promise<{ pendingStage: ApprovalStage; stages: ApprovalStage[] }> {
+  const t = task.toJSON() as any;
+  if (t.taskStatus?.isCompleted) {
+    throw new Error('Task is already completed');
+  }
+  const phase = reviewPhaseOf(logs);
+  if (!(phase === 'in_review' || isUnderReviewStatus(t))) {
+    throw new Error('Task is not submitted for review');
+  }
+  const stages = buildApprovalStages(workflow);
+  const pendingStage = computePendingStage(logs, stages);
+  if (!pendingStage) {
+    throw new Error('Task is already fully approved');
+  }
+  return { pendingStage, stages };
+}
+
+export async function approveTask(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  taskId: string,
+): Promise<Record<string, unknown>> {
+  const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
+  const task = ctx.task!;
+
+  const workflow = await loadWorkflow(organizationId);
+  await assertApprovalEnabled(workflow);
+  const logs = await loadReviewLogs(organizationId, taskId);
+  const { pendingStage, stages } = await assertTaskAwaitingApproval(task, logs, workflow);
+
+  if (!taskAuthorization.canApproveStage(ctx, pendingStage)) {
+    throw new Error('Forbidden');
+  }
+
+  const t = task.toJSON() as any;
+  const finalApproval = pendingStage === stages[stages.length - 1];
+  const oldStatusId = task.statusId;
+  const oldStatusName = t.taskStatus?.name || null;
+
+  await sequelize.transaction(async (tx: Transaction) => {
+    if (finalApproval) {
+      const completed = await getCompletedStatus(organizationId);
+      await task.update(
+        { statusId: completed.id, progress: 100, updatedBy: userId },
+        { transaction: tx },
+      );
+      await createActivityLog(
+        organizationId,
+        task.id,
+        userId,
+        TaskActivityAction.STATUS_CHANGED,
+        {
+          transition: 'APPROVED',
+          stage: pendingStage,
+          completed: true,
+          fromStatusId: oldStatusId,
+          toStatusId: completed.id,
+          fromName: oldStatusName,
+          toName: completed.name,
+        },
+        tx,
+      );
+      await createActivityLog(
+        organizationId,
+        task.id,
+        userId,
+        TaskActivityAction.COMPLETED,
+        { stage: pendingStage },
+        tx,
+      );
+    } else {
+      await createActivityLog(
+        organizationId,
+        task.id,
+        userId,
+        TaskActivityAction.STATUS_CHANGED,
+        {
+          transition: 'APPROVED',
+          stage: pendingStage,
+          completed: false,
+          nextStage: stages[stages.length - 1],
+        },
+        tx,
+      );
+    }
+  });
+
+  return getTaskReviewPage(userRole, userId, organizationId, taskId);
+}
+
+export async function rejectTask(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  taskId: string,
+  reason: string,
+): Promise<Record<string, unknown>> {
+  const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
+  const task = ctx.task!;
+
+  const workflow = await loadWorkflow(organizationId);
+  await assertApprovalEnabled(workflow);
+  const logs = await loadReviewLogs(organizationId, taskId);
+  const { pendingStage } = await assertTaskAwaitingApproval(task, logs, workflow);
+
+  if (!taskAuthorization.canApproveStage(ctx, pendingStage)) {
+    throw new Error('Forbidden');
+  }
+
+  const t = task.toJSON() as any;
+  const oldStatusId = task.statusId;
+  const oldStatusName = t.taskStatus?.name || null;
+
+  await sequelize.transaction(async (tx: Transaction) => {
+    const revision = await getRevisionRequiredStatus(organizationId);
+    await task.update({ statusId: revision.id, updatedBy: userId }, { transaction: tx });
+    await createActivityLog(
+      organizationId,
+      task.id,
+      userId,
+      TaskActivityAction.STATUS_CHANGED,
+      {
+        transition: 'REJECTED',
+        stage: pendingStage,
+        reason,
+        fromStatusId: oldStatusId,
+        toStatusId: revision.id,
+        fromName: oldStatusName,
+        toName: revision.name,
+      },
+      tx,
+    );
+  });
+
+  return getTaskReviewPage(userRole, userId, organizationId, taskId);
+}
