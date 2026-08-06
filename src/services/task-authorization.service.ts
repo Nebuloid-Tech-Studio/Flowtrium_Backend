@@ -2,6 +2,7 @@ import { Op } from 'sequelize';
 import { Project } from '../models/project.model';
 import { ProjectMember } from '../models/project-member.model';
 import { Task } from '../models/task.model';
+import { TaskMember } from '../models/task-member.model';
 import { Role as RoleEnum } from '../types';
 
 export enum ProjectMemberRole {
@@ -27,6 +28,7 @@ export interface TaskAccessContext {
   task: Task | null;
   projectRole: ProjectMemberRole | null;
   isProjectMember: boolean;
+  isTaskMember: boolean;
   isAssignee: boolean;
 }
 
@@ -78,6 +80,9 @@ export class TaskAuthorizationService {
 
     const isProjectMember = !!projectMember || (!!project && project.managerId === userId);
     const isAssignee = !!task && task.assigneeId === userId;
+    const isTaskMember = !!taskId
+      ? !!(await TaskMember.findOne({ where: { taskId, userId } }))
+      : false;
 
     return {
       userRole,
@@ -87,6 +92,7 @@ export class TaskAuthorizationService {
       task,
       projectRole,
       isProjectMember,
+      isTaskMember,
       isAssignee,
     };
   }
@@ -142,7 +148,13 @@ export class TaskAuthorizationService {
   }
 
   public canViewTask(ctx: TaskAccessContext): boolean {
-    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isProjectMember || ctx.isAssignee;
+    return (
+      this.isOrgAdmin(ctx) ||
+      this.isManager(ctx) ||
+      ctx.isProjectMember ||
+      ctx.isTaskMember ||
+      ctx.isAssignee
+    );
   }
 
   public canCreateTask(ctx: TaskAccessContext): boolean {

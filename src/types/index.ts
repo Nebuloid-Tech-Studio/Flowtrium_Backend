@@ -148,6 +148,12 @@ export enum TaskPriority {
   URGENT = 'URGENT',
 }
 
+export enum AttachmentType {
+  FILE = 'FILE',
+  DESIGN = 'DESIGN',
+  LINK = 'LINK',
+}
+
 export enum TaskActivityAction {
   CREATED = 'CREATED',
   UPDATED = 'UPDATED',

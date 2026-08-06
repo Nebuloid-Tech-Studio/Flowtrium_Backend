@@ -6,6 +6,7 @@ import { Department } from '../models/department.model';
 import { User } from '../models/user.model';
 import { Project } from '../models/project.model';
 import { ProjectMember } from '../models/project-member.model';
+import { TaskMember } from '../models/task-member.model';
 import { Role, TaskActivityAction, TaskPriority } from '../types';
 import {
   TaskAuthorizationService,
@@ -226,6 +227,14 @@ function mapTaskListItem(task: Task, permissions: TaskPermissions): Record<strin
   };
 }
 
+async function getTaskMemberTaskIds(userId: number): Promise<string[]> {
+  const rows = await TaskMember.findAll({
+    where: { userId },
+    attributes: ['taskId'],
+  });
+  return rows.map((row) => row.taskId);
+}
+
 async function resolveListPermissions(
   rows: Task[],
   userRole: Role,
@@ -244,6 +253,13 @@ async function resolveListPermissions(
     roleByProject = new Map(memberships.map((m) => [m.projectId, m.roleInProject || '']));
   }
 
+  const taskIds = rows.map((task) => task.id);
+  const memberTaskRows = await TaskMember.findAll({
+    where: { userId, taskId: { [Op.in]: taskIds } },
+    attributes: ['taskId'],
+  });
+  const memberTaskSet = new Set(memberTaskRows.map((row) => row.taskId));
+
   for (const task of rows) {
     const t = task.toJSON() as any;
     const project = t.project || null;
@@ -260,6 +276,7 @@ async function resolveListPermissions(
       task,
       projectRole,
       isProjectMember,
+      isTaskMember: memberTaskSet.has(task.id),
       isAssignee: task.assigneeId === userId,
     };
     permissions.set(task.id, taskAuthorization.getPermissions(ctx));
@@ -286,14 +303,27 @@ export async function getGlobalTasks(
 
   const where: any = { organizationId };
 
-  if (query.projectId) {
-    if (accessibleProjectIds === null || accessibleProjectIds.includes(query.projectId)) {
+  if (accessibleProjectIds === null) {
+    // Organization-wide access (OWNER/ADMIN): no project restriction.
+    if (query.projectId) {
       where.projectId = query.projectId;
-    } else {
-      where.projectId = { [Op.in]: [] };
     }
-  } else if (accessibleProjectIds !== null) {
-    where.projectId = { [Op.in]: accessibleProjectIds };
+  } else {
+    // Scoped access: project membership OR assigned to user OR a task member.
+    const accessOr: any[] = [
+      { projectId: { [Op.in]: accessibleProjectIds } },
+      { assigneeId: userId },
+    ];
+    const memberTaskIds = await getTaskMemberTaskIds(userId);
+    if (memberTaskIds.length > 0) {
+      accessOr.push({ id: { [Op.in]: memberTaskIds } });
+    }
+    const andClauses: any[] = [];
+    if (query.projectId) {
+      andClauses.push({ projectId: query.projectId });
+    }
+    andClauses.push({ [Op.or]: accessOr });
+    where[Op.and] = andClauses;
   }
 
   if (query.search) {

@@ -11,10 +11,12 @@ import {
 import { OrganizationSetting } from './organization.model';
 import { Task } from './task.model';
 import { User } from './user.model';
+import { AttachmentType } from '../types';
 
 @Table({
   tableName: 'task_attachments',
   timestamps: true,
+  indexes: [{ fields: ['taskId', 'attachmentType'], name: 'task_attachments_task_type_idx' }],
 })
 export class TaskAttachment extends Model {
   @Column({
@@ -46,27 +48,33 @@ export class TaskAttachment extends Model {
 
   @Column({
     type: DataType.STRING(255),
-    allowNull: false,
+    allowNull: true,
   })
-  fileName!: string;
+  fileName!: string | null;
 
   @Column({
     type: DataType.STRING(500),
-    allowNull: false,
+    allowNull: true,
   })
-  storageKey!: string;
+  storageKey!: string | null;
 
   @Column({
     type: DataType.STRING(100),
-    allowNull: false,
+    allowNull: true,
   })
-  mimeType!: string;
+  mimeType!: string | null;
 
   @Column({
     type: DataType.INTEGER,
-    allowNull: false,
+    allowNull: true,
   })
-  fileSize!: number;
+  fileSize!: number | null;
+
+  @Column({
+    type: DataType.STRING(2048),
+    allowNull: true,
+  })
+  url!: string | null;
 
   @ForeignKey(() => User)
   @Column({
@@ -74,6 +82,13 @@ export class TaskAttachment extends Model {
     allowNull: false,
   })
   uploadedBy!: number;
+
+  @Column({
+    type: DataType.ENUM(...Object.values(AttachmentType)),
+    allowNull: false,
+    defaultValue: AttachmentType.FILE,
+  })
+  attachmentType!: AttachmentType;
 
   @BelongsTo(() => OrganizationSetting)
   organization!: OrganizationSetting;

@@ -14,3 +14,7 @@ npm-debug.log*
 
 # Test results
 test-results.txt
+
+# Uploads
+uploads/
+

@@ -2,7 +2,7 @@ import { Response, NextFunction } from 'express';
 import * as taskAttachmentService from '../services/task-attachment.service';
 import { sendSuccess, sendError } from '../utils/response';
 import { handleTaskServiceError } from '../utils/task-service-error';
-import { AuthRequest } from '../types';
+import { AuthRequest, AttachmentType } from '../types';
 
 export async function list(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -25,14 +25,36 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
       return;
     }
 
+    const rawType = req.body?.attachmentType;
+    const attachmentType: AttachmentType =
+      rawType && Object.values(AttachmentType).includes(rawType)
+        ? rawType
+        : AttachmentType.FILE;
+
     const attachment = await taskAttachmentService.addAttachment(
       req.user!.role,
       req.user!.userId,
       req.user!.orgId,
       req.params.taskId as string,
       req.file,
+      attachmentType,
     );
     sendSuccess(res, attachment, 'Attachment uploaded successfully', 201);
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+export async function createLink(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const attachment = await taskAttachmentService.addLinkAttachment(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      { title: req.body.title as string, url: req.body.url as string },
+    );
+    sendSuccess(res, attachment, 'Link attachment created successfully', 201);
   } catch (err) {
     handleTaskServiceError(err, res, next);
   }

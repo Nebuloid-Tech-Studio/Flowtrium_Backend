@@ -59,6 +59,20 @@ export const attachmentIdParam = [
     .isUUID().withMessage('Invalid attachment ID'),
 ];
 
+export const createLinkValidation = [
+  body('title')
+    .trim()
+    .notEmpty().withMessage('Title is required')
+    .isLength({ min: 1, max: 255 }).withMessage('Title must be 1-255 characters'),
+  body('url')
+    .trim()
+    .notEmpty().withMessage('URL is required')
+    .isURL({
+      protocols: ['http', 'https'],
+      require_protocol: true,
+    }).withMessage('URL must be a valid http(s) link'),
+];
+
 export const subtaskIdParam = [
   param('subtaskId')
     .notEmpty().withMessage('Subtask ID is required')

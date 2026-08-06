@@ -22,6 +22,7 @@ import {
   updateCommentValidation,
   createSubtaskValidation,
   updateSubtaskValidation,
+  createLinkValidation,
 } from '../validations/task.validation';
 
 const router = Router();
@@ -46,6 +47,7 @@ router.patch('/tasks/:taskId/comments/:commentId', [...taskIdParam, ...commentId
 router.delete('/tasks/:taskId/comments/:commentId', [...taskIdParam, ...commentIdParam], validate, taskCommentController.remove);
 
 router.get('/tasks/:taskId/attachments', taskIdParam, validate, taskAttachmentController.list);
+router.post('/tasks/:taskId/attachments/link', [...taskIdParam, ...createLinkValidation], validate, taskAttachmentController.createLink);
 router.post('/tasks/:taskId/attachments', taskIdParam, validate, uploadSingleFile, taskAttachmentController.create);
 router.delete('/tasks/:taskId/attachments/:attachmentId', [...taskIdParam, ...attachmentIdParam], validate, taskAttachmentController.remove);
 

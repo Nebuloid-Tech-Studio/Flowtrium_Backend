@@ -412,7 +412,7 @@ export async function getTaskReviewPage(
   const provider = getStorageProvider();
   const attachments: Array<Record<string, unknown>> = (t.attachments || []).map((a: any) => ({
     ...a,
-    url: provider.getPublicUrl ? provider.getPublicUrl(a.storageKey) : null,
+    url: a.url || (provider.getPublicUrl ? provider.getPublicUrl(a.storageKey) : null),
   }));
 
   const comments: Array<Record<string, unknown>> = (t.comments || []).map((c: any) => ({
