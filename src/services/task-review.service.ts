@@ -192,53 +192,96 @@ export function buildReviewTimeline(
   const assignedLog = firstWhere(logs, (l) => l.action === TaskActivityAction.ASSIGNED);
   const startedLog = firstWhere(logs, (l) => isStartEvent(l, statusNames));
   const submittedLog = firstWhere(logs, (l) => detailsOf(l).transition === 'SUBMITTED_FOR_REVIEW');
+  const rejectedLog = lastWhere(logs, (l) => detailsOf(l).transition === 'REJECTED');
   const finalApprovalLog = lastWhere(
     logs,
     (l) => detailsOf(l).transition === 'APPROVED' && detailsOf(l).completed === true,
   );
   const completedLog = lastWhere(logs, (l) => l.action === TaskActivityAction.COMPLETED);
 
-  const completed =
+  const isCompleted =
     task.taskStatus?.isCompleted === true || !!finalApprovalLog || !!completedLog;
+  const isUnderReview = isUnderReviewStatus(task);
+  const phase = reviewPhaseOf(logs);
 
-  return [
-    {
-      title: 'Task Created',
-      completed: true,
-      completedAt: createdLog?.createdAt || task.createdAt || null,
-      user: createdLog?.user || task.creator || null,
-    },
-    {
-      title: 'Assigned',
-      completed: !!task.assigneeId || !!assignedLog,
-      completedAt: assignedLog?.createdAt || null,
-      user: assignedLog?.user || null,
-    },
-    {
-      title: 'Task Started',
-      completed: !!startedLog || Number(task.progress) > 0,
-      completedAt: startedLog?.createdAt || null,
-      user: startedLog?.user || null,
-    },
-    {
-      title: 'Submitted For Review',
-      completed: !!submittedLog,
-      completedAt: submittedLog?.createdAt || null,
-      user: submittedLog?.user || null,
-    },
-    {
-      title: 'Review',
-      completed: !!finalApprovalLog,
-      completedAt: finalApprovalLog?.createdAt || null,
-      user: finalApprovalLog?.user || null,
-    },
-    {
-      title: 'Completed',
-      completed,
-      completedAt: completed ? (finalApprovalLog?.createdAt || completedLog?.createdAt || task.updatedAt || null) : null,
-      user: completedLog?.user || finalApprovalLog?.user || null,
-    },
-  ];
+  let state: 'pending' | 'in_progress' | 'in_review' | 'revision' | 'completed';
+  if (isCompleted) {
+    state = 'completed';
+  } else if (phase === 'revision') {
+    state = 'revision';
+  } else if (phase === 'in_review' || isUnderReview) {
+    state = 'in_review';
+  } else if (!!startedLog || Number(task.progress) > 0) {
+    state = 'in_progress';
+  } else {
+    state = 'pending';
+  }
+
+  const hasAssignee = !!task.assigneeId || !!assignedLog;
+  const step = (
+    title: string,
+    completed: boolean,
+    completedAt: Date | string | null,
+    user: ReviewActor | null,
+  ): TimelineStep => ({ title, completed, completedAt, user });
+
+  const created = step(
+    'Task Created',
+    true,
+    createdLog?.createdAt || task.createdAt || null,
+    createdLog?.user || task.creator || null,
+  );
+  const assigned = step(
+    'Assigned',
+    hasAssignee,
+    assignedLog?.createdAt || null,
+    assignedLog?.user || null,
+  );
+  const started = step(
+    'Task Started',
+    state !== 'pending',
+    startedLog?.createdAt || null,
+    startedLog?.user || null,
+  );
+  const submitted = step(
+    'Submitted For Review',
+    state === 'in_review' || state === 'revision' || state === 'completed',
+    submittedLog?.createdAt || null,
+    submittedLog?.user || null,
+  );
+  const revision = step(
+    'Revision Required',
+    state === 'revision',
+    rejectedLog?.createdAt || null,
+    rejectedLog?.user || null,
+  );
+  const review = step(
+    'Review',
+    state === 'completed',
+    finalApprovalLog?.createdAt || null,
+    finalApprovalLog?.user || null,
+  );
+  const completed = step(
+    'Completed',
+    state === 'completed',
+    isCompleted
+      ? finalApprovalLog?.createdAt || completedLog?.createdAt || task.updatedAt || null
+      : null,
+    completedLog?.user || finalApprovalLog?.user || null,
+  );
+
+  switch (state) {
+    case 'completed':
+      return [created, assigned, started, submitted, review, completed];
+    case 'revision':
+      return [created, assigned, started, submitted, revision];
+    case 'in_review':
+      return [created, assigned, started, submitted];
+    case 'in_progress':
+      return [created, assigned, started];
+    default:
+      return [created, assigned];
+  }
 }
 
 export function buildApprovalStages(workflow: OrganizationApprovalWorkflow | null): ApprovalStage[] {

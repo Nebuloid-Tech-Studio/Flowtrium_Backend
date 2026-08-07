@@ -50,7 +50,10 @@ export class LocalStorageProvider implements StorageProvider {
   }
 
   getPublicUrl(storageKey: string): string {
-    return `/uploads/${storageKey.split(path.sep).join('/')}`;
+    const base = (
+      process.env.PUBLIC_BASE_URL || `http://localhost:${process.env.PORT || '4000'}`
+    ).replace(/\/+$/, '');
+    return `${base}/uploads/${storageKey.split(path.sep).join('/')}`;
   }
 }
 
