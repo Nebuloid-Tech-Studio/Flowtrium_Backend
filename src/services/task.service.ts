@@ -84,8 +84,8 @@ const GLOBAL_TASK_LIST_INCLUDE = [
 ];
 
 const TASK_LIST_COUNTS: ProjectionAlias[] = [
-  [sequelize.literal('(SELECT COUNT(*)::int FROM "task_subtasks" WHERE "task_subtasks"."taskId" = "Task"."id")'), 'subtaskCount'],
-  [sequelize.literal('(SELECT COUNT(*)::int FROM "task_subtasks" WHERE "task_subtasks"."taskId" = "Task"."id" AND "task_subtasks"."completed" = true)'), 'completedSubtasks'],
+  [sequelize.literal('(SELECT COUNT(*)::int FROM "tasks" "sub" WHERE "sub"."parentTaskId" = "Task"."id")'), 'subtaskCount'],
+  [sequelize.literal('(SELECT COUNT(*)::int FROM "tasks" "sub" JOIN "task_statuses" "ts" ON "ts"."id" = "sub"."statusId" WHERE "sub"."parentTaskId" = "Task"."id" AND "ts"."isCompleted" = true)'), 'completedSubtasks'],
   [sequelize.literal('(SELECT COUNT(*)::int FROM "task_attachments" WHERE "task_attachments"."taskId" = "Task"."id")'), 'attachmentsCount'],
   [sequelize.literal('(SELECT COUNT(*)::int FROM "task_comments" WHERE "task_comments"."taskId" = "Task"."id")'), 'commentsCount'],
 ];
@@ -125,7 +125,7 @@ export async function getTasksByProject(
   const limit = query.limit || 20;
   const offset = (page - 1) * limit;
 
-  const where: any = { organizationId, projectId };
+  const where: any = { organizationId, projectId, parentTaskId: null };
 
   if (query.search) {
     where[Op.or] = [
@@ -301,7 +301,7 @@ export async function getGlobalTasks(
   const limit = query.limit || 20;
   const offset = (page - 1) * limit;
 
-  const where: any = { organizationId };
+  const where: any = { organizationId, parentTaskId: null };
 
   if (accessibleProjectIds === null) {
     // Organization-wide access (OWNER/ADMIN): no project restriction.

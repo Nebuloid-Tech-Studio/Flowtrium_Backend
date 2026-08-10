@@ -14,12 +14,11 @@ import { Project } from './project.model';
 import { Department } from './department.model';
 import { User } from './user.model';
 import { TaskStatus } from './task-status.model';
-import { TaskSubtask } from './task-subtask.model';
 import { TaskMember } from './task-member.model';
 import { TaskComment } from './task-comment.model';
 import { TaskAttachment } from './task-attachment.model';
 import { TaskActivityLog } from './task-activity-log.model';
-import { TaskPriority } from '../types';
+import { TaskPriority, TaskType } from '../types';
 
 @Table({
   tableName: 'tasks',
@@ -46,6 +45,20 @@ export class Task extends Model {
     allowNull: false,
   })
   projectId!: string;
+
+  @ForeignKey(() => Task)
+  @Column({
+    type: DataType.UUID,
+    allowNull: true,
+  })
+  parentTaskId!: string | null;
+
+  @Column({
+    type: DataType.ENUM(...Object.values(TaskType)),
+    allowNull: false,
+    defaultValue: TaskType.TASK,
+  })
+  taskType!: TaskType;
 
   @ForeignKey(() => Department)
   @Column({
@@ -94,6 +107,12 @@ export class Task extends Model {
     validate: { min: 0, max: 100 },
   })
   progress!: number;
+
+  @Column({
+    type: DataType.INTEGER,
+    allowNull: true,
+  })
+  sortOrder!: number | null;
 
   @Column({
     type: DataType.DATEONLY,
@@ -148,8 +167,18 @@ export class Task extends Model {
   @BelongsTo(() => User, 'updatedBy')
   updater!: User | null;
 
-  @HasMany(() => TaskSubtask)
-  subtasks!: TaskSubtask[];
+  @BelongsTo(() => Task, {
+    as: 'parent',
+    foreignKey: 'parentTaskId',
+    onDelete: 'CASCADE',
+  })
+  parent!: Task | null;
+
+  @HasMany(() => Task, {
+    as: 'subtasks',
+    foreignKey: 'parentTaskId',
+  })
+  subtasks!: Task[];
 
   @HasMany(() => TaskMember)
   taskMembers!: TaskMember[];

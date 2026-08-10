@@ -148,6 +148,11 @@ export enum TaskPriority {
   URGENT = 'URGENT',
 }
 
+export enum TaskType {
+  TASK = 'TASK',
+  SUBTASK = 'SUBTASK',
+}
+
 export enum AttachmentType {
   FILE = 'FILE',
   DESIGN = 'DESIGN',

@@ -5,13 +5,12 @@ import { Project } from '../models/project.model';
 import { Department } from '../models/department.model';
 import { User } from '../models/user.model';
 import { TaskStatus } from '../models/task-status.model';
-import { TaskSubtask } from '../models/task-subtask.model';
 import { TaskMember } from '../models/task-member.model';
 import { TaskComment } from '../models/task-comment.model';
 import { TaskAttachment } from '../models/task-attachment.model';
 import { TaskActivityLog } from '../models/task-activity-log.model';
 import { OrganizationApprovalWorkflow } from '../models/organization-approval-workflow.model';
-import { Role, TaskActivityAction } from '../types';
+import { Role, TaskActivityAction, TaskType } from '../types';
 import {
   TaskAuthorizationService,
   TaskAccessContext,
@@ -64,9 +63,12 @@ const REVIEW_INCLUDE: Includeable[] = [
   { model: User, as: 'creator', attributes: USER_ATTRS },
   { model: User, as: 'updater', attributes: USER_ATTRS },
   {
-    model: TaskSubtask,
+    model: Task,
     as: 'subtasks',
-    attributes: ['id', 'title', 'completed', 'sortOrder'],
+    where: { taskType: TaskType.SUBTASK },
+    required: false,
+    attributes: ['id', 'title', 'parentTaskId', 'sortOrder'],
+    include: [{ model: TaskStatus, as: 'taskStatus', attributes: ['id', 'name', 'isCompleted'] }],
     order: [['sortOrder', 'ASC'], ['createdAt', 'ASC']],
   },
   {
@@ -441,7 +443,7 @@ export async function getTaskReviewPage(
   const subtasks: Array<Record<string, unknown>> = (t.subtasks || []).map((s: any) => ({
     id: s.id,
     title: s.title,
-    completed: s.completed,
+    completed: s.taskStatus?.isCompleted === true,
     sortOrder: s.sortOrder,
   }));
 
