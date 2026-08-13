@@ -91,6 +91,9 @@ export const listTasksValidation = [
   query('search')
     .optional()
     .trim(),
+  query('type')
+    .optional()
+    .isIn(['ALL', 'TASK', 'SUBTASK']).withMessage('Type must be one of: ALL, TASK, SUBTASK'),
   query('statusId')
     .optional()
     .isUUID().withMessage('Invalid status ID'),
@@ -122,6 +125,9 @@ export const globalListTasksValidation = [
   query('projectId')
     .optional()
     .isUUID().withMessage('Invalid project ID'),
+  query('type')
+    .optional()
+    .isIn(['ALL', 'TASK', 'SUBTASK']).withMessage('Type must be one of: ALL, TASK, SUBTASK'),
   query('statusId')
     .optional()
     .isUUID().withMessage('Invalid status ID'),
@@ -241,16 +247,60 @@ export const updateCommentValidation = [
   rejectUnknownFields(['comment']),
 ];
 
+const SUBTASK_CREATE_ALLOWED_FIELDS = [
+  'title',
+  'description',
+  'priority',
+  'deadline',
+  'assigneeId',
+  'statusId',
+  'estimatedHours',
+  'sortOrder',
+];
+
+const SUBTASK_UPDATE_ALLOWED_FIELDS = [
+  'title',
+  'description',
+  'priority',
+  'deadline',
+  'assigneeId',
+  'statusId',
+  'progress',
+  'estimatedHours',
+  'actualHours',
+  'completed',
+  'sortOrder',
+];
+
 export const createSubtaskValidation = [
   body('title')
     .trim()
     .notEmpty().withMessage('Title is required')
     .isLength({ max: 255 }).withMessage('Title must be at most 255 characters'),
+  body('description')
+    .optional()
+    .trim()
+    .isLength({ max: 5000 }).withMessage('Description must be at most 5000 characters'),
+  body('priority')
+    .optional()
+    .isIn(Object.values(TaskPriority)).withMessage(`Priority must be one of: ${Object.values(TaskPriority).join(', ')}`),
+  body('deadline')
+    .optional({ values: 'null' })
+    .isISO8601().withMessage('Deadline must be a valid date'),
+  body('assigneeId')
+    .optional({ values: 'null' })
+    .isInt({ min: 1 }).withMessage('Assignee ID must be a positive integer'),
+  body('statusId')
+    .optional()
+    .isUUID().withMessage('Status ID must be a valid UUID'),
+  body('estimatedHours')
+    .optional({ values: 'null' })
+    .isFloat({ min: 0 }).withMessage('Estimated hours must be a positive number'),
   body('sortOrder')
     .optional()
     .isInt().withMessage('Sort order must be an integer'),
 
-  rejectUnknownFields(['title', 'sortOrder']),
+  rejectUnknownFields(SUBTASK_CREATE_ALLOWED_FIELDS),
 ];
 
 export const updateSubtaskValidation = [
@@ -259,6 +309,31 @@ export const updateSubtaskValidation = [
     .trim()
     .notEmpty().withMessage('Title cannot be empty')
     .isLength({ max: 255 }).withMessage('Title must be at most 255 characters'),
+  body('description')
+    .optional()
+    .trim()
+    .isLength({ max: 5000 }).withMessage('Description must be at most 5000 characters'),
+  body('priority')
+    .optional()
+    .isIn(Object.values(TaskPriority)).withMessage(`Priority must be one of: ${Object.values(TaskPriority).join(', ')}`),
+  body('deadline')
+    .optional({ values: 'null' })
+    .isISO8601().withMessage('Deadline must be a valid date'),
+  body('assigneeId')
+    .optional({ values: 'null' })
+    .isInt({ min: 1 }).withMessage('Assignee ID must be a positive integer'),
+  body('statusId')
+    .optional()
+    .isUUID().withMessage('Status ID must be a valid UUID'),
+  body('progress')
+    .optional()
+    .isInt({ min: 0, max: 100 }).withMessage('Progress must be between 0 and 100'),
+  body('estimatedHours')
+    .optional({ values: 'null' })
+    .isFloat({ min: 0 }).withMessage('Estimated hours must be a positive number'),
+  body('actualHours')
+    .optional({ values: 'null' })
+    .isFloat({ min: 0 }).withMessage('Actual hours must be a positive number'),
   body('completed')
     .optional()
     .isBoolean().withMessage('Completed must be a boolean'),
@@ -266,5 +341,5 @@ export const updateSubtaskValidation = [
     .optional()
     .isInt().withMessage('Sort order must be an integer'),
 
-  rejectUnknownFields(['title', 'completed', 'sortOrder']),
+  rejectUnknownFields(SUBTASK_UPDATE_ALLOWED_FIELDS),
 ];

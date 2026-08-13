@@ -23,6 +23,7 @@ interface TaskListQuery {
   page?: number;
   limit?: number;
   search?: string;
+  type?: 'ALL' | 'TASK' | 'SUBTASK';
   statusId?: string;
   priority?: string;
   departmentId?: number;
@@ -34,6 +35,7 @@ interface GlobalTaskListQuery {
   limit?: number;
   search?: string;
   projectId?: string;
+  type?: 'ALL' | 'TASK' | 'SUBTASK';
   statusId?: string;
   priority?: string;
   departmentId?: number;
@@ -91,6 +93,21 @@ const TASK_LIST_COUNTS: ProjectionAlias[] = [
 ];
 
 
+function applyTypeFilter(where: any, type?: 'ALL' | 'TASK' | 'SUBTASK'): void {
+  if (type === 'SUBTASK') {
+    where.taskType = 'SUBTASK';
+    where.parentTaskId = { [Op.ne]: null };
+  } else if (type === 'ALL') {
+    // No filtering: both top-level Tasks and Subtasks are returned.
+    delete where.parentTaskId;
+    delete where.taskType;
+  } else {
+    // Default (type=TASK or omitted): only top-level tasks.
+    where.taskType = 'TASK';
+    where.parentTaskId = null;
+  }
+}
+
 function assertAllowedEditor(ctx: TaskAccessContext, data: UpdateTaskInput): void {
   if (taskAuthorization.canEditTask(ctx)) {
     return;
@@ -125,7 +142,8 @@ export async function getTasksByProject(
   const limit = query.limit || 20;
   const offset = (page - 1) * limit;
 
-  const where: any = { organizationId, projectId, parentTaskId: null };
+  const where: any = { organizationId, projectId };
+  applyTypeFilter(where, query.type);
 
   if (query.search) {
     where[Op.or] = [
@@ -177,6 +195,8 @@ export async function getTasksByProject(
       estimatedHours: t.estimatedHours,
       actualHours: t.actualHours,
       statusId: t.statusId,
+      taskType: t.taskType,
+      parentTaskId: t.parentTaskId,
       assignee: t.assignee,
       department: t.department,
       status: t.taskStatus,
@@ -213,6 +233,8 @@ function mapTaskListItem(task: Task, permissions: TaskPermissions): Record<strin
     actualHours: t.actualHours,
     statusId: t.statusId,
     projectId: t.projectId,
+    taskType: t.taskType,
+    parentTaskId: t.parentTaskId,
     project: t.project ? { id: t.project.id, name: t.project.name } : null,
     assignee: t.assignee,
     department: t.department,
@@ -301,7 +323,15 @@ export async function getGlobalTasks(
   const limit = query.limit || 20;
   const offset = (page - 1) * limit;
 
-  const where: any = { organizationId, parentTaskId: null };
+  const where: any = { organizationId };
+  if (query.type !== 'ALL' && query.type !== 'SUBTASK') {
+    where.parentTaskId = null;
+    where.taskType = 'TASK';
+  }
+  if (query.type === 'SUBTASK') {
+    where.taskType = 'SUBTASK';
+    where.parentTaskId = { [Op.ne]: null };
+  }
 
   if (accessibleProjectIds === null) {
     // Organization-wide access (OWNER/ADMIN): no project restriction.
@@ -421,12 +451,11 @@ export async function createTask(
   const departmentId = ctx.project?.departmentId ?? null;
 
   if (data.assigneeId) {
-    const assignee = await User.findOne({ where: { id: data.assigneeId, organizationId } });
+    const assignee = await User.findOne({
+      where: { id: data.assigneeId, organizationId, status: 'ACTIVE' },
+    });
     if (!assignee) {
       throw new Error('Assignee not found in your organization');
-    }
-    if (assignee.departmentId !== departmentId) {
-      throw new Error('Assignee is not part of this project\'s department');
     }
   }
 
@@ -486,7 +515,9 @@ export async function updateTask(
   }
 
   if (data.assigneeId !== undefined && data.assigneeId !== null) {
-    const assignee = await User.findOne({ where: { id: data.assigneeId, organizationId } });
+    const assignee = await User.findOne({
+      where: { id: data.assigneeId, organizationId, status: 'ACTIVE' },
+    });
     if (!assignee) {
       throw new Error('Assignee not found in your organization');
     }

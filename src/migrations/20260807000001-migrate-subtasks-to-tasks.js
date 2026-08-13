@@ -43,9 +43,9 @@ module.exports = {
          JOIN "tasks" p ON p.id = s."taskId"`,
       );
 
-      const orgIds = [...new Set(subtasks.map((s) => s.organizationId))] as string[];
-      const completedStatusByOrg = new Map<string, string>();
-      const defaultStatusByOrg = new Map<string, string>();
+      const orgIds = [...new Set(subtasks.map((s) => s.organizationId))];
+      const completedStatusByOrg = new Map();
+      const defaultStatusByOrg = new Map();
       for (const orgId of orgIds) {
         const [completedRows] = await queryInterface.sequelize.query(
           `SELECT id FROM "task_statuses" WHERE "organizationId" = $1 AND "isCompleted" = true ORDER BY "sortOrder" ASC LIMIT 1`,
@@ -103,6 +103,10 @@ module.exports = {
       name: 'tasks_parent_task_id_index',
     });
 
+    await queryInterface.addIndex('tasks', ['taskType'], {
+      name: 'tasks_task_type_index',
+    });
+
     await queryInterface.addIndex('tasks', ['sortOrder'], {
       name: 'tasks_sort_order_index',
     });
@@ -153,8 +157,8 @@ module.exports = {
     );
 
     if (subtasks.length > 0) {
-      const orgIds = [...new Set(subtasks.map((s) => s.organizationId))] as string[];
-      const completedStatusByOrg = new Map<string, string>();
+      const orgIds = [...new Set(subtasks.map((s) => s.organizationId))];
+      const completedStatusByOrg = new Map();
       for (const orgId of orgIds) {
         const [rows] = await queryInterface.sequelize.query(
           `SELECT id FROM "task_statuses" WHERE "organizationId" = $1 AND "isCompleted" = true ORDER BY "sortOrder" ASC LIMIT 1`,

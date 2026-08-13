@@ -23,6 +23,7 @@ const BAD_REQUEST = new Set([
   'Task is not submitted for review',
   'Task is already fully approved',
   'Approval workflow is disabled for this organization',
+  'Subtasks cannot contain subtasks',
 ]);
 
 export function handleTaskServiceError(err: unknown, res: Response, next: NextFunction): void {

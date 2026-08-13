@@ -18,6 +18,21 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction):
   }
 }
 
+export async function getById(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const subtask = await taskSubtaskService.getSubtask(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.subtaskId as string,
+    );
+    sendSuccess(res, subtask, 'Subtask fetched successfully');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
 export async function create(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const subtask = await taskSubtaskService.createSubtask(
@@ -25,7 +40,16 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
       req.user!.userId,
       req.user!.orgId,
       req.params.taskId as string,
-      { title: req.body.title as string, sortOrder: req.body.sortOrder as number | undefined },
+      {
+        title: req.body.title as string,
+        description: req.body.description as string | undefined,
+        priority: req.body.priority as never,
+        deadline: req.body.deadline as string | null | undefined,
+        assigneeId: req.body.assigneeId as number | null | undefined,
+        statusId: req.body.statusId as string | undefined,
+        estimatedHours: req.body.estimatedHours as number | null | undefined,
+        sortOrder: req.body.sortOrder as number | undefined,
+      },
     );
     sendSuccess(res, subtask, 'Subtask created successfully', 201);
   } catch (err) {
@@ -43,6 +67,14 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
       req.params.subtaskId as string,
       {
         title: req.body.title as string | undefined,
+        description: req.body.description as string | undefined,
+        priority: req.body.priority as never,
+        deadline: req.body.deadline as string | null | undefined,
+        assigneeId: req.body.assigneeId as number | null | undefined,
+        statusId: req.body.statusId as string | undefined,
+        progress: req.body.progress as number | undefined,
+        estimatedHours: req.body.estimatedHours as number | null | undefined,
+        actualHours: req.body.actualHours as number | null | undefined,
         completed: req.body.completed as boolean | undefined,
         sortOrder: req.body.sortOrder as number | undefined,
       },

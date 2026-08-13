@@ -442,6 +442,7 @@ export async function getTaskReviewPage(
 
   const subtasks: Array<Record<string, unknown>> = (t.subtasks || []).map((s: any) => ({
     id: s.id,
+    taskId: s.parentTaskId,
     title: s.title,
     completed: s.taskStatus?.isCompleted === true,
     sortOrder: s.sortOrder,
@@ -525,6 +526,8 @@ export async function getTaskReviewPage(
     actualHours: t.actualHours,
     statusId: t.statusId,
     projectId: t.projectId,
+    taskType: t.taskType,
+    parentTaskId: t.parentTaskId,
     departmentId: t.departmentId,
     assigneeId: t.assigneeId,
     createdBy: t.createdBy,

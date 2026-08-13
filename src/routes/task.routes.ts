@@ -53,6 +53,7 @@ router.delete('/tasks/:taskId/attachments/:attachmentId', [...taskIdParam, ...at
 
 router.get('/tasks/:taskId/subtasks', taskIdParam, validate, taskSubtaskController.list);
 router.post('/tasks/:taskId/subtasks', [...taskIdParam, ...createSubtaskValidation], validate, taskSubtaskController.create);
+router.get('/tasks/:taskId/subtasks/:subtaskId', [...taskIdParam, ...subtaskIdParam], validate, taskSubtaskController.getById);
 router.patch('/tasks/:taskId/subtasks/:subtaskId', [...taskIdParam, ...subtaskIdParam, ...updateSubtaskValidation], validate, taskSubtaskController.update);
 router.delete('/tasks/:taskId/subtasks/:subtaskId', [...taskIdParam, ...subtaskIdParam], validate, taskSubtaskController.remove);
 

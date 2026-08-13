@@ -1,5 +1,6 @@
 import { body, param } from 'express-validator';
 import { ProjectPriority, ProjectVisibility, ProjectApprovalState } from '../types';
+import { ProjectMemberRole } from '../services/task-authorization.service';
 
 const ALLOWED_SORT = ['createdAt', 'updatedAt', 'priority', 'startDate', 'endDate', 'projectCode'];
 
@@ -135,6 +136,24 @@ export const projectIdParam = [
   param('id')
     .notEmpty().withMessage('Project ID is required')
     .isUUID().withMessage('Invalid project ID'),
+];
+
+export const addProjectMemberValidation = [
+  body('userId')
+    .notEmpty().withMessage('User ID is required')
+    .isInt({ min: 1 }).withMessage('User ID must be a positive integer')
+    .toInt(),
+  body('roleInProject')
+    .optional({ values: 'null' })
+    .isIn(Object.values(ProjectMemberRole))
+    .withMessage(`Role must be one of: ${Object.values(ProjectMemberRole).join(', ')}`),
+];
+
+export const projectMemberUserIdParam = [
+  param('userId')
+    .notEmpty().withMessage('User ID is required')
+    .isInt({ min: 1 }).withMessage('User ID must be a positive integer')
+    .toInt(),
 ];
 
 

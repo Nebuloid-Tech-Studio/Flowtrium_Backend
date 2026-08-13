@@ -5,7 +5,7 @@ import { AuthRequest } from '../types';
 
 export async function list(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { page, limit, search, statusId, priority, departmentId, assigneeId } = req.query;
+    const { page, limit, search, type, statusId, priority, departmentId, assigneeId } = req.query;
     const result = await taskService.getTasksByProject(
       req.user!.role,
       req.user!.userId,
@@ -15,6 +15,7 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction):
         page: page ? Number(page) : undefined,
         limit: limit ? Number(limit) : undefined,
         search: search as string | undefined,
+        type: type as 'ALL' | 'TASK' | 'SUBTASK' | undefined,
         statusId: statusId as string | undefined,
         priority: priority as string | undefined,
         departmentId: departmentId ? Number(departmentId) : undefined,
@@ -37,7 +38,7 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction):
 
 export async function listGlobal(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { page, limit, search, projectId, statusId, priority, departmentId, assigneeId, dueDate } = req.query;
+    const { page, limit, search, projectId, type, statusId, priority, departmentId, assigneeId, dueDate } = req.query;
     const overdue = req.query.overdue as string | boolean | undefined;
     const result = await taskService.getGlobalTasks(
       req.user!.role,
@@ -48,6 +49,7 @@ export async function listGlobal(req: AuthRequest, res: Response, next: NextFunc
         limit: limit ? Number(limit) : undefined,
         search: search as string | undefined,
         projectId: projectId as string | undefined,
+        type: type as 'ALL' | 'TASK' | 'SUBTASK' | undefined,
         statusId: statusId as string | undefined,
         priority: priority as string | undefined,
         departmentId: departmentId ? Number(departmentId) : undefined,
@@ -105,10 +107,6 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
     }
     if (err instanceof Error && (err.message === 'Project not found' || err.message === 'Department not found in your organization' || err.message === 'Assignee not found in your organization' || err.message === 'Task status not found in your organization' || err.message === 'No task status found. Please create a task status first.')) {
       sendError(res, err.message, 404);
-      return;
-    }
-    if (err instanceof Error && err.message === 'Assignee is not part of this project\'s department') {
-      sendError(res, err.message, 422);
       return;
     }
     next(err);
