@@ -1,0 +1,186 @@
+import { Response, NextFunction } from 'express';
+import * as taskDeliverableService from '../services/task-deliverable.service';
+import { sendSuccess, sendError } from '../utils/response';
+import { handleTaskServiceError } from '../utils/task-service-error';
+import { AuthRequest } from '../types';
+
+export async function list(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const deliverables = await taskDeliverableService.listDeliverables(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+    );
+    sendSuccess(res, deliverables, 'Deliverables fetched successfully');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+export async function create(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const deliverable = await taskDeliverableService.createDeliverable(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.body,
+    );
+    sendSuccess(res, deliverable, 'Deliverable created successfully', 201);
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+export async function getById(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const deliverable = await taskDeliverableService.getDeliverable(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+    );
+    sendSuccess(res, deliverable, 'Deliverable fetched successfully');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+export async function update(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const deliverable = await taskDeliverableService.updateDeliverable(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+      req.body,
+    );
+    sendSuccess(res, deliverable, 'Deliverable updated successfully');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+export async function remove(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    await taskDeliverableService.deleteDeliverable(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+    );
+    sendSuccess(res, null, 'Deliverable deleted successfully');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+export async function listVersions(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const versions = await taskDeliverableService.listVersions(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+    );
+    sendSuccess(res, versions, 'Versions fetched successfully');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+export async function createVersion(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.file && !req.body?.url) {
+      sendError(res, 'A file or URL is required', 422);
+      return;
+    }
+    const version = await taskDeliverableService.createVersion(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+      {
+        file: req.file,
+        deliveryType: req.body?.deliveryType,
+        url: req.body?.url,
+        name: req.body?.name,
+      },
+    );
+    sendSuccess(res, version, 'Version created successfully', 201);
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+export async function getVersion(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const version = await taskDeliverableService.getVersion(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+      req.params.versionId as string,
+    );
+    sendSuccess(res, version, 'Version fetched successfully');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+export async function approve(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const version = await taskDeliverableService.approveVersion(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+      req.params.versionId as string,
+    );
+    sendSuccess(res, version, 'Deliverable version approved');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+export async function requestChanges(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const version = await taskDeliverableService.requestChangesVersion(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+      req.params.versionId as string,
+      req.body.comment as string,
+    );
+    sendSuccess(res, version, 'Changes requested on deliverable version');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+export async function reject(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const version = await taskDeliverableService.rejectVersion(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+      req.params.versionId as string,
+      req.body.comment as string,
+    );
+    sendSuccess(res, version, 'Deliverable version rejected');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}

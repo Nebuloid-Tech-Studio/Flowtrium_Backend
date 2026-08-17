@@ -4,6 +4,7 @@ import * as taskReviewController from '../controllers/task-review.controller';
 import * as taskCommentController from '../controllers/task-comment.controller';
 import * as taskAttachmentController from '../controllers/task-attachment.controller';
 import * as taskSubtaskController from '../controllers/task-subtask.controller';
+import * as taskDeliverableController from '../controllers/task-deliverable.controller';
 import { authenticate } from '../middlewares/auth.middleware';
 import { validate } from '../middlewares/validation.middleware';
 import { uploadSingleFile } from '../middlewares/upload.middleware';
@@ -13,6 +14,8 @@ import {
   commentIdParam,
   attachmentIdParam,
   subtaskIdParam,
+  deliverableIdParam,
+  versionIdParam,
   listTasksValidation,
   globalListTasksValidation,
   createTaskValidation,
@@ -23,6 +26,12 @@ import {
   createSubtaskValidation,
   updateSubtaskValidation,
   createLinkValidation,
+  createDeliverableValidation,
+  updateDeliverableValidation,
+  createDeliverableVersionValidation,
+  approveVersionValidation,
+  requestChangesVersionValidation,
+  rejectVersionValidation,
 } from '../validations/task.validation';
 
 const router = Router();
@@ -56,5 +65,19 @@ router.post('/tasks/:taskId/subtasks', [...taskIdParam, ...createSubtaskValidati
 router.get('/tasks/:taskId/subtasks/:subtaskId', [...taskIdParam, ...subtaskIdParam], validate, taskSubtaskController.getById);
 router.patch('/tasks/:taskId/subtasks/:subtaskId', [...taskIdParam, ...subtaskIdParam, ...updateSubtaskValidation], validate, taskSubtaskController.update);
 router.delete('/tasks/:taskId/subtasks/:subtaskId', [...taskIdParam, ...subtaskIdParam], validate, taskSubtaskController.remove);
+
+router.get('/tasks/:taskId/deliverables', taskIdParam, validate, taskDeliverableController.list);
+router.post('/tasks/:taskId/deliverables', [...taskIdParam, ...createDeliverableValidation], validate, taskDeliverableController.create);
+router.get('/tasks/:taskId/deliverables/:deliverableId', [...taskIdParam, ...deliverableIdParam], validate, taskDeliverableController.getById);
+router.patch('/tasks/:taskId/deliverables/:deliverableId', [...taskIdParam, ...deliverableIdParam, ...updateDeliverableValidation], validate, taskDeliverableController.update);
+router.delete('/tasks/:taskId/deliverables/:deliverableId', [...taskIdParam, ...deliverableIdParam], validate, taskDeliverableController.remove);
+
+router.get('/tasks/:taskId/deliverables/:deliverableId/versions', [...taskIdParam, ...deliverableIdParam], validate, taskDeliverableController.listVersions);
+router.post('/tasks/:taskId/deliverables/:deliverableId/versions', [...taskIdParam, ...deliverableIdParam, ...createDeliverableVersionValidation], validate, uploadSingleFile, taskDeliverableController.createVersion);
+router.get('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId', [...taskIdParam, ...deliverableIdParam, ...versionIdParam], validate, taskDeliverableController.getVersion);
+
+router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/approve', [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...approveVersionValidation], validate, taskDeliverableController.approve);
+router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/request-changes', [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...requestChangesVersionValidation], validate, taskDeliverableController.requestChanges);
+router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/reject', [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...rejectVersionValidation], validate, taskDeliverableController.reject);
 
 export default router;

@@ -10,6 +10,7 @@ import projectTemplateRoutes from './project-template.routes';
 import projectStatusRoutes from './project-status.routes';
 import approvalWorkflowRoutes from './approval-workflow.routes';
 import projectDefaultsRoutes from './project-defaults.routes';
+import approvalsRoutes from './approvals.routes';
 import taskRoutes from './task.routes';
 
 const router = Router();
@@ -25,6 +26,7 @@ router.use('/project-templates', projectTemplateRoutes);
 router.use('/project-statuses', projectStatusRoutes);
 router.use('/approval-workflow', approvalWorkflowRoutes);
 router.use('/project-defaults', projectDefaultsRoutes);
+router.use('/approvals', approvalsRoutes);
 router.use('/', taskRoutes);
 
 export default router;

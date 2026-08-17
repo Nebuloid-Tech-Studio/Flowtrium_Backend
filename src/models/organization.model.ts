@@ -25,6 +25,7 @@ import { TaskMember } from './task-member.model';
 import { TaskComment } from './task-comment.model';
 import { TaskAttachment } from './task-attachment.model';
 import { TaskActivityLog } from './task-activity-log.model';
+import { TaskDeliverable } from './task-deliverable.model';
 
 @Table({
   tableName: 'organization_settings',
@@ -125,6 +126,9 @@ export class OrganizationSetting extends Model {
 
   @HasMany(() => TaskActivityLog)
   taskActivityLogs!: TaskActivityLog[];
+
+  @HasMany(() => TaskDeliverable)
+  taskDeliverables!: TaskDeliverable[];
 
   @CreatedAt
   createdAt!: Date;

@@ -1,5 +1,5 @@
 import { body, param, query } from 'express-validator';
-import { TaskPriority } from '../types';
+import { AttachmentType, TaskPriority } from '../types';
 
 function rejectUnknownFields(allowedFields: string[]) {
   return body().custom((_, { req }) => {
@@ -77,6 +77,101 @@ export const subtaskIdParam = [
   param('subtaskId')
     .notEmpty().withMessage('Subtask ID is required')
     .isUUID().withMessage('Invalid subtask ID'),
+];
+
+export const deliverableIdParam = [
+  param('deliverableId')
+    .notEmpty().withMessage('Deliverable ID is required')
+    .isUUID().withMessage('Invalid deliverable ID'),
+];
+
+export const versionIdParam = [
+  param('versionId')
+    .notEmpty().withMessage('Version ID is required')
+    .isUUID().withMessage('Invalid version ID'),
+];
+
+const DELIVERABLE_ALLOWED_FIELDS = ['name', 'description', 'requiresApproval', 'sortOrder'];
+
+export const createDeliverableValidation = [
+  body('name')
+    .trim()
+    .notEmpty().withMessage('Name is required')
+    .isLength({ min: 1, max: 255 }).withMessage('Name must be 1-255 characters'),
+  body('description')
+    .optional({ values: 'null' })
+    .trim()
+    .isLength({ max: 5000 }).withMessage('Description must be at most 5000 characters'),
+  body('requiresApproval')
+    .optional()
+    .isBoolean().withMessage('Requires approval must be a boolean'),
+  body('sortOrder')
+    .optional({ values: 'null' })
+    .isInt().withMessage('Sort order must be an integer'),
+
+  rejectUnknownFields(DELIVERABLE_ALLOWED_FIELDS),
+];
+
+export const updateDeliverableValidation = [
+  body('name')
+    .optional()
+    .trim()
+    .notEmpty().withMessage('Name cannot be empty')
+    .isLength({ min: 1, max: 255 }).withMessage('Name must be 1-255 characters'),
+  body('description')
+    .optional({ values: 'null' })
+    .trim()
+    .isLength({ max: 5000 }).withMessage('Description must be at most 5000 characters'),
+  body('requiresApproval')
+    .optional()
+    .isBoolean().withMessage('Requires approval must be a boolean'),
+  body('sortOrder')
+    .optional({ values: 'null' })
+    .isInt().withMessage('Sort order must be an integer'),
+
+  rejectUnknownFields(DELIVERABLE_ALLOWED_FIELDS),
+];
+
+const CREATE_VERSION_ALLOWED_FIELDS = ['deliveryType', 'url', 'name'];
+
+export const createDeliverableVersionValidation = [
+  body('deliveryType')
+    .optional()
+    .isIn(Object.values(AttachmentType)).withMessage(`Delivery type must be one of: ${Object.values(AttachmentType).join(', ')}`),
+  body('url')
+    .optional({ values: 'null' })
+    .isURL({
+      protocols: ['http', 'https'],
+      require_protocol: true,
+    }).withMessage('URL must be a valid http(s) link'),
+  body('name')
+    .optional({ values: 'null' })
+    .trim()
+    .isLength({ max: 255 }).withMessage('Name must be at most 255 characters'),
+
+  rejectUnknownFields(CREATE_VERSION_ALLOWED_FIELDS),
+];
+
+export const approveVersionValidation = [
+  rejectUnknownFields([]),
+];
+
+export const requestChangesVersionValidation = [
+  body('comment')
+    .trim()
+    .notEmpty().withMessage('Comment is required')
+    .isLength({ max: 2000 }).withMessage('Comment must be at most 2000 characters'),
+
+  rejectUnknownFields(['comment']),
+];
+
+export const rejectVersionValidation = [
+  body('comment')
+    .trim()
+    .notEmpty().withMessage('Comment is required')
+    .isLength({ max: 2000 }).withMessage('Comment must be at most 2000 characters'),
+
+  rejectUnknownFields(['comment']),
 ];
 
 export const listTasksValidation = [

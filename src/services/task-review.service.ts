@@ -22,6 +22,8 @@ import {
   getCompletedStatus,
   getRevisionRequiredStatus,
 } from './task-activity.service';
+import { getRequiredDeliverableApprovalState } from './task-deliverable.service';
+import { DeliverableApprovalGateError } from '../utils/task-service-error';
 import { getStorageProvider } from './storage.service';
 
 const taskAuthorization = new TaskAuthorizationService();
@@ -708,8 +710,26 @@ export async function approveTask(
   const oldStatusId = task.statusId;
   const oldStatusName = t.taskStatus?.name || null;
 
+  // Deliverable gate: a task can only receive FINAL approval once every
+  // required deliverable has an APPROVED latest version. Checked eagerly here
+  // (no transaction needed) and re-checked with row locks inside the approval
+  // transaction to close the stale-state race.
+  if (finalApproval) {
+    const gate = await getRequiredDeliverableApprovalState(organizationId, taskId);
+    if (!gate.canApprove) {
+      throw new DeliverableApprovalGateError(gate.blockingDeliverables);
+    }
+  }
+
   await sequelize.transaction(async (tx: Transaction) => {
     if (finalApproval) {
+      const gate = await getRequiredDeliverableApprovalState(organizationId, taskId, {
+        transaction: tx,
+        lock: true,
+      });
+      if (!gate.canApprove) {
+        throw new DeliverableApprovalGateError(gate.blockingDeliverables);
+      }
       const completed = await getCompletedStatus(organizationId);
       await task.update(
         { statusId: completed.id, progress: 100, updatedBy: userId },

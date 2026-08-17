@@ -18,6 +18,7 @@ import { TaskMember } from './task-member.model';
 import { TaskComment } from './task-comment.model';
 import { TaskAttachment } from './task-attachment.model';
 import { TaskActivityLog } from './task-activity-log.model';
+import { TaskDeliverable } from './task-deliverable.model';
 import { TaskPriority, TaskType } from '../types';
 
 @Table({
@@ -191,6 +192,9 @@ export class Task extends Model {
 
   @HasMany(() => TaskActivityLog)
   activityLogs!: TaskActivityLog[];
+
+  @HasMany(() => TaskDeliverable)
+  deliverables!: TaskDeliverable[];
 
   @CreatedAt
   createdAt!: Date;

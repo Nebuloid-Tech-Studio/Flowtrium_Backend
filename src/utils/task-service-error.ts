@@ -1,12 +1,34 @@
 import { Response, NextFunction } from 'express';
 import { sendError } from './response';
 
+export interface BlockingDeliverableInfo {
+  id: string;
+  name: string;
+  approvalStatus: string | null;
+  latestVersionNumber: number | null;
+}
+
+export const REQUIRED_DELIVERABLES_NOT_APPROVED = 'REQUIRED_DELIVERABLES_NOT_APPROVED';
+
+export class DeliverableApprovalGateError extends Error {
+  public readonly code = REQUIRED_DELIVERABLES_NOT_APPROVED;
+  public readonly blockingDeliverables: BlockingDeliverableInfo[];
+
+  constructor(blockingDeliverables: BlockingDeliverableInfo[]) {
+    super('Task cannot be approved until all required deliverables are approved.');
+    this.name = 'DeliverableApprovalGateError';
+    this.blockingDeliverables = blockingDeliverables;
+  }
+}
+
 const NOT_FOUND = new Set([
   'Task not found',
   'Project not found',
   'Comment not found',
   'Attachment not found',
   'Subtask not found',
+  'Deliverable not found',
+  'Version not found',
   'Department not found in your organization',
   'Assignee not found in your organization',
   'Task status not found in your organization',
@@ -24,9 +46,26 @@ const BAD_REQUEST = new Set([
   'Task is already fully approved',
   'Approval workflow is disabled for this organization',
   'Subtasks cannot contain subtasks',
+  'Invalid delivery type',
+  'A file or URL is required',
+  'LINK versions require a URL instead of a file',
+  'This deliverable does not participate in approval',
+  'Version is not pending approval',
+  'Cannot make a decision on a non-current version',
+  'Cannot delete a deliverable that has entered the approval workflow',
 ]);
 
 export function handleTaskServiceError(err: unknown, res: Response, next: NextFunction): void {
+  if (err instanceof DeliverableApprovalGateError) {
+    res.status(400).json({
+      success: false,
+      code: err.code,
+      message: err.message,
+      blockingDeliverables: err.blockingDeliverables,
+    });
+    return;
+  }
+
   const message = err instanceof Error ? err.message : 'Unknown error';
 
   if (message === 'Forbidden') {

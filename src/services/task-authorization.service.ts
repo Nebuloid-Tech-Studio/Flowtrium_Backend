@@ -147,6 +147,46 @@ export class TaskAuthorizationService {
     return memberships.map((member) => member.projectId);
   }
 
+  /**
+   * Resolves the set of project IDs in which the user holds approval-decision
+   * authority (equivalent to `canEditTask`). Returns `null` for org-wide
+   * approval authority (organization OWNER/ADMIN only).
+   *
+   * Derivation mirrors `isManager`: projects managed by the user (`managerId`)
+   * or where they hold an OWNER/MANAGER project role. Used by the Approvals
+   * inbox endpoint to scope deliverables down to the ones the user is actually
+   * authorized to approve/reject.
+   */
+  public async resolveApprovalScope(
+    userRole: RoleEnum,
+    userId: number,
+    organizationId: string,
+  ): Promise<string[] | null> {
+    if (userRole === RoleEnum.OWNER || userRole === RoleEnum.ADMIN) {
+      return null;
+    }
+
+    const [managedProjects, memberManagedProjects] = await Promise.all([
+      Project.findAll({
+        where: { organizationId, managerId: userId },
+        attributes: ['id'],
+      }),
+      ProjectMember.findAll({
+        where: {
+          organizationId,
+          userId,
+          roleInProject: { [Op.in]: [ProjectMemberRole.OWNER, ProjectMemberRole.MANAGER] },
+        },
+        attributes: ['projectId'],
+      }),
+    ]);
+
+    const projectIds = new Set<string>();
+    managedProjects.forEach((project) => projectIds.add(project.id));
+    memberManagedProjects.forEach((member) => projectIds.add(member.projectId));
+    return Array.from(projectIds);
+  }
+
   public canViewTask(ctx: TaskAccessContext): boolean {
     return (
       this.isOrgAdmin(ctx) ||
