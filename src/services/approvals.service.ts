@@ -5,7 +5,7 @@ import { TaskStatus } from '../models/task-status.model';
 import { User } from '../models/user.model';
 import { TaskDeliverable } from '../models/task-deliverable.model';
 import { TaskDeliverableVersion } from '../models/task-deliverable-version.model';
-import { DeliverableApprovalState, Role, TaskPriority } from '../types';
+import { DeliverableApprovalState, Role, TaskPriority, AttachmentType } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
 import { toVersionJson } from './task-deliverable.service';
 
@@ -26,6 +26,7 @@ export interface ApprovalsQuery {
   status?: 'ALL' | DeliverableApprovalState;
   projectId?: string;
   priority?: TaskPriority;
+  deliveryType?: AttachmentType;
 }
 
 export interface ApprovalSummary {
@@ -150,6 +151,7 @@ function toApprovalItem(
 async function computeInboxStats(
   organizationId: string,
   approvalScope: string[] | null,
+  deliveryType?: AttachmentType,
 ): Promise<{ summary: ApprovalSummary; statusCounts: Record<string, number> }> {
   const scopeTaskWhere: Record<string, unknown> = { organizationId };
   if (approvalScope !== null) {
@@ -174,6 +176,13 @@ async function computeInboxStats(
     ],
   });
 
+  // When filtering by deliveryType, load latest versions to filter stats.
+  let latestVersionMap: Map<string, TaskDeliverableVersion> | null = null;
+  if (deliveryType) {
+    const deliverableIds = deliverables.map((d) => (d.toJSON() as any).id);
+    latestVersionMap = await loadLatestVersions(organizationId, deliverableIds);
+  }
+
   let pendingReview = 0;
   let approved = 0;
   let rejected = 0;
@@ -184,6 +193,15 @@ async function computeInboxStats(
   const now = new Date();
   for (const deliverable of deliverables) {
     const d = deliverable.toJSON() as any;
+
+    // Filter by deliveryType on the latest version if requested.
+    if (deliveryType && latestVersionMap) {
+      const latest = latestVersionMap.get(d.id);
+      if (!latest || latest.deliveryType !== deliveryType) {
+        continue;
+      }
+    }
+
     const status: string | null = d.approvalStatus || null;
 
     statusCounts.ALL += 1;
@@ -269,6 +287,12 @@ export async function listApprovals(
   const limit = Math.min(100, Math.max(1, query.limit || 10));
   const offset = (page - 1) * limit;
 
+  // When filtering by deliveryType (which lives on versions, not deliverables),
+  // over-fetch to compensate for items that will be filtered out.
+  const needsDeliveryTypeFilter = !!query.deliveryType;
+  const fetchLimit = needsDeliveryTypeFilter ? Math.min(100, limit * 4) : limit;
+  const fetchOffset = needsDeliveryTypeFilter ? 0 : offset;
+
   const include = [
     {
       model: Task,
@@ -305,8 +329,8 @@ export async function listApprovals(
       ['updatedAt', 'DESC'],
       ['createdAt', 'DESC'],
     ],
-    limit,
-    offset,
+    limit: fetchLimit,
+    offset: fetchOffset,
   });
 
   const latestByDeliverable = await loadLatestVersions(
@@ -320,18 +344,31 @@ export async function listApprovals(
     if (!latest) {
       continue;
     }
+    // Filter by deliveryType on the latest version if requested.
+    if (needsDeliveryTypeFilter && latest.deliveryType !== query.deliveryType) {
+      continue;
+    }
     items.push(toApprovalItem(deliverable, latest));
   }
 
-  const { summary, statusCounts } = await computeInboxStats(organizationId, approvalScope);
+  // When filtering by deliveryType, paginate the filtered results in-memory.
+  let paginatedItems = items;
+  let filteredCount = Number(count);
+  if (needsDeliveryTypeFilter) {
+    filteredCount = items.length;
+    const start = (page - 1) * limit;
+    paginatedItems = items.slice(start, start + limit);
+  }
+
+  const { summary, statusCounts } = await computeInboxStats(organizationId, approvalScope, query.deliveryType);
 
   return {
-    items,
+    items: needsDeliveryTypeFilter ? paginatedItems : items,
     pagination: {
       page,
       limit,
-      total: Number(count),
-      totalPages: Math.ceil(Number(count) / limit),
+      total: needsDeliveryTypeFilter ? filteredCount : Number(count),
+      totalPages: Math.ceil((needsDeliveryTypeFilter ? filteredCount : Number(count)) / limit),
     },
     summary,
     statusCounts,

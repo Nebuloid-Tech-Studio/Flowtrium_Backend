@@ -29,6 +29,7 @@ const NOT_FOUND = new Set([
   'Subtask not found',
   'Deliverable not found',
   'Version not found',
+  'Annotation not found',
   'Department not found in your organization',
   'Assignee not found in your organization',
   'Task status not found in your organization',
@@ -53,6 +54,10 @@ const BAD_REQUEST = new Set([
   'Version is not pending approval',
   'Cannot make a decision on a non-current version',
   'Cannot delete a deliverable that has entered the approval workflow',
+  'x must be between 0 and 1',
+  'y must be between 0 and 1',
+  'Comment cannot be empty',
+  'Comment must be at most 2000 characters',
 ]);
 
 export function handleTaskServiceError(err: unknown, res: Response, next: NextFunction): void {

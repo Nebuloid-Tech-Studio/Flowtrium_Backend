@@ -91,6 +91,29 @@ export const versionIdParam = [
     .isUUID().withMessage('Invalid version ID'),
 ];
 
+export const annotationIdParam = [
+  param('annotationId')
+    .notEmpty().withMessage('Annotation ID is required')
+    .isUUID().withMessage('Invalid annotation ID'),
+];
+
+const CREATE_ANNOTATION_ALLOWED_FIELDS = ['x', 'y', 'comment'];
+
+export const createAnnotationValidation = [
+  body('x')
+    .notEmpty().withMessage('x is required')
+    .isFloat({ min: 0, max: 1 }).withMessage('x must be between 0 and 1'),
+  body('y')
+    .notEmpty().withMessage('y is required')
+    .isFloat({ min: 0, max: 1 }).withMessage('y must be between 0 and 1'),
+  body('comment')
+    .trim()
+    .notEmpty().withMessage('Comment is required')
+    .isLength({ max: 2000 }).withMessage('Comment must be at most 2000 characters'),
+
+  rejectUnknownFields(CREATE_ANNOTATION_ALLOWED_FIELDS),
+];
+
 const DELIVERABLE_ALLOWED_FIELDS = ['name', 'description', 'requiresApproval', 'sortOrder'];
 
 export const createDeliverableValidation = [

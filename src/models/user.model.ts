@@ -24,6 +24,7 @@ import { TaskMember } from './task-member.model';
 import { TaskComment } from './task-comment.model';
 import { TaskAttachment } from './task-attachment.model';
 import { TaskActivityLog } from './task-activity-log.model';
+import { DeliverableVersionAnnotation } from './task-deliverable-annotation.model';
 
 @Table({
   tableName: 'users',
@@ -226,6 +227,9 @@ export class User extends Model {
 
   @HasMany(() => TaskActivityLog)
   taskActivityLogs!: TaskActivityLog[];
+
+  @HasMany(() => DeliverableVersionAnnotation)
+  deliverableAnnotations!: DeliverableVersionAnnotation[];
 
   @CreatedAt
   createdAt!: Date;

@@ -5,6 +5,7 @@ import * as taskCommentController from '../controllers/task-comment.controller';
 import * as taskAttachmentController from '../controllers/task-attachment.controller';
 import * as taskSubtaskController from '../controllers/task-subtask.controller';
 import * as taskDeliverableController from '../controllers/task-deliverable.controller';
+import * as taskDeliverableAnnotationController from '../controllers/task-deliverable-annotation.controller';
 import { authenticate } from '../middlewares/auth.middleware';
 import { validate } from '../middlewares/validation.middleware';
 import { uploadSingleFile } from '../middlewares/upload.middleware';
@@ -16,6 +17,7 @@ import {
   subtaskIdParam,
   deliverableIdParam,
   versionIdParam,
+  annotationIdParam,
   listTasksValidation,
   globalListTasksValidation,
   createTaskValidation,
@@ -32,6 +34,7 @@ import {
   approveVersionValidation,
   requestChangesVersionValidation,
   rejectVersionValidation,
+  createAnnotationValidation,
 } from '../validations/task.validation';
 
 const router = Router();
@@ -79,5 +82,9 @@ router.get('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId', [..
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/approve', [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...approveVersionValidation], validate, taskDeliverableController.approve);
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/request-changes', [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...requestChangesVersionValidation], validate, taskDeliverableController.requestChanges);
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/reject', [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...rejectVersionValidation], validate, taskDeliverableController.reject);
+
+router.get('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/annotations', [...taskIdParam, ...deliverableIdParam, ...versionIdParam], validate, taskDeliverableAnnotationController.list);
+router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/annotations', [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...createAnnotationValidation], validate, taskDeliverableAnnotationController.create);
+router.delete('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/annotations/:annotationId', [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...annotationIdParam], validate, taskDeliverableAnnotationController.remove);
 
 export default router;

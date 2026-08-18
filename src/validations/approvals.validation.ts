@@ -1,5 +1,7 @@
 import { query } from 'express-validator';
-import { DeliverableApprovalState, TaskPriority } from '../types';
+import { DeliverableApprovalState, TaskPriority, AttachmentType } from '../types';
+
+const VALID_DELIVERY_TYPES = Object.values(AttachmentType);
 
 export const listApprovalsValidation = [
   query('page')
@@ -23,4 +25,7 @@ export const listApprovalsValidation = [
   query('priority')
     .optional()
     .isIn(Object.values(TaskPriority)).withMessage(`Priority must be one of: ${Object.values(TaskPriority).join(', ')}`),
+  query('deliveryType')
+    .optional()
+    .isIn(VALID_DELIVERY_TYPES).withMessage(`deliveryType must be one of: ${VALID_DELIVERY_TYPES.join(', ')}`),
 ];
