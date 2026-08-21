@@ -16,6 +16,7 @@ import {
 } from './task-authorization.service';
 import { createActivityLog, ensureTaskMember, resolveTaskStatus } from './task-activity.service';
 import * as taskReviewService from './task-review.service';
+import { effectiveTaskProgress } from './task-progress.service';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -77,7 +78,7 @@ interface FieldChange {
 const TASK_LIST_INCLUDE = [
   { model: User, as: 'assignee', attributes: ['id', 'name', 'email', 'avatar'] },
   { model: Department, as: 'department', attributes: ['id', 'name'] },
-  { model: TaskStatus, as: 'taskStatus', attributes: ['id', 'name', 'color'] },
+  { model: TaskStatus, as: 'taskStatus', attributes: ['id', 'name', 'color', 'isCompleted'] },
 ];
 
 const GLOBAL_TASK_LIST_INCLUDE = [
@@ -190,7 +191,12 @@ export async function getTasksByProject(
       title: t.title,
       description: t.description,
       priority: t.priority,
-      progress: t.progress,
+      progress: effectiveTaskProgress({
+        subtaskCount: Number(t.subtaskCount) || 0,
+        completedSubtasks: Number(t.completedSubtasks) || 0,
+        progress: Number(t.progress) || 0,
+        isCompleted: t.taskStatus?.isCompleted === true,
+      }),
       deadline: t.deadline,
       estimatedHours: t.estimatedHours,
       actualHours: t.actualHours,
@@ -227,7 +233,12 @@ function mapTaskListItem(task: Task, permissions: TaskPermissions): Record<strin
     title: t.title,
     description: t.description,
     priority: t.priority,
-    progress: t.progress,
+    progress: effectiveTaskProgress({
+      subtaskCount: Number(t.subtaskCount) || 0,
+      completedSubtasks: Number(t.completedSubtasks) || 0,
+      progress: Number(t.progress) || 0,
+      isCompleted: t.taskStatus?.isCompleted === true,
+    }),
     deadline: t.deadline,
     estimatedHours: t.estimatedHours,
     actualHours: t.actualHours,

@@ -4,6 +4,9 @@ import { authenticate } from '../middlewares/auth.middleware';
 
 const router = Router();
 
-router.get('/summary', authenticate, dashboardController.summary);
+router.use(authenticate);
+
+router.get('/', dashboardController.getDashboard);
+router.get('/summary', dashboardController.summary);
 
 export default router;

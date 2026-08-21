@@ -7,6 +7,7 @@ import { Department } from '../models/department.model';
 import { Role, TaskActivityAction, TaskPriority, TaskType } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
 import * as taskReviewService from './task-review.service';
+import { effectiveSubtaskProgress } from './task-progress.service';
 import {
   createActivityLog,
   ensureTaskMember,
@@ -48,7 +49,10 @@ function toSubtaskListRow(task: Task): SubtaskListRow {
     sortOrder: t.sortOrder ?? 0,
     assignee: t.assignee || null,
     status: t.taskStatus || null,
-    progress: t.progress,
+    progress: effectiveSubtaskProgress(
+      Number(t.progress) || 0,
+      t.taskStatus?.isCompleted === true,
+    ),
     deadline: t.deadline,
   };
 }
