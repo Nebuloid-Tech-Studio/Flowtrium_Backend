@@ -1,15 +1,18 @@
 import crypto from 'crypto';
-import { Op } from 'sequelize';
+import { Op, literal, type ProjectionAlias } from 'sequelize';
 import sequelize from '../config/database';
 import { Project } from '../models/project.model';
+import { Task } from '../models/task.model';
+import { TaskStatus } from '../models/task-status.model';
 import { User } from '../models/user.model';
 import { ProjectStatus } from '../models/project-status.model';
 import { Department } from '../models/department.model';
 import { ProjectTemplate } from '../models/project-template.model';
 import { ProjectTemplateTask } from '../models/project-template-task.model';
 import { Role } from '../models/role.model';
-import { Role as RoleEnum, ProjectStatus as ProjectStatusEnum, ProjectPriority, ProjectVisibility, ProjectApprovalState } from '../types';
+import { Role as RoleEnum, TaskType, ProjectStatus as ProjectStatusEnum, ProjectPriority, ProjectVisibility, ProjectApprovalState } from '../types';
 import { getProjectCreationDefaults } from './project-defaults.service';
+import { progressFromUnits, unitTotalsFromTask } from './task-progress.service';
 
 interface ProjectQuery {
   page?: number;
@@ -63,6 +66,34 @@ interface UpdateProjectInput {
 
 function generateProjectCode(): string {
   return 'PRJ-' + crypto.randomBytes(4).toString('hex').toUpperCase();
+}
+
+const TASK_PROGRESS_ATTRIBUTES: ProjectionAlias[] = [
+  [
+    literal(
+      '(SELECT COUNT(*)::int FROM "tasks" "sub" WHERE "sub"."parentTaskId" = "Task"."id")',
+    ),
+    'subtaskCount',
+  ],
+  [
+    literal(
+      '(SELECT COUNT(*)::int FROM "tasks" "sub" JOIN "task_statuses" "ts" ON "ts"."id" = "sub"."statusId" WHERE "sub"."parentTaskId" = "Task"."id" AND "ts"."isCompleted" = true)',
+    ),
+    'completedSubtasks',
+  ],
+];
+
+function unitsForProjectRows(rows: Task[]): Array<{ total: number; completed: number }> {
+  return rows
+    .filter((row) => row.parentTaskId === null && row.taskType === TaskType.TASK)
+    .map((row) =>
+      unitTotalsFromTask({
+        subtaskCount: Number((row as any).subtaskCount) || 0,
+        completedSubtasks: Number((row as any).completedSubtasks) || 0,
+        progress: Number(row.progress) || 0,
+        isCompleted: row.taskStatus?.isCompleted === true,
+      }),
+    );
 }
 
 async function resolveStatusId(organizationId: string): Promise<string> {
@@ -325,6 +356,34 @@ export async function getProjects(
       { model: ProjectTemplate, as: 'template', attributes: ['id', 'name'] },
     ],
   });
+
+  const projectIds = rows.map((p) => p.id);
+
+  let taskRows: Task[] = [];
+  if (projectIds.length > 0) {
+    taskRows = await Task.findAll({
+      where: {
+        organizationId,
+        projectId: { [Op.in]: projectIds },
+      },
+      attributes: { include: TASK_PROGRESS_ATTRIBUTES },
+      include: [
+        { model: TaskStatus, as: 'taskStatus', attributes: ['id', 'isCompleted'] },
+      ],
+    });
+  }
+
+  const tasksByProject = new Map<string, Task[]>();
+  for (const task of taskRows) {
+    const list = tasksByProject.get(task.projectId) || [];
+    list.push(task);
+    tasksByProject.set(task.projectId, list);
+  }
+
+  for (const p of rows) {
+    const projectTasks = tasksByProject.get(p.id) || [];
+    (p as any).progress = progressFromUnits(unitsForProjectRows(projectTasks));
+  }
 
   return {
     projects: rows,
