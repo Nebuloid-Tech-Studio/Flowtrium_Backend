@@ -8,8 +8,8 @@ export const createDepartmentValidation = [
     .isLength({ min: 2, max: 100 }).withMessage('Department name must be 2-100 characters'),
 
   body('code')
+    .optional()
     .trim()
-    .notEmpty().withMessage('Department code is required')
     .isLength({ min: 1, max: 50 }).withMessage('Department code must be at most 50 characters')
     .toUpperCase(),
 

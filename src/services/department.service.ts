@@ -3,6 +3,9 @@ import sequelize from '../config/database';
 import { Department } from '../models/department.model';
 import { User } from '../models/user.model';
 import { Role } from '../models/role.model';
+import { Project } from '../models/project.model';
+import { ProjectStatus } from '../models/project-status.model';
+import { ProjectStatus as ProjectStatusEnum } from '../types';
 import { Transaction } from 'sequelize';
 
 const HEAD_CANDIDATE_ATTRIBUTES = ['id', 'name', 'email', 'designation'];
@@ -54,12 +57,32 @@ async function enrichDepartment(dept: Department) {
     });
   }
 
+  const activeProjects = await Project.count({
+    where: {
+      departmentId: dept.id,
+      organizationId: dept.organizationId,
+      archivedAt: null,
+      [Op.or]: [
+        { status: { [Op.ne]: ProjectStatusEnum.COMPLETED } },
+        { status: null },
+      ],
+    },
+    include: [
+      {
+        model: ProjectStatus,
+        as: 'projectStatus',
+        required: false,
+        where: { isCompleted: false },
+      },
+    ],
+  });
+
   return {
     ...json,
     stats: {
       employees: employeeCount,
       managers: managerCount,
-      activeProjects: 0,
+      activeProjects,
       performance: 0,
     },
   };
@@ -144,7 +167,7 @@ export async function createDepartment(
   currentUserId: number,
   data: {
     name: string;
-    code: string;
+    code?: string;
     description?: string;
     headOfDepartmentId?: number | null;
     parentDepartmentId?: number | null;
@@ -158,11 +181,26 @@ export async function createDepartment(
     throw new Error('Department with this name already exists in your organization');
   }
 
-  const existingCode = await Department.findOne({
-    where: { code: data.code, organizationId },
-  });
-  if (existingCode) {
-    throw new Error('Department with this code already exists in your organization');
+  let code = data.code?.trim().toUpperCase() || '';
+
+  if (!code) {
+    const prefix = data.name
+      .replace(/[^a-zA-Z]/g, '')
+      .substring(0, 3)
+      .toUpperCase();
+    code = prefix;
+    let counter = 1;
+    while (await Department.findOne({ where: { code, organizationId } })) {
+      code = `${prefix}${String(counter).padStart(3, '0')}`;
+      counter++;
+    }
+  } else {
+    const existingCode = await Department.findOne({
+      where: { code, organizationId },
+    });
+    if (existingCode) {
+      throw new Error('Department with this code already exists in your organization');
+    }
   }
 
   if (data.headOfDepartmentId) {
@@ -176,7 +214,7 @@ export async function createDepartment(
 
   const department = await Department.create({
     name: data.name,
-    code: data.code,
+    code,
     description: data.description || null,
     headOfDepartmentId: data.headOfDepartmentId || null,
     parentDepartmentId: data.parentDepartmentId || null,
@@ -242,11 +280,6 @@ export async function updateDepartment(
     });
     if (!headUser) {
       throw new Error('Department head not found in your organization');
-    }
-    if (data.headOfDepartmentId !== department.headOfDepartmentId) {
-      if (headUser.departmentId !== department.id) {
-        throw new Error('Department head must be a member of the department');
-      }
     }
   }
 
