@@ -189,6 +189,22 @@ export enum TaskActivityAction {
 
 export { ProjectVisibility as DefaultProjectVisibility };
 
+export enum IntegrationProvider {
+  GOOGLE_DRIVE = 'GOOGLE_DRIVE',
+}
+
+export enum IntegrationStatus {
+  PENDING = 'PENDING',
+  CONNECTED = 'CONNECTED',
+  DISCONNECTED = 'DISCONNECTED',
+  ERROR = 'ERROR',
+}
+
+export enum DriveType {
+  MY_DRIVE = 'MY_DRIVE',
+  SHARED_DRIVE = 'SHARED_DRIVE',
+}
+
 export interface ApiResponse<T = unknown> {
   success: boolean;
   message: string;

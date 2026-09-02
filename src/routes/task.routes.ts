@@ -61,6 +61,7 @@ router.delete('/tasks/:taskId/comments/:commentId', [...taskIdParam, ...commentI
 router.get('/tasks/:taskId/attachments', taskIdParam, validate, taskAttachmentController.list);
 router.post('/tasks/:taskId/attachments/link', [...taskIdParam, ...createLinkValidation], validate, taskAttachmentController.createLink);
 router.post('/tasks/:taskId/attachments', taskIdParam, validate, uploadSingleFile, taskAttachmentController.create);
+router.get('/tasks/:taskId/attachments/:attachmentId/download', [...taskIdParam, ...attachmentIdParam], validate, taskAttachmentController.download);
 router.delete('/tasks/:taskId/attachments/:attachmentId', [...taskIdParam, ...attachmentIdParam], validate, taskAttachmentController.remove);
 
 router.get('/tasks/:taskId/subtasks', taskIdParam, validate, taskSubtaskController.list);
@@ -78,6 +79,7 @@ router.delete('/tasks/:taskId/deliverables/:deliverableId', [...taskIdParam, ...
 router.get('/tasks/:taskId/deliverables/:deliverableId/versions', [...taskIdParam, ...deliverableIdParam], validate, taskDeliverableController.listVersions);
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions', [...taskIdParam, ...deliverableIdParam, ...createDeliverableVersionValidation], validate, uploadSingleFile, taskDeliverableController.createVersion);
 router.get('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId', [...taskIdParam, ...deliverableIdParam, ...versionIdParam], validate, taskDeliverableController.getVersion);
+router.get('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/download', [...taskIdParam, ...deliverableIdParam, ...versionIdParam], validate, taskDeliverableController.downloadVersion);
 
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/approve', [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...approveVersionValidation], validate, taskDeliverableController.approve);
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/request-changes', [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...requestChangesVersionValidation], validate, taskDeliverableController.requestChanges);

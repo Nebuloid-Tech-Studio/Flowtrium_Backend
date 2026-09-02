@@ -12,6 +12,7 @@ import approvalWorkflowRoutes from './approval-workflow.routes';
 import projectDefaultsRoutes from './project-defaults.routes';
 import approvalsRoutes from './approvals.routes';
 import taskRoutes from './task.routes';
+import googleDriveRoutes from './google-drive.routes';
 
 const router = Router();
 
@@ -20,6 +21,7 @@ router.use('/dashboard', dashboardRoutes);
 router.use('/users', userRoutes);
 router.use('/projects', projectRoutes);
 router.use('/organization', organizationRoutes);
+router.use('/organization/google-drive', googleDriveRoutes);
 router.use('/roles', roleRoutes);
 router.use('/departments', departmentRoutes);
 router.use('/project-templates', projectTemplateRoutes);

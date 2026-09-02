@@ -90,6 +90,12 @@ export class TaskAttachment extends Model {
   })
   attachmentType!: AttachmentType;
 
+  @Column({
+    type: DataType.STRING(255),
+    allowNull: true,
+  })
+  driveFileId!: string | null;
+
   @BelongsTo(() => OrganizationSetting)
   organization!: OrganizationSetting;
 

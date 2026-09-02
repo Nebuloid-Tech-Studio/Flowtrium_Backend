@@ -4,11 +4,13 @@ import sequelize from '../config/database';
 import { TaskDeliverable } from '../models/task-deliverable.model';
 import { TaskDeliverableVersion } from '../models/task-deliverable-version.model';
 import { User } from '../models/user.model';
+import { OrganizationSetting } from '../models/organization.model';
 import { AttachmentType, DeliverableApprovalState, Role, TaskActivityAction } from '../types';
 import { BlockingDeliverableInfo } from '../utils/task-service-error';
 import { TaskAuthorizationService } from './task-authorization.service';
 import { createActivityLog } from './task-activity.service';
-import { getStorageProvider, generateStorageKey } from './storage.service';
+import { StorageProvider, getStorageProvider, getOrganizationStorageProvider, generateStorageKey } from './storage.service';
+import { GoogleDriveStorageProvider, DriveFileStream } from './google-drive-storage.provider';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -34,13 +36,20 @@ function isAttachmentType(value: unknown): value is AttachmentType {
   return typeof value === 'string' && Object.values(AttachmentType).includes(value as AttachmentType);
 }
 
-export function toVersionJson(version: TaskDeliverableVersion | Record<string, unknown> | null): Record<string, unknown> | null {
+export function toVersionJson(version: TaskDeliverableVersion | Record<string, unknown> | null, taskId?: string): Record<string, unknown> | null {
   if (!version) {
     return null;
   }
   const j = typeof (version as any).toJSON === 'function' ? (version as any).toJSON() : version;
-  const provider = getStorageProvider();
-  const url = j.url || (provider.getPublicUrl ? provider.getPublicUrl(j.storageKey) : null);
+  let url = j.url;
+  if (!url) {
+    if (j.driveFileId && taskId && j.deliverableId) {
+      url = `/api/tasks/${taskId}/deliverables/${j.deliverableId}/versions/${j.id}/download`;
+    } else {
+      const provider = getStorageProvider();
+      url = provider.getPublicUrl ? provider.getPublicUrl(j.storageKey) : null;
+    }
+  }
   return {
     id: j.id,
     deliverableId: j.deliverableId,
@@ -80,7 +89,7 @@ function toDeliverableJson(deliverable: TaskDeliverable): Record<string, unknown
     deliveryType: latest ? latest.deliveryType : null,
     approvalStatus: j.approvalStatus,
     latestVersionNumber: j.latestVersionNumber,
-    latestVersion: toVersionJson(latest),
+    latestVersion: toVersionJson(latest, j.taskId),
     sortOrder: j.sortOrder,
     createdBy: j.createdBy,
     updatedBy: j.updatedBy,
@@ -335,7 +344,7 @@ export async function deleteDeliverable(
       {
         model: TaskDeliverableVersion,
         as: 'versions',
-        attributes: ['id', 'storageKey'],
+        attributes: ['id', 'storageKey', 'driveFileId'],
       },
     ],
   });
@@ -361,11 +370,12 @@ export async function deleteDeliverable(
     );
 
     await record.destroy({ transaction: tx });
-  }).then(() => {
-    const provider = getStorageProvider();
+  }).then(async () => {
+    const provider = await getOrganizationStorageProvider(organizationId);
     for (const version of (record as any).versions || []) {
-      if (version.storageKey) {
-        provider.remove(version.storageKey);
+      const key = version.driveFileId || version.storageKey;
+      if (key) {
+        await provider.remove(key);
       }
     }
   });
@@ -392,7 +402,7 @@ export async function listVersions(
     order: [['versionNumber', 'ASC']],
   });
 
-  return rows.map((row) => toVersionJson(row) as Record<string, unknown>);
+  return rows.map((row) => toVersionJson(row, taskId) as Record<string, unknown>);
 }
 
 export async function getVersion(
@@ -411,7 +421,7 @@ export async function getVersion(
 
   await loadDeliverable(organizationId, taskId, deliverableId);
   const record = await loadVersion(organizationId, deliverableId, versionId);
-  return toVersionJson(record) as Record<string, unknown>;
+  return toVersionJson(record, taskId) as Record<string, unknown>;
 }
 
 export interface VersionUploadInput {
@@ -455,6 +465,8 @@ export async function createVersion(
   let mimeType: string | null = null;
   let fileSize: number | null = null;
   let versionUrl: string | null = null;
+  let driveFileId: string | null = null;
+  let provider: StorageProvider | null = null;
 
   if (file) {
     deliveryType = input.deliveryType ? (input.deliveryType as AttachmentType) : AttachmentType.FILE;
@@ -462,14 +474,43 @@ export async function createVersion(
       throw new Error('LINK versions require a URL instead of a file');
     }
     storageKey = generateStorageKey(file.originalname);
-    await getStorageProvider().save({
-      originalName: file.originalname,
-      fileName: path.basename(storageKey),
-      storageKey,
-      mimeType: file.mimetype,
-      fileSize: file.size,
-      buffer: file.buffer,
-    });
+    provider = await getOrganizationStorageProvider(organizationId);
+
+    let taskContext: { taskId: string; taskTitle: string; projectId: string; projectName: string; orgName: string } | undefined;
+    if (ctx.task) {
+      const org = await OrganizationSetting.findByPk(organizationId);
+      taskContext = {
+        taskId,
+        taskTitle: ctx.task.title,
+        projectId: ctx.task.projectId,
+        projectName: ctx.project?.name ?? 'Project',
+        orgName: org?.companyName ?? 'Organization',
+      };
+    }
+
+    if ('saveAndReturnKey' in provider) {
+      driveFileId = await (provider as any).saveAndReturnKey({
+        originalName: file.originalname,
+        fileName: path.basename(storageKey),
+        storageKey,
+        mimeType: file.mimetype,
+        fileSize: file.size,
+        buffer: file.buffer,
+        taskContext,
+      });
+    } else {
+      await provider.save({
+        originalName: file.originalname,
+        fileName: path.basename(storageKey),
+        storageKey,
+        mimeType: file.mimetype,
+        fileSize: file.size,
+        buffer: file.buffer,
+      });
+    }
+    if (driveFileId) {
+      storageKey = driveFileId;
+    }
     originalName = file.originalname;
     fileName = path.basename(storageKey);
     mimeType = file.mimetype;
@@ -482,88 +523,100 @@ export async function createVersion(
     throw new Error('A file or URL is required');
   }
 
-  return sequelize.transaction(async (tx: Transaction) => {
-    // Row lock on the deliverable serializes concurrent uploads so each new
-    // version gets a unique, gap-free version number.
-    const deliverable = await TaskDeliverable.findOne({
-      where: { id: deliverableId, taskId, organizationId },
-      transaction: tx,
-      lock: tx.LOCK.UPDATE,
-    });
-    if (!deliverable) {
-      throw new Error('Deliverable not found');
-    }
+  try {
+    return await sequelize.transaction(async (tx: Transaction) => {
+      // Row lock on the deliverable serializes concurrent uploads so each new
+      // version gets a unique, gap-free version number.
+      const deliverable = await TaskDeliverable.findOne({
+        where: { id: deliverableId, taskId, organizationId },
+        transaction: tx,
+        lock: tx.LOCK.UPDATE,
+      });
+      if (!deliverable) {
+        throw new Error('Deliverable not found');
+      }
 
-    const versionNumber = (deliverable.latestVersionNumber ?? 0) + 1;
-    const requiresApproval = deliverable.requiresApproval;
-    const approvalStatus: DeliverableApprovalState | null = requiresApproval
-      ? DeliverableApprovalState.PENDING_APPROVAL
-      : null;
-    const submittedAt = requiresApproval ? new Date() : null;
+      const versionNumber = (deliverable.latestVersionNumber ?? 0) + 1;
+      const requiresApproval = deliverable.requiresApproval;
+      const approvalStatus: DeliverableApprovalState | null = requiresApproval
+        ? DeliverableApprovalState.PENDING_APPROVAL
+        : null;
+      const submittedAt = requiresApproval ? new Date() : null;
 
-    const version = await TaskDeliverableVersion.create(
-      {
-        organizationId,
-        deliverableId,
-        versionNumber,
-        deliveryType,
-        originalName,
-        fileName,
-        storageKey,
-        mimeType,
-        fileSize,
-        url: versionUrl,
-        approvalStatus,
-        submittedBy: requiresApproval ? userId : null,
-        submittedAt,
-        uploadedBy: userId,
-      },
-      { transaction: tx },
-    );
+      const version = await TaskDeliverableVersion.create(
+        {
+          organizationId,
+          deliverableId,
+          versionNumber,
+          deliveryType,
+          originalName,
+          fileName,
+          storageKey,
+          mimeType,
+          fileSize,
+          url: versionUrl,
+          approvalStatus,
+          submittedBy: requiresApproval ? userId : null,
+          submittedAt,
+          uploadedBy: userId,
+          driveFileId,
+        },
+        { transaction: tx },
+      );
 
-    await deliverable.update(
-      {
-        latestVersionNumber: versionNumber,
-        approvalStatus: requiresApproval ? DeliverableApprovalState.PENDING_APPROVAL : null,
-        updatedBy: userId,
-      },
-      { transaction: tx },
-    );
+      await deliverable.update(
+        {
+          latestVersionNumber: versionNumber,
+          approvalStatus: requiresApproval ? DeliverableApprovalState.PENDING_APPROVAL : null,
+          updatedBy: userId,
+        },
+        { transaction: tx },
+      );
 
-    await createActivityLog(
-      organizationId,
-      taskId,
-      userId,
-      TaskActivityAction.DELIVERABLE_UPLOADED,
-      {
-        deliverableId,
-        versionId: version.id,
-        versionNumber,
-        originalName,
-        deliveryType,
-      },
-      tx,
-    );
-
-    if (requiresApproval) {
       await createActivityLog(
         organizationId,
         taskId,
         userId,
-        TaskActivityAction.DELIVERABLE_SUBMITTED,
+        TaskActivityAction.DELIVERABLE_UPLOADED,
         {
           deliverableId,
           versionId: version.id,
           versionNumber,
+          originalName,
+          deliveryType,
         },
         tx,
       );
-    }
 
-    return version;
-  }).then((version) => loadVersion(organizationId, deliverableId, version.id)).then(
-    (version) => toVersionJson(version) as Record<string, unknown>,
-  );
+      if (requiresApproval) {
+        await createActivityLog(
+          organizationId,
+          taskId,
+          userId,
+          TaskActivityAction.DELIVERABLE_SUBMITTED,
+          {
+            deliverableId,
+            versionId: version.id,
+            versionNumber,
+          },
+          tx,
+        );
+      }
+
+      return version;
+    }).then((version) => loadVersion(organizationId, deliverableId, version.id)).then(
+      (version) => toVersionJson(version, taskId) as Record<string, unknown>,
+    );
+  } catch (dbError) {
+    if (driveFileId && provider) {
+      try {
+        await provider.remove(driveFileId);
+      } catch {
+        // Cleanup failure is logged but does not mask the original DB error
+      }
+    }
+    throw dbError;
+  }
 }
 
 async function assertDecisionAllowed(
@@ -651,7 +704,7 @@ async function applyDecision(
 
     return version;
   }).then((saved) => loadVersion(organizationId, deliverableId, saved.id)).then(
-    (saved) => toVersionJson(saved) as Record<string, unknown>,
+    (saved) => toVersionJson(saved, taskId) as Record<string, unknown>,
   );
 }
 
@@ -802,4 +855,45 @@ export async function getRequiredDeliverableApprovalState(
     approvedCount,
     blockingDeliverables,
   };
+}
+
+export async function downloadVersion(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  taskId: string,
+  deliverableId: string,
+  versionId: string,
+): Promise<{ stream: import('stream').Readable; mimeType: string; fileName: string } | { filePath: string }> {
+  const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
+
+  if (!taskAuthorization.canViewTask(ctx)) {
+    throw new Error('Forbidden');
+  }
+
+  await loadDeliverable(organizationId, taskId, deliverableId);
+
+  const record = await TaskDeliverableVersion.findOne({
+    where: { id: versionId, deliverableId, organizationId },
+  });
+  if (!record) {
+    throw new Error('Version not found');
+  }
+
+  if (record.driveFileId) {
+    const provider = await getOrganizationStorageProvider(organizationId);
+    if (provider instanceof GoogleDriveStorageProvider) {
+      return provider.getFileStream(record.driveFileId);
+    }
+  }
+
+  if (record.storageKey) {
+    const provider = await getOrganizationStorageProvider(organizationId);
+    if ('rootDir' in provider) {
+      const pathMod = await import('path');
+      return { filePath: pathMod.join((provider as any).rootDir, record.storageKey) };
+    }
+  }
+
+  throw new Error('File not available for download');
 }

@@ -194,6 +194,12 @@ export class Project extends Model {
   @DeletedAt
   deletedAt!: Date | null;
 
+  @Column({
+    type: DataType.STRING(255),
+    allowNull: true,
+  })
+  driveFolderId!: string | null;
+
   @BelongsTo(() => OrganizationSetting, 'organizationId')
   organization!: OrganizationSetting;
 

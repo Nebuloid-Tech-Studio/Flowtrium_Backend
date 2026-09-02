@@ -1,0 +1,234 @@
+import { Readable } from 'stream';
+import { StorageProvider, SaveFileInput } from './storage.service';
+import * as googleDriveService from './google-drive.service';
+import { extractGaxiosDetails } from './google-drive.service';
+
+export interface DriveFileStream {
+  stream: Readable;
+  mimeType: string;
+  fileName: string;
+}
+
+export class GoogleDriveStorageProvider implements StorageProvider {
+  readonly name = 'google-drive';
+  private readonly orgId: string;
+
+  constructor(orgId: string) {
+    this.orgId = orgId;
+  }
+
+  async save(file: SaveFileInput): Promise<void> {
+    await this.saveAndReturnKey(file);
+  }
+
+  async saveAndReturnKey(file: SaveFileInput): Promise<string | null> {
+    let drive;
+    try {
+      drive = await googleDriveService.getAuthenticatedDriveClient(this.orgId);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      console.error('[GoogleDrive:file_upload] getAuthenticatedDriveClient failed:', JSON.stringify({
+        organizationId: this.orgId,
+        message,
+      }));
+      if (message.includes('disconnected') || message.includes('has an error')) {
+        throw err;
+      }
+      throw new Error('Unable to upload file to Google Drive');
+    }
+
+    let parentFolderId: string;
+    try {
+      if (file.taskContext) {
+        parentFolderId = await googleDriveService.resolveTaskUploadFolder(
+          this.orgId,
+          file.taskContext.taskTitle,
+          file.taskContext.projectName,
+          file.taskContext.orgName,
+        );
+      } else {
+        parentFolderId = await googleDriveService.ensureFlowtriumRootFolder(this.orgId);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      console.error('[GoogleDrive:file_upload] folder resolution failed:', JSON.stringify({
+        organizationId: this.orgId,
+        message,
+      }));
+      if (message.includes('disconnected') || message.includes('has an error')) {
+        throw err;
+      }
+      throw new Error('Unable to create Drive folder structure');
+    }
+
+    let response;
+    try {
+      console.log('[GoogleDrive:file_upload] creating file in folder:', JSON.stringify({
+        organizationId: this.orgId,
+        parentFolderId,
+        fileName: file.originalName,
+        mimeType: file.mimeType,
+        fileSize: file.fileSize,
+        hasTaskContext: !!file.taskContext,
+      }));
+      response = await drive.files.create({
+        requestBody: {
+          name: file.originalName,
+          parents: [parentFolderId],
+        },
+        media: {
+          mimeType: file.mimeType,
+          body: Readable.from(file.buffer),
+        },
+        fields: 'id',
+      });
+      console.log('[GoogleDrive:file_upload] success:', JSON.stringify({
+        driveFileId: response.data.id,
+        name: file.originalName,
+      }));
+    } catch (err) {
+      const details = extractGaxiosDetails(err);
+      console.error('[GoogleDrive] file_upload failed:', JSON.stringify({
+        organizationId: this.orgId,
+        parentFolderId,
+        fileName: file.originalName,
+        mimeType: file.mimeType,
+        fileSize: file.fileSize,
+        ...details,
+      }, null, 2));
+      const status = extractDriveErrorStatus(err);
+      if (status === 403) {
+        throw new Error('Drive file access denied');
+      }
+      if (status === 404) {
+        throw new Error('Drive folder not found');
+      }
+      throw new Error('Unable to upload file to Google Drive');
+    }
+
+    return response.data.id ?? null;
+  }
+
+  async remove(storageKey: string): Promise<void> {
+    try {
+      const drive = await googleDriveService.getAuthenticatedDriveClient(this.orgId);
+      await drive.files.delete({ fileId: storageKey });
+    } catch {
+      // File already deleted or not found
+    }
+  }
+
+  getPublicUrl(_storageKey: string): string | null {
+    return null;
+  }
+
+  async getFileStream(fileId: string): Promise<DriveFileStream> {
+    console.log('[GoogleDrive:download] starting file download:', JSON.stringify({
+      organizationId: this.orgId,
+      fileId,
+    }));
+
+    let drive;
+    try {
+      drive = await googleDriveService.getAuthenticatedDriveClient(this.orgId);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      console.error('[GoogleDrive:download] getAuthenticatedDriveClient failed:', message);
+      if (message.includes('disconnected') || message.includes('has an error')) {
+        throw err;
+      }
+      throw new Error('Unable to download file from Google Drive');
+    }
+
+    let metaResponse;
+    try {
+      metaResponse = await drive.files.get({
+        fileId,
+        fields: 'mimeType,name',
+      });
+      console.log('[GoogleDrive:download] file metadata:', JSON.stringify({
+        fileId,
+        mimeType: metaResponse.data.mimeType,
+        name: metaResponse.data.name,
+      }));
+    } catch (err) {
+      const status = extractDriveErrorStatus(err);
+      console.error('[GoogleDrive:download] metadata fetch failed:', JSON.stringify({
+        fileId,
+        status,
+        message: (err as Error).message,
+      }));
+      if (status === 404) {
+        throw new Error('Drive file not found');
+      }
+      if (status === 403) {
+        throw new Error('Drive file access denied');
+      }
+      throw new Error('Unable to download file from Google Drive');
+    }
+
+    let fileResponse;
+    try {
+      fileResponse = await drive.files.get(
+        { fileId, alt: 'media' },
+        { responseType: 'stream' },
+      );
+    } catch (err) {
+      const status = extractDriveErrorStatus(err);
+      console.error('[GoogleDrive:download] media download failed:', JSON.stringify({
+        fileId,
+        status,
+        message: (err as Error).message,
+      }));
+      if (status === 404) {
+        throw new Error('Drive file not found');
+      }
+      if (status === 403) {
+        throw new Error('Drive file access denied');
+      }
+      throw new Error('Unable to download file from Google Drive');
+    }
+
+    const stream = fileResponse.data as unknown as Readable;
+    const mimeType = metaResponse.data.mimeType ?? 'application/octet-stream';
+    const fileName = metaResponse.data.name ?? 'download';
+
+    const { Readable: ReadableClass } = await import('stream');
+    const isReadable = stream instanceof ReadableClass;
+    const hasPipe = typeof (stream as any).pipe === 'function';
+    const hasOn = typeof (stream as any).on === 'function';
+
+    console.log('[GoogleDrive:download] stream ready:', JSON.stringify({
+      fileId,
+      mimeType,
+      fileName,
+      streamType: typeof stream,
+      isReadable,
+      hasPipe,
+      hasOn,
+    }));
+
+    if (!hasPipe) {
+      console.error('[GoogleDrive:download] stream.pipe is not a function. Stream type:', typeof stream, 'instanceof Readable:', isReadable);
+      throw new Error('Google Drive returned an invalid stream');
+    }
+
+    return { stream, mimeType, fileName };
+  }
+}
+
+function extractDriveErrorStatus(err: unknown): number | undefined {
+  if (err && typeof err === 'object') {
+    const obj = err as Record<string, unknown>;
+    if (typeof obj.status === 'number') {
+      return obj.status;
+    }
+    if (obj.errors && Array.isArray(obj.errors) && obj.errors.length > 0) {
+      const first = obj.errors[0] as Record<string, unknown>;
+      if (typeof first.code === 'number') {
+        return first.code;
+      }
+    }
+  }
+  return undefined;
+}

@@ -138,6 +138,12 @@ export class TaskDeliverableVersion extends Model {
   })
   uploadedBy!: number;
 
+  @Column({
+    type: DataType.STRING(255),
+    allowNull: true,
+  })
+  driveFileId!: string | null;
+
   @BelongsTo(() => OrganizationSetting)
   organization!: OrganizationSetting;
 

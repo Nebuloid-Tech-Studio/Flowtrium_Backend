@@ -3,10 +3,12 @@ import path from 'path';
 import sequelize from '../config/database';
 import { TaskAttachment } from '../models/task-attachment.model';
 import { User } from '../models/user.model';
+import { OrganizationSetting } from '../models/organization.model';
 import { AttachmentType, Role, TaskActivityAction } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
 import { createActivityLog } from './task-activity.service';
-import { getStorageProvider, generateStorageKey } from './storage.service';
+import { getStorageProvider, getOrganizationStorageProvider, generateStorageKey } from './storage.service';
+import { GoogleDriveStorageProvider, DriveFileStream } from './google-drive-storage.provider';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -24,10 +26,17 @@ export interface LinkAttachmentInput {
   url: string;
 }
 
-function withUrl(record: TaskAttachment): Record<string, unknown> {
+function withUrl(record: TaskAttachment, taskId?: string): Record<string, unknown> {
   const json = record.toJSON() as any;
-  const provider = getStorageProvider();
-  const url = json.url || (provider.getPublicUrl ? provider.getPublicUrl(json.storageKey) : null);
+  let url = json.url;
+  if (!url) {
+    if (json.driveFileId && taskId) {
+      url = `/api/tasks/${taskId}/attachments/${json.id}/download`;
+    } else {
+      const provider = getStorageProvider();
+      url = provider.getPublicUrl ? provider.getPublicUrl(json.storageKey) : null;
+    }
+  }
   return { ...json, url };
 }
 
@@ -49,7 +58,7 @@ export async function listAttachments(
     order: [['createdAt', 'DESC']],
   });
 
-  return rows.map((row) => withUrl(row));
+  return rows.map((row) => withUrl(row, taskId));
 }
 
 export async function addAttachment(
@@ -67,44 +76,81 @@ export async function addAttachment(
   }
 
   const storageKey = generateStorageKey(file.originalname);
-  const provider = getStorageProvider();
+  const provider = await getOrganizationStorageProvider(organizationId);
 
-  await provider.save({
-    originalName: file.originalname,
-    fileName: path.basename(storageKey),
-    storageKey,
-    mimeType: file.mimetype,
-    fileSize: file.size,
-    buffer: file.buffer,
-  });
+  let taskContext: { taskId: string; taskTitle: string; projectId: string; projectName: string; orgName: string } | undefined;
+  if (ctx.task) {
+    const org = await OrganizationSetting.findByPk(organizationId);
+    taskContext = {
+      taskId,
+      taskTitle: ctx.task.title,
+      projectId: ctx.task.projectId,
+      projectName: ctx.project?.name ?? 'Project',
+      orgName: org?.companyName ?? 'Organization',
+    };
+  }
 
-  return sequelize.transaction(async (tx: Transaction) => {
-    const record = await TaskAttachment.create(
-      {
+  let driveFileId: string | null = null;
+  if ('saveAndReturnKey' in provider) {
+    driveFileId = await (provider as any).saveAndReturnKey({
+      originalName: file.originalname,
+      fileName: path.basename(storageKey),
+      storageKey,
+      mimeType: file.mimetype,
+      fileSize: file.size,
+      buffer: file.buffer,
+      taskContext,
+    });
+  } else {
+    await provider.save({
+      originalName: file.originalname,
+      fileName: path.basename(storageKey),
+      storageKey,
+      mimeType: file.mimetype,
+      fileSize: file.size,
+      buffer: file.buffer,
+    });
+  }
+
+  try {
+    return await sequelize.transaction(async (tx: Transaction) => {
+      const record = await TaskAttachment.create(
+        {
+          organizationId,
+          taskId,
+          originalName: file.originalname,
+          fileName: path.basename(storageKey),
+          storageKey: driveFileId || storageKey,
+          mimeType: file.mimetype,
+          fileSize: file.size,
+          uploadedBy: userId,
+          attachmentType,
+          driveFileId,
+        },
+        { transaction: tx },
+      );
+
+      await createActivityLog(
         organizationId,
         taskId,
-        originalName: file.originalname,
-        fileName: path.basename(storageKey),
-        storageKey,
-        mimeType: file.mimetype,
-        fileSize: file.size,
-        uploadedBy: userId,
-        attachmentType,
-      },
-      { transaction: tx },
-    );
+        userId,
+        TaskActivityAction.ATTACHMENT_UPLOADED,
+        { attachmentId: record.id, originalName: record.originalName, storageKey, attachmentType },
+        tx,
+      );
 
-    await createActivityLog(
-      organizationId,
-      taskId,
-      userId,
-      TaskActivityAction.ATTACHMENT_UPLOADED,
-      { attachmentId: record.id, originalName: record.originalName, storageKey, attachmentType },
-      tx,
-    );
-
-    return withUrl(record);
-  });
+      return withUrl(record, taskId);
+    });
+  } catch (dbError) {
+    if (driveFileId) {
+      try {
+        await provider.remove(driveFileId);
+      } catch {
+        // Cleanup failure is logged but does not mask the original DB error
+      }
+    }
+    throw dbError;
+  }
 }
 
 export async function addLinkAttachment(
@@ -146,7 +192,7 @@ export async function addLinkAttachment(
       tx,
     );
 
-    return withUrl(record);
+    return withUrl(record, taskId);
   });
 }
 
@@ -172,7 +218,46 @@ export async function deleteAttachment(
   }
 
   if (record.storageKey) {
-    await getStorageProvider().remove(record.storageKey);
+    const provider = await getOrganizationStorageProvider(organizationId);
+    await provider.remove(record.storageKey);
   }
   await record.destroy();
+}
+
+export async function downloadAttachment(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  taskId: string,
+  attachmentId: string,
+): Promise<{ stream: import('stream').Readable; mimeType: string; fileName: string } | { filePath: string }> {
+  const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
+
+  if (!taskAuthorization.canViewTask(ctx)) {
+    throw new Error('Forbidden');
+  }
+
+  const record = await TaskAttachment.findOne({
+    where: { id: attachmentId, taskId, organizationId },
+  });
+  if (!record) {
+    throw new Error('Attachment not found');
+  }
+
+  if (record.driveFileId) {
+    const provider = await getOrganizationStorageProvider(organizationId);
+    if (provider instanceof GoogleDriveStorageProvider) {
+      return provider.getFileStream(record.driveFileId);
+    }
+  }
+
+  if (record.storageKey) {
+    const provider = await getOrganizationStorageProvider(organizationId);
+    if ('rootDir' in provider) {
+      const path = await import('path');
+      return { filePath: path.join((provider as any).rootDir, record.storageKey) };
+    }
+  }
+
+  throw new Error('File not available for download');
 }

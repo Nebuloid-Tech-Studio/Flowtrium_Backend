@@ -12,6 +12,13 @@ export interface StoredFile {
 
 export interface SaveFileInput extends StoredFile {
   buffer: Buffer;
+  taskContext?: {
+    taskId: string;
+    taskTitle: string;
+    projectId: string;
+    projectName: string;
+    orgName: string;
+  };
 }
 
 /**
@@ -84,4 +91,33 @@ export function generateStorageKey(originalName: string): string {
 export function publicUrlFor(storageKey: string): string | null {
   const p = provider.getPublicUrl;
   return p ? p(storageKey) : null;
+}
+
+let organizationProviderCache = new Map<string, StorageProvider>();
+
+export async function getOrganizationStorageProvider(orgId: string): Promise<StorageProvider> {
+  if (organizationProviderCache.has(orgId)) {
+    return organizationProviderCache.get(orgId)!;
+  }
+
+  try {
+    const { GoogleDriveStorageProvider } = await import('./google-drive-storage.provider');
+    const { getIntegration } = await import('./google-drive.service');
+    const { IntegrationStatus } = await import('../types');
+
+    const integration = await getIntegration(orgId);
+    if (integration && integration.status === IntegrationStatus.CONNECTED) {
+      const driveProvider = new GoogleDriveStorageProvider(orgId);
+      organizationProviderCache.set(orgId, driveProvider);
+      return driveProvider;
+    }
+  } catch {
+    // Google Drive not available, fall through to global provider
+  }
+
+  return provider;
+}
+
+export function invalidateOrganizationProvider(orgId: string): void {
+  organizationProviderCache.delete(orgId);
 }

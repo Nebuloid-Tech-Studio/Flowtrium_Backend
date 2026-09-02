@@ -25,6 +25,7 @@ import { TaskActivityLog } from '../models/task-activity-log.model';
 import { TaskDeliverable } from '../models/task-deliverable.model';
 import { TaskDeliverableVersion } from '../models/task-deliverable-version.model';
 import { DeliverableVersionAnnotation } from '../models/task-deliverable-annotation.model';
+import { OrganizationIntegration } from '../models/organization-integration.model';
 
 const sequelize = new Sequelize({
   dialect: 'postgres',
@@ -35,7 +36,7 @@ const sequelize = new Sequelize({
   password: process.env.DB_PASSWORD || 'postgres',
   models: [User, Project, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department, ProjectTemplate, ProjectTemplateTask, ProjectStatus, OrganizationApprovalWorkflow,            OrganizationProjectDefault, TaskStatus, Task,
            ProjectMember, TaskMember, TaskComment, TaskAttachment, TaskActivityLog,
-           TaskDeliverable, TaskDeliverableVersion, DeliverableVersionAnnotation],
+           TaskDeliverable, TaskDeliverableVersion, DeliverableVersionAnnotation, OrganizationIntegration],
   logging: process.env.NODE_ENV === 'development' ? console.log : false,
   pool: {
     max: 10,

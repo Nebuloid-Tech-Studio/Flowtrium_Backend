@@ -37,6 +37,9 @@ const NOT_FOUND = new Set([
   'Under Review status not found. Configure a "Under Review" task status.',
   'Completed status not found. Configure a completed task status.',
   'Revision status not found. Configure a task status.',
+  'File not available for download',
+  'Drive file not found',
+  'Drive folder not found',
 ]);
 
 const BAD_REQUEST = new Set([
@@ -58,6 +61,10 @@ const BAD_REQUEST = new Set([
   'y must be between 0 and 1',
   'Comment cannot be empty',
   'Comment must be at most 2000 characters',
+  'Drive file access denied',
+  'Unable to download file from Google Drive',
+  'Unable to upload file to Google Drive',
+  'Unable to create Drive folder structure',
 ]);
 
 export function handleTaskServiceError(err: unknown, res: Response, next: NextFunction): void {
