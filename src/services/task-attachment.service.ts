@@ -1,9 +1,8 @@
-import { Transaction } from 'sequelize';
+import { Transaction, QueryTypes } from 'sequelize';
 import path from 'path';
 import sequelize from '../config/database';
 import { TaskAttachment } from '../models/task-attachment.model';
 import { User } from '../models/user.model';
-import { OrganizationSetting } from '../models/organization.model';
 import { AttachmentType, Role, TaskActivityAction } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
 import { createActivityLog } from './task-activity.service';
@@ -80,13 +79,16 @@ export async function addAttachment(
 
   let taskContext: { taskId: string; taskTitle: string; projectId: string; projectName: string; orgName: string } | undefined;
   if (ctx.task) {
-    const org = await OrganizationSetting.findByPk(organizationId);
+    const orgResult = await sequelize.query<{ companyName: string }>(
+      `SELECT "companyName" FROM "organization_settings" WHERE "id" = :orgId`,
+      { replacements: { orgId: organizationId }, type: QueryTypes.SELECT },
+    );
     taskContext = {
       taskId,
       taskTitle: ctx.task.title,
       projectId: ctx.task.projectId,
       projectName: ctx.project?.name ?? 'Project',
-      orgName: org?.companyName ?? 'Organization',
+      orgName: orgResult[0]?.companyName ?? 'Organization',
     };
   }
 

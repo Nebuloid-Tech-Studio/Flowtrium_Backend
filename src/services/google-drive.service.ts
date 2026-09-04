@@ -448,6 +448,7 @@ export async function resolveTaskUploadFolder(
   projectName: string,
   orgName: string,
 ): Promise<string> {
+  const rootFolderId = await ensureFlowtriumRootFolder(orgId);
   const orgFolderId = await resolveOrganizationFolder(orgId, orgName);
   const projectFolderId = await resolveProjectFolder(orgId, orgFolderId, projectName);
   return resolveTaskFolder(orgId, projectFolderId, taskTitle);

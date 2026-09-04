@@ -12,6 +12,7 @@ import approvalWorkflowRoutes from './approval-workflow.routes';
 import projectDefaultsRoutes from './project-defaults.routes';
 import approvalsRoutes from './approvals.routes';
 import taskRoutes from './task.routes';
+import filesAssetsRoutes from './files-assets.routes';
 import googleDriveRoutes from './google-drive.routes';
 
 const router = Router();
@@ -29,6 +30,7 @@ router.use('/project-statuses', projectStatusRoutes);
 router.use('/approval-workflow', approvalWorkflowRoutes);
 router.use('/project-defaults', projectDefaultsRoutes);
 router.use('/approvals', approvalsRoutes);
+router.use('/files-assets', filesAssetsRoutes);
 router.use('/', taskRoutes);
 
 export default router;

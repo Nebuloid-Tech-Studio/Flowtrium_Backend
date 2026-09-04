@@ -1,10 +1,9 @@
-import { Op, Transaction } from 'sequelize';
+import { Op, Transaction, QueryTypes } from 'sequelize';
 import path from 'path';
 import sequelize from '../config/database';
 import { TaskDeliverable } from '../models/task-deliverable.model';
 import { TaskDeliverableVersion } from '../models/task-deliverable-version.model';
 import { User } from '../models/user.model';
-import { OrganizationSetting } from '../models/organization.model';
 import { AttachmentType, DeliverableApprovalState, Role, TaskActivityAction } from '../types';
 import { BlockingDeliverableInfo } from '../utils/task-service-error';
 import { TaskAuthorizationService } from './task-authorization.service';
@@ -478,13 +477,16 @@ export async function createVersion(
 
     let taskContext: { taskId: string; taskTitle: string; projectId: string; projectName: string; orgName: string } | undefined;
     if (ctx.task) {
-      const org = await OrganizationSetting.findByPk(organizationId);
+      const orgResult = await sequelize.query<{ companyName: string }>(
+        `SELECT "companyName" FROM "organization_settings" WHERE "id" = :orgId`,
+        { replacements: { orgId: organizationId }, type: QueryTypes.SELECT },
+      );
       taskContext = {
         taskId,
         taskTitle: ctx.task.title,
         projectId: ctx.task.projectId,
         projectName: ctx.project?.name ?? 'Project',
-        orgName: org?.companyName ?? 'Organization',
+        orgName: orgResult[0]?.companyName ?? 'Organization',
       };
     }
 

@@ -1463,6 +1463,9 @@ describe('Phase 3E - Drive folder hierarchy', () => {
 
       const orgFolder = files[projectFolder?.parents?.[0] ?? ''];
       expect(orgFolder?.name).toBe('Acme Corp');
+
+      const rootFolder = files[orgFolder?.parents?.[0] ?? ''];
+      expect(rootFolder?.name).toBe('Flowtrium');
     });
   });
 
@@ -1614,7 +1617,7 @@ describe('Phase 3E - Drive folder hierarchy', () => {
         mimeType: 'text/plain',
         fileSize: 10,
         buffer: Buffer.from('t'),
-        taskContext: { taskId: 'task-1', taskTitle: 'Task', projectId: 'proj-1', projectName: 'Project', orgName: 'Org' },
+        taskContext: { taskId: 'task-1', taskTitle: 'Task', projectId: 'proj-1', projectName: 'Project', orgName: 'Acme Corp' },
       });
 
       expect(result).toBe('file-test.txt');
@@ -1633,7 +1636,7 @@ describe('Phase 3E - Drive folder hierarchy', () => {
         mimeType: 'text/plain',
         fileSize: 10,
         buffer: Buffer.from('t'),
-        taskContext: { taskId: 'task-1', taskTitle: 'Task', projectId: 'proj-1', projectName: 'Project', orgName: 'Org' },
+        taskContext: { taskId: 'task-1', taskTitle: 'Task', projectId: 'proj-1', projectName: 'Project', orgName: 'Acme Corp' },
       });
 
       const folderNames = Object.values(files).map(f => f.name);
@@ -1648,8 +1651,8 @@ describe('Phase 3E - Drive folder hierarchy', () => {
       setupFolderTest(mockDrive);
 
       const { resolveTaskUploadFolder } = await import('../services/google-drive.service');
-      const folderA = await resolveTaskUploadFolder('org-A', 'Task One', 'Project X', 'Company A');
-      const folderB = await resolveTaskUploadFolder('org-B', 'Task Two', 'Project Y', 'Company B');
+      const folderA = await resolveTaskUploadFolder('org-A', 'Task One', 'Project X', 'Org A');
+      const folderB = await resolveTaskUploadFolder('org-B', 'Task Two', 'Project Y', 'Org B');
 
       expect(folderA).not.toBe(folderB);
       expect(files[folderA]?.name).toBe('Task One');
@@ -1722,7 +1725,7 @@ describe('Phase 3E - Drive folder hierarchy', () => {
         mimeType: 'text/plain',
         fileSize: 4,
         buffer: Buffer.from('test'),
-        taskContext: { taskId: 'task-1', taskTitle: 'Task', projectId: 'proj-1', projectName: 'Project', orgName: 'Org' },
+        taskContext: { taskId: 'task-1', taskTitle: 'Task', projectId: 'proj-1', projectName: 'Project', orgName: 'Acme Corp' },
       });
 
       expect(writeFileSpy).toHaveBeenCalledWith(
