@@ -14,6 +14,8 @@ import approvalsRoutes from './approvals.routes';
 import taskRoutes from './task.routes';
 import filesAssetsRoutes from './files-assets.routes';
 import googleDriveRoutes from './google-drive.routes';
+import googleChatRoutes from './google-chat.routes';
+import googleCalendarRoutes from './google-calendar.routes';
 
 const router = Router();
 
@@ -23,6 +25,8 @@ router.use('/users', userRoutes);
 router.use('/projects', projectRoutes);
 router.use('/organization', organizationRoutes);
 router.use('/organization/google-drive', googleDriveRoutes);
+router.use('/organization/google-chat', googleChatRoutes);
+router.use('/organization/google-calendar', googleCalendarRoutes);
 router.use('/roles', roleRoutes);
 router.use('/departments', departmentRoutes);
 router.use('/project-templates', projectTemplateRoutes);

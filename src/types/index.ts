@@ -191,6 +191,8 @@ export { ProjectVisibility as DefaultProjectVisibility };
 
 export enum IntegrationProvider {
   GOOGLE_DRIVE = 'GOOGLE_DRIVE',
+  GOOGLE_CHAT = 'GOOGLE_CHAT',
+  GOOGLE_CALENDAR = 'GOOGLE_CALENDAR',
 }
 
 export enum IntegrationStatus {
