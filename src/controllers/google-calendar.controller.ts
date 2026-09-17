@@ -2,6 +2,7 @@ import { Response, NextFunction } from 'express';
 import { AuthRequest } from '../types';
 import { sendSuccess, sendError } from '../utils/response';
 import { verifyState } from '../utils/oauth-state';
+import { extractGaxiosDetails, logGoogleApiError } from '../services/google-drive.service';
 import * as googleCalendarService from '../services/google-calendar.service';
 
 function getFrontendUrl(): string {
@@ -66,7 +67,9 @@ export async function callback(req: AuthRequest, res: Response, next: NextFuncti
   try {
     tokens = await googleCalendarService.exchangeCode(code);
   } catch (err) {
-    console.error('[GoogleCalendar:callback] token_exchange failed:', err instanceof Error ? err.message : err);
+    const details = extractGaxiosDetails(err);
+    console.error('[GoogleCalendar:callback] token_exchange failed:', JSON.stringify(details));
+    logGoogleApiError('[GoogleCalendar:callback] token_exchange', err);
     res.redirect(`${redirectBase}?googleCalendar=error`);
     return;
   }
@@ -79,6 +82,9 @@ export async function callback(req: AuthRequest, res: Response, next: NextFuncti
     );
   } catch (err) {
     console.error('[GoogleCalendar:callback] persist_credential failed:', err instanceof Error ? err.message : err);
+    if (err instanceof Error && err.stack) {
+      console.error('[GoogleCalendar:callback] persist_credential stack:', err.stack);
+    }
     res.redirect(`${redirectBase}?googleCalendar=error`);
     return;
   }
