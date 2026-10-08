@@ -40,8 +40,8 @@ async function start(): Promise<void> {
     await sequelize.sync();
     const { bootstrapData } = await import('./bootstrap');
     await bootstrapData();
-    const { createSuperAdmin } = await import('./bootstrap');
-    await createSuperAdmin();
+    const { syncSuperAdmin } = await import('./bootstrap');
+    await syncSuperAdmin();
 
     console.log('Models synchronized');
 

@@ -11,7 +11,7 @@ import { JwtPayload, TokenResponse, Role as RoleEnum } from '../types';
 const SALT_ROUNDS = 12;
 const TOKEN_EXPIRY_HOURS = 24;
 
-function hashResetToken(token: string): string {
+function sha256(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
@@ -37,7 +37,7 @@ export async function setPassword(token: string, password: string, userId: numbe
     throw new Error('User not found');
   }
 
-  if (!user.passwordResetToken || !tokensMatch(user.passwordResetToken, hashResetToken(token))) {
+  if (!user.passwordResetToken || !tokensMatch(user.passwordResetToken, sha256(token))) {
     throw new Error('Invalid or expired token');
   }
 
@@ -83,30 +83,53 @@ export async function generatePasswordResetToken(userId: number): Promise<string
 
   // Only the hash is stored, so a database leak does not expose usable setup links.
   await user.update({
-    passwordResetToken: hashResetToken(token),
+    passwordResetToken: sha256(token),
     tokenExpiresAt: expiresAt,
   });
 
   return token;
 }
 
+function isSuperAdminLogin(email: string): boolean {
+  const superAdminEmail = process.env.SUPERADMIN_EMAIL?.trim();
+  return !!superAdminEmail && email.trim().toLowerCase() === superAdminEmail.toLowerCase();
+}
+
+function matchesSuperAdminPassword(password: string): boolean {
+  const expected = process.env.SUPERADMIN_PASSWORD;
+  if (!expected) return false;
+  // Hash both sides so the comparison is constant-time regardless of length.
+  return tokensMatch(sha256(password), sha256(expected));
+}
+
 export async function signin(email: string, password: string): Promise<TokenResponse> {
-  const user = await User.findOne({ where: { email } });
-  
+  const superAdminLogin = isSuperAdminLogin(email);
+  const user = await User.findOne({
+    where: { email: superAdminLogin ? process.env.SUPERADMIN_EMAIL!.trim() : email },
+  });
+
   if (!user) {
     throw new Error('Invalid email or password');
   }
 
-  if (!user.password) {
-    throw new Error('Password not set. Please use the password setup link sent to your email.');
-  }
-
-  const valid = await bcrypt.compare(password, user.password);
-  if (!valid) {
-    throw new Error('Invalid email or password');
-  }
-
   const roleName = await getRoleName(user.roleId);
+
+  if (superAdminLogin) {
+    if (roleName !== RoleEnum.SUPER_ADMIN || !matchesSuperAdminPassword(password)) {
+      throw new Error('Invalid email or password');
+    }
+  } else {
+    // Super Admin access is granted only through the .env credentials above.
+    if (roleName === RoleEnum.SUPER_ADMIN) {
+      throw new Error('Invalid email or password');
+    }
+    if (!user.password) {
+      throw new Error('Password not set. Please use the password setup link sent to your email.');
+    }
+    if (!(await bcrypt.compare(password, user.password))) {
+      throw new Error('Invalid email or password');
+    }
+  }
 
   const payload: JwtPayload = {
     userId: user.id,
