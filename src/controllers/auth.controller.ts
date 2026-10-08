@@ -29,6 +29,30 @@ export async function signin(req: Request, res: Response, next: NextFunction): P
   }
 }
 
+export async function superAdminSignin(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { email, password } = req.body;
+
+    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
+      sendError(res, 'Email and password are required', 400);
+      return;
+    }
+
+    const result = await authService.superAdminSignin(email, password);
+    sendSuccess(res, result, 'Signed in successfully', 200);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Invalid email or password') {
+      sendError(res, err.message, 401);
+      return;
+    }
+    if (err instanceof Error && err.message === 'Super Admin is not configured on the server') {
+      sendError(res, err.message, 503);
+      return;
+    }
+    next(err);
+  }
+}
+
 export async function refresh(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const { refreshToken } = req.body;

@@ -11,7 +11,14 @@ const credentialLimit = rateLimit({
   message: 'Too many attempts. Please wait a few minutes and try again.',
 });
 
+const superAdminLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  message: 'Too many attempts. Please wait 15 minutes and try again.',
+});
+
 router.post('/signin', credentialLimit, authController.signin);
+router.post('/superadmin-signin', superAdminLimit, authController.superAdminSignin);
 router.post('/refresh', authController.refresh);
 router.post('/logout', authenticate, authController.logout);
 router.post('/set-password', credentialLimit, authController.setPassword);

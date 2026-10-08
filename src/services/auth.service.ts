@@ -6,6 +6,7 @@ import { User } from '../models/user.model';
 import { Role } from '../models/role.model';
 import { RolePermission } from '../models/role-permission.model';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/jwt';
+import { syncSuperAdmin } from '../bootstrap';
 import { JwtPayload, TokenResponse, Role as RoleEnum } from '../types';
 
 const SALT_ROUNDS = 12;
@@ -102,35 +103,7 @@ function matchesSuperAdminPassword(password: string): boolean {
   return tokensMatch(sha256(password), sha256(expected));
 }
 
-export async function signin(email: string, password: string): Promise<TokenResponse> {
-  const superAdminLogin = isSuperAdminLogin(email);
-  const user = await User.findOne({
-    where: { email: superAdminLogin ? process.env.SUPERADMIN_EMAIL!.trim() : email },
-  });
-
-  if (!user) {
-    throw new Error('Invalid email or password');
-  }
-
-  const roleName = await getRoleName(user.roleId);
-
-  if (superAdminLogin) {
-    if (roleName !== RoleEnum.SUPER_ADMIN || !matchesSuperAdminPassword(password)) {
-      throw new Error('Invalid email or password');
-    }
-  } else {
-    // Super Admin access is granted only through the .env credentials above.
-    if (roleName === RoleEnum.SUPER_ADMIN) {
-      throw new Error('Invalid email or password');
-    }
-    if (!user.password) {
-      throw new Error('Password not set. Please use the password setup link sent to your email.');
-    }
-    if (!(await bcrypt.compare(password, user.password))) {
-      throw new Error('Invalid email or password');
-    }
-  }
-
+async function issueTokens(user: User, roleName: string): Promise<TokenResponse> {
   const payload: JwtPayload = {
     userId: user.id,
     email: user.email,
@@ -144,6 +117,49 @@ export async function signin(email: string, password: string): Promise<TokenResp
   await user.update({ refreshToken, lastLogin: new Date() });
 
   return { accessToken, refreshToken };
+}
+
+export async function signin(email: string, password: string): Promise<TokenResponse> {
+  const user = await User.findOne({ where: { email } });
+  if (!user) {
+    throw new Error('Invalid email or password');
+  }
+
+  const roleName = await getRoleName(user.roleId);
+
+  // Super Admin signs in only through the Super Admin panel, using the .env credentials.
+  if (roleName === RoleEnum.SUPER_ADMIN || isSuperAdminLogin(email)) {
+    throw new Error('Invalid email or password');
+  }
+  if (!user.password) {
+    throw new Error('Password not set. Please use the password setup link sent to your email.');
+  }
+  if (!(await bcrypt.compare(password, user.password))) {
+    throw new Error('Invalid email or password');
+  }
+
+  return issueTokens(user, roleName);
+}
+
+export async function superAdminSignin(email: string, password: string): Promise<TokenResponse> {
+  if (!isSuperAdminLogin(email) || !matchesSuperAdminPassword(password)) {
+    throw new Error('Invalid email or password');
+  }
+
+  // Keeps the backing user row aligned with .env, creating it if it does not exist yet.
+  await syncSuperAdmin();
+
+  const user = await User.findOne({ where: { email: process.env.SUPERADMIN_EMAIL!.trim() } });
+  if (!user) {
+    throw new Error('Super Admin is not configured on the server');
+  }
+
+  const roleName = await getRoleName(user.roleId);
+  if (roleName !== RoleEnum.SUPER_ADMIN) {
+    throw new Error('Super Admin is not configured on the server');
+  }
+
+  return issueTokens(user, roleName);
 }
 
 export async function refresh(token: string): Promise<TokenResponse> {
