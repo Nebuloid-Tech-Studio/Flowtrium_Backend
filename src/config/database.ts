@@ -1,5 +1,6 @@
 import { Sequelize } from 'sequelize-typescript';
 import { User } from '../models/user.model';
+import { AccessRequest } from '../models/access-request.model';
 import { Project } from '../models/project.model';
 import { OrganizationSetting } from '../models/organization.model';
 import { OrganizationWorkingSchedule } from '../models/organization-working-schedule.model';
@@ -37,7 +38,7 @@ const sequelize = new Sequelize({
   database: process.env.DB_NAME || 'flowtrium',
   username: process.env.DB_USER || 'postgres',
   password: process.env.DB_PASSWORD || 'postgres',
-  models: [User, Project, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department, ProjectTemplate, ProjectTemplateTask, ProjectStatus, OrganizationApprovalWorkflow,            OrganizationProjectDefault, TaskStatus, Task,
+  models: [User, Project, AccessRequest, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department, ProjectTemplate, ProjectTemplateTask, ProjectStatus, OrganizationApprovalWorkflow,            OrganizationProjectDefault, TaskStatus, Task,
            ProjectMember, TaskMember, TaskComment, TaskAttachment, TaskActivityLog,
            TaskDeliverable, TaskDeliverableVersion, DeliverableVersionAnnotation, OrganizationIntegration, OrganizationChatSpace, UserGoogleChatCredential, UserGoogleCalendarCredential],
   logging: process.env.NODE_ENV === 'development' ? console.log : false,

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import accessRequestRoutes from './access-request.routes';
 import authRoutes from './auth.routes';
 import dashboardRoutes from './dashboard.routes';
 import userRoutes from './user.routes';
@@ -35,6 +36,7 @@ router.use('/approval-workflow', approvalWorkflowRoutes);
 router.use('/project-defaults', projectDefaultsRoutes);
 router.use('/approvals', approvalsRoutes);
 router.use('/files-assets', filesAssetsRoutes);
+router.use('/access', accessRequestRoutes);
 router.use('/', taskRoutes);
 
 export default router;

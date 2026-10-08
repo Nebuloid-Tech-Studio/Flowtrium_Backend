@@ -1,8 +1,16 @@
 import jwt, { SignOptions } from 'jsonwebtoken';
 import { JwtPayload } from '../types';
 
-const ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || 'access-secret';
-const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'refresh-secret';
+function requireSecret(name: string): string {
+  const value = process.env[name];
+  if (!value) {
+    throw new Error(`${name} must be set in the environment`);
+  }
+  return value;
+}
+
+const ACCESS_SECRET = requireSecret('JWT_ACCESS_SECRET');
+const REFRESH_SECRET = requireSecret('JWT_REFRESH_SECRET');
 const ACCESS_EXPIRY = (process.env.JWT_ACCESS_EXPIRY || '15m') as unknown as number;
 const REFRESH_EXPIRY = (process.env.JWT_REFRESH_EXPIRY || '7d') as unknown as number;
 

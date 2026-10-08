@@ -1,20 +1,21 @@
 import { Router } from 'express';
 import * as authController from '../controllers/auth.controller';
 import { authenticate } from '../middlewares/auth.middleware';
-import { validate } from '../middlewares/validation.middleware';
-import {
-  signupValidation,
-  signinValidation,
-  refreshValidation,
-} from '../validations/auth.validation';
+import { rateLimit } from '../middlewares/rate-limit.middleware';
 
 const router = Router();
 
-router.post('/signup', signupValidation, validate, authController.signup);
-router.post('/signin', signinValidation, validate, authController.signin);
-router.post('/refresh', refreshValidation, validate, authController.refresh);
+const credentialLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: 'Too many attempts. Please wait a few minutes and try again.',
+});
+
+router.post('/signin', credentialLimit, authController.signin);
+router.post('/refresh', authController.refresh);
 router.post('/logout', authenticate, authController.logout);
-router.get('/me', authenticate, authController.me);
-router.patch('/me', authenticate, authController.updateProfile);
+router.post('/set-password', credentialLimit, authController.setPassword);
+router.get('/me', authenticate, authController.getCurrentUser);
+router.put('/profile', authenticate, authController.updateProfile);
 
 export default router;

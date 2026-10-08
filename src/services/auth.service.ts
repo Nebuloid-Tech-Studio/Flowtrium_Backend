@@ -1,21 +1,25 @@
 import { Op, Transaction } from 'sequelize';
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 import sequelize from '../config/database';
 import { User } from '../models/user.model';
 import { Role } from '../models/role.model';
 import { RolePermission } from '../models/role-permission.model';
-import { OrganizationSetting } from '../models/organization.model';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/jwt';
-import { JwtPayload, TokenResponse, Role as RoleEnum, DayOfWeek, ShiftType } from '../types';
-import { createDefaultDepartments } from './department.service';
-import { OrganizationWorkingSchedule } from '../models/organization-working-schedule.model';
-import { OrganizationNonWorkingDay } from '../models/organization-non-working-day.model';
-import { ProjectStatus } from '../models/project-status.model';
-import { OrganizationApprovalWorkflow } from '../models/organization-approval-workflow.model';
-import { OrganizationProjectDefault } from '../models/organization-project-default.model';
-import { createDefaultTaskStatuses } from './task-status.service';
+import { JwtPayload, TokenResponse, Role as RoleEnum } from '../types';
 
 const SALT_ROUNDS = 12;
+const TOKEN_EXPIRY_HOURS = 24;
+
+function hashResetToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function tokensMatch(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
 
 async function getRoleName(roleId: number): Promise<string> {
   const role = await Role.findByPk(roleId, { attributes: ['name'] });
@@ -25,170 +29,76 @@ async function getRoleName(roleId: number): Promise<string> {
   return role.name.toUpperCase();
 }
 
-async function cloneSystemRoles(organizationId: string, transaction: Transaction): Promise<Record<string, number>> {
-  const systemRoles = await Role.findAll({ where: { isSystem: true }, transaction });
-  const roleMap: Record<string, number> = {};
-
-  for (const sr of systemRoles) {
-    const cloned = await Role.create({
-      name: sr.name.toUpperCase(),
-      description: sr.description,
-      organizationId,
-      isSystem: false,
-    }, { transaction });
-
-    const systemPermissions = await RolePermission.findAll({
-      where: { roleId: sr.id },
-      attributes: ['permissionId', 'accessLevel'],
-      transaction,
-    });
-
-    if (systemPermissions.length > 0) {
-      await RolePermission.bulkCreate(
-        systemPermissions.map((rp) => ({
-          roleId: cloned.id,
-          permissionId: rp.permissionId,
-          accessLevel: rp.accessLevel,
-        })),
-        { transaction },
-      );
-    }
-
-    roleMap[sr.name.toUpperCase()] = cloned.id;
+// NEW: Set password with token (for advanced flow)
+export async function setPassword(token: string, password: string, userId: number): Promise<TokenResponse> {
+  const user = await User.findByPk(userId);
+  
+  if (!user) {
+    throw new Error('User not found');
   }
 
-  return roleMap;
+  if (!user.passwordResetToken || !tokensMatch(user.passwordResetToken, hashResetToken(token))) {
+    throw new Error('Invalid or expired token');
+  }
+
+  if (user.tokenExpiresAt && new Date() > user.tokenExpiresAt) {
+    throw new Error('Token has expired');
+  }
+
+  const hashedPassword = await bcrypt.hash(password, SALT_ROUNDS);
+
+  await user.update({
+    password: hashedPassword,
+    passwordResetToken: null,
+    tokenExpiresAt: null,
+  });
+
+  const roleName = await getRoleName(user.roleId);
+
+  const payload: JwtPayload = {
+    userId: user.id,
+    email: user.email,
+    role: roleName as RoleEnum,
+    orgId: user.organizationId,
+  };
+
+  const accessToken = generateAccessToken(payload);
+  const refreshToken = generateRefreshToken(payload);
+
+  await user.update({ refreshToken });
+
+  return { accessToken, refreshToken };
 }
 
-export async function signup(
-  firstName: string,
-  lastName: string,
-  phoneNumber: string,
-  email: string,
-  password: string,
-  companyName: string,
-  businessAddress: string,
-): Promise<TokenResponse> {
-  const existingEmail = await User.findOne({ where: { email } });
-  if (existingEmail) {
-    throw new Error('Email already registered');
+// NEW: Generate password reset token
+export async function generatePasswordResetToken(userId: number): Promise<string> {
+  const user = await User.findByPk(userId);
+  
+  if (!user) {
+    throw new Error('User not found');
   }
 
-  const existingPhone = await User.findOne({ where: { phoneNumber } });
-  if (existingPhone) {
-    throw new Error('Phone number already registered');
-  }
+  const token = crypto.randomBytes(32).toString('hex');
+  const expiresAt = new Date(Date.now() + TOKEN_EXPIRY_HOURS * 60 * 60 * 1000);
 
-  const hashed = await bcrypt.hash(password, SALT_ROUNDS);
-
-  return sequelize.transaction(async (t: Transaction) => {
-    const org = await OrganizationSetting.create(
-      { companyName, businessAddress },
-      { transaction: t },
-    );
-
-    const roleMap = await cloneSystemRoles(org.id, t);
-
-    const ownerRoleId = roleMap['OWNER'];
-    if (!ownerRoleId) {
-      throw new Error('Failed to create Owner role');
-    }
-
-    await createDefaultDepartments(org.id, t);
-
-    const name = `${firstName} ${lastName}`.trim();
-
-    const user = await User.create(
-      {
-        firstName,
-        lastName,
-        name,
-        phoneNumber,
-        email,
-        password: hashed,
-        organizationId: org.id,
-        roleId: ownerRoleId,
-      },
-      { transaction: t },
-    );
-
-    const defaultStatuses = [
-      { name: 'Planning', description: 'Initial planning and requirement gathering', color: '#3B82F6', sortOrder: 1, isDefault: true, isCompleted: false },
-      { name: 'In Progress', description: 'Actively being worked on', color: '#F97316', sortOrder: 2, isDefault: false, isCompleted: false },
-      { name: 'Review', description: 'Under review or quality assurance', color: '#8B5CF6', sortOrder: 3, isDefault: false, isCompleted: false },
-      { name: 'On Hold', description: 'Paused or blocked', color: '#EF4444', sortOrder: 4, isDefault: false, isCompleted: false },
-      { name: 'Completed', description: 'Work has been completed', color: '#22C55E', sortOrder: 5, isDefault: false, isCompleted: true },
-      { name: 'Archived', description: 'No longer active', color: '#6B7280', sortOrder: 6, isDefault: false, isCompleted: false },
-    ];
-
-    for (const status of defaultStatuses) {
-      await ProjectStatus.create(
-        {
-          ...status,
-          organizationId: org.id,
-          createdBy: user.id,
-        },
-        { transaction: t },
-      );
-    }
-
-    await createDefaultTaskStatuses(org.id, user.id, t);
-
-    await OrganizationApprovalWorkflow.create(
-      {
-        organizationId: org.id,
-        createdBy: user.id,
-      },
-      { transaction: t },
-    );
-
-    await OrganizationProjectDefault.create(
-      {
-        organizationId: org.id,
-        defaultProjectManagerId: user.id,
-        createdBy: user.id,
-      },
-      { transaction: t },
-    );
-
-    await OrganizationWorkingSchedule.create(
-      {
-        organizationId: org.id,
-        startTime: '09:00',
-        endTime: '18:00',
-        shiftType: ShiftType.CUSTOM,
-      },
-      { transaction: t },
-    );
-
-    await OrganizationNonWorkingDay.bulkCreate(
-      [
-        { organizationId: org.id, dayOfWeek: DayOfWeek.SATURDAY },
-        { organizationId: org.id, dayOfWeek: DayOfWeek.SUNDAY },
-      ],
-      { transaction: t },
-    );
-
-    const payload: JwtPayload = {
-      userId: user.id,
-      email: user.email,
-      role: RoleEnum.OWNER,
-      orgId: org.id,
-    };
-
-    const accessToken = generateAccessToken(payload);
-    const refreshToken = generateRefreshToken(payload);
-
-    await user.update({ refreshToken }, { transaction: t });
-
-    return { accessToken, refreshToken };
+  // Only the hash is stored, so a database leak does not expose usable setup links.
+  await user.update({
+    passwordResetToken: hashResetToken(token),
+    tokenExpiresAt: expiresAt,
   });
+
+  return token;
 }
 
 export async function signin(email: string, password: string): Promise<TokenResponse> {
   const user = await User.findOne({ where: { email } });
+  
   if (!user) {
     throw new Error('Invalid email or password');
+  }
+
+  if (!user.password) {
+    throw new Error('Password not set. Please use the password setup link sent to your email.');
   }
 
   const valid = await bcrypt.compare(password, user.password);
@@ -250,16 +160,19 @@ export async function updateProfile(userId: number, data: { name?: string; email
       throw new Error('Email already registered');
     }
   }
+
   if (data.phoneNumber) {
     const existing = await User.findOne({ where: { phoneNumber: data.phoneNumber, id: { [Op.ne]: userId } } });
     if (existing) {
       throw new Error('Phone number already registered');
     }
   }
+
   const user = await User.findByPk(userId);
   if (!user) {
     throw new Error('User not found');
   }
+
   await user.update(data);
   return user;
 }

@@ -72,9 +72,20 @@ export class User extends Model {
 
   @Column({
     type: DataType.STRING(255),
-    allowNull: false,
+    allowNull: true,
   })
-  password!: string;
+  password!: string | null;
+  @Column({
+  type: DataType.STRING(500),
+  allowNull: true,
+  })
+  passwordResetToken!: string | null;
+
+  @Column({
+    type: DataType.DATE,
+    allowNull: true,
+  })
+  tokenExpiresAt!: Date | null;
 
   @Column({
     type: DataType.STRING(500),

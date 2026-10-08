@@ -1,33 +1,28 @@
 import { Request, Response, NextFunction } from 'express';
+import { AuthRequest } from '../types';
 import * as authService from '../services/auth.service';
 import { sendSuccess, sendError } from '../utils/response';
-import { AuthRequest } from '../types';
 import { User } from '../models/user.model';
-import { Role } from '../models/role.model';
-import { Department } from '../models/department.model';
 
-export async function signup(req: Request, res: Response, next: NextFunction): Promise<void> {
-  try {
-    const { firstName, lastName, phoneNumber, email, password, companyName, businessAddress } = req.body;
-    const tokens = await authService.signup(firstName, lastName, phoneNumber, email, password, companyName, businessAddress);
-    sendSuccess(res, tokens, 'Organization created successfully', 201);
-  } catch (err) {
-    if (err instanceof Error && (err.message === 'Email already registered' || err.message === 'Phone number already registered')) {
-      sendError(res, err.message, 409);
-      return;
-    }
-    next(err);
-  }
-}
 
 export async function signin(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const { email, password } = req.body;
-    const tokens = await authService.signin(email, password);
-    sendSuccess(res, tokens, 'Signed in successfully');
+
+    if (!email || !password) {
+      sendError(res, 'Email and password are required', 400);
+      return;
+    }
+
+    const result = await authService.signin(email, password);
+    sendSuccess(res, result, 'Signed in successfully', 200);
   } catch (err) {
-    if (err instanceof Error && err.message === 'Invalid email or password') {
+    if (err instanceof Error && err.message.includes('Invalid')) {
       sendError(res, err.message, 401);
+      return;
+    }
+    if (err instanceof Error && err.message.startsWith('Password not set')) {
+      sendError(res, err.message, 403);
       return;
     }
     next(err);
@@ -37,10 +32,16 @@ export async function signin(req: Request, res: Response, next: NextFunction): P
 export async function refresh(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const { refreshToken } = req.body;
-    const tokens = await authService.refresh(refreshToken);
-    sendSuccess(res, tokens, 'Tokens refreshed successfully');
+
+    if (!refreshToken) {
+      sendError(res, 'Refresh token is required', 400);
+      return;
+    }
+
+    const result = await authService.refresh(refreshToken);
+    sendSuccess(res, result, 'Token refreshed', 200);
   } catch (err) {
-    if (err instanceof Error && (err.message === 'Invalid or expired refresh token' || err.message === 'Refresh token revoked')) {
+    if (err instanceof Error && (err.message.includes('Invalid') || err.message.includes('revoked'))) {
       sendError(res, err.message, 401);
       return;
     }
@@ -50,39 +51,87 @@ export async function refresh(req: Request, res: Response, next: NextFunction): 
 
 export async function logout(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    await authService.logout(req.user!.userId);
-    sendSuccess(res, null, 'Logged out successfully');
+    const userId = req.user?.userId;
+
+    if (!userId) {
+      sendError(res, 'User not found', 401);
+      return;
+    }
+
+    await authService.logout(userId);
+    sendSuccess(res, null, 'Logged out successfully', 200);
   } catch (err) {
     next(err);
   }
 }
 
-export async function me(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+export async function setPassword(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const user = await User.findByPk(req.user!.userId, {
-      attributes: { exclude: ['password', 'refreshToken'] },
-      include: [
-        { model: Role, attributes: ['id', 'name', 'description'] },
-        { model: Department, attributes: ['id', 'name'] },
-      ],
-    });
-    sendSuccess(res, user, 'Profile fetched successfully');
+    const { token, password, userId } = req.body;
+
+    if (!token || !password || !userId) {
+      sendError(res, 'Token, password, and userId are required', 400);
+      return;
+    }
+
+    if (password.length < 8) {
+      sendError(res, 'Password must be at least 8 characters', 400);
+      return;
+    }
+
+    const result = await authService.setPassword(token, password, userId);
+    sendSuccess(res, result, 'Password set successfully. You can now login.', 200);
   } catch (err) {
+    if (err instanceof Error && (err.message.includes('Invalid') || err.message.includes('expired') || err.message === 'User not found')) {
+      sendError(res, err.message, 400);
+      return;
+    }
     next(err);
   }
 }
 
 export async function updateProfile(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
+    const userId = req.user?.userId;
     const { name, email, phoneNumber } = req.body;
-    const user = await authService.updateProfile(req.user!.userId, { name, email, phoneNumber });
-    const { password, refreshToken, ...safeUser } = user.toJSON();
-    sendSuccess(res, safeUser, 'Profile updated successfully');
+
+    if (!userId) {
+      sendError(res, 'User not found', 401);
+      return;
+    }
+
+    const result = await authService.updateProfile(userId, { name, email, phoneNumber });
+    sendSuccess(res, result, 'Profile updated', 200);
   } catch (err) {
-    if (err instanceof Error && (err.message === 'Email already registered' || err.message === 'Phone number already registered')) {
+    if (err instanceof Error && err.message.includes('already registered')) {
       sendError(res, err.message, 409);
       return;
     }
+    next(err);
+  }
+}
+
+export async function getCurrentUser(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const userId = req.user?.userId;
+
+    if (!userId) {
+      sendError(res, 'User not authenticated', 401);
+      return;
+    }
+
+    const user = await User.findByPk(userId, {
+      attributes: { exclude: ['password', 'refreshToken', 'passwordResetToken', 'tokenExpiresAt'] },
+      include: ['role', 'organization'],
+    });
+
+    if (!user) {
+      sendError(res, 'User not found', 404);
+      return;
+    }
+
+    sendSuccess(res, user, 'User retrieved successfully', 200);
+  } catch (err) {
     next(err);
   }
 }

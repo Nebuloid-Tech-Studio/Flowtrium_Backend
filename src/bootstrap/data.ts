@@ -77,17 +77,20 @@ export const PERMISSIONS: PermissionDef[] = [
 export const ALL_PERMISSION_KEYS = PERMISSIONS.map((p) => p.key);
 
 export const SYSTEM_ROLES: SystemRoleDef[] = [
+  { name: 'SuperAdmin', description: 'Flowtrium platform administrator' },
   { name: 'Owner', description: 'Full system access' },
   { name: 'Manager', description: 'Can manage projects and team members' },
   { name: 'Employee', description: 'Can view and interact with assigned work' },
 ];
 
 export const ROLE_PERMISSIONS: RolePermissionDef[] = [
-  ...ALL_PERMISSION_KEYS.map((key) => ({
-    roleName: 'Owner',
-    permissionKey: key,
-    accessLevel: 'FULL' as const,
-  })),
+  ...['SuperAdmin', 'Owner'].flatMap((roleName) =>
+    ALL_PERMISSION_KEYS.map((key) => ({
+      roleName,
+      permissionKey: key,
+      accessLevel: 'FULL' as const,
+    })),
+  ),
 
   { roleName: 'Manager', permissionKey: 'VIEW_USERS', accessLevel: 'VIEW' },
   { roleName: 'Manager', permissionKey: 'VIEW_PROJECTS', accessLevel: 'VIEW' },

@@ -1,6 +1,7 @@
 import { Request } from 'express';
 
 export enum Role {
+  SUPER_ADMIN = 'SUPERADMIN',
   OWNER = 'OWNER',
   ADMIN = 'ADMIN',
   MANAGER = 'MANAGER',

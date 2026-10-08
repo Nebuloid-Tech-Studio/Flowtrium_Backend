@@ -12,6 +12,7 @@
     "db:bootstrap": "ts-node src/bootstrap/run.ts"
   },
   "dependencies": {
+    "@types/nodemailer": "^8.0.2",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
@@ -20,8 +21,10 @@
     "googleapis": "^176.0.0",
     "jsonwebtoken": "^9.0.2",
     "multer": "^2.2.0",
+    "nodemailer": "^10.0.15",
     "pg": "^8.13.1",
     "reflect-metadata": "^0.2.2",
+    "resend": "^6.32.1",
     "sequelize": "^6.37.5",
     "sequelize-typescript": "^2.1.6"
   },

@@ -38,6 +38,11 @@ async function start(): Promise<void> {
     console.log('Database connected');
 
     await sequelize.sync();
+    const { bootstrapData } = await import('./bootstrap');
+    await bootstrapData();
+    const { createSuperAdmin } = await import('./bootstrap');
+    await createSuperAdmin();
+
     console.log('Models synchronized');
 
     app.listen(PORT, () => {
