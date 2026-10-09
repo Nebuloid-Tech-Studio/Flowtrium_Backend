@@ -84,7 +84,7 @@ export const SYSTEM_ROLES: SystemRoleDef[] = [
 ];
 
 export const ROLE_PERMISSIONS: RolePermissionDef[] = [
-  ...['SuperAdmin', 'Owner'].flatMap((roleName) =>
+    ...['Owner'].flatMap((roleName) =>
     ALL_PERMISSION_KEYS.map((key) => ({
       roleName,
       permissionKey: key,

@@ -7,7 +7,9 @@ import { Role } from '../models/role.model';
 import { RolePermission } from '../models/role-permission.model';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/jwt';
 import { syncSuperAdmin } from '../bootstrap';
-import { JwtPayload, TokenResponse, Role as RoleEnum } from '../types';
+import { ClosureScope, JwtPayload, TokenResponse, Role as RoleEnum } from '../types';
+import { OrganizationSetting } from '../models/organization.model';
+import { getAccessBlock, getClosureScope } from '../utils/account-status';
 
 const SALT_ROUNDS = 12;
 const TOKEN_EXPIRY_HOURS = 24;
@@ -32,7 +34,7 @@ async function getRoleName(roleId: number): Promise<string> {
 
 // NEW: Set password with token (for advanced flow)
 export async function setPassword(token: string, password: string, userId: number): Promise<TokenResponse> {
-  const user = await User.findByPk(userId);
+  const user = await User.findByPk(userId, { include: [{ model: OrganizationSetting, attributes: ['status', 'deletionScheduledFor'] }] });
   
   if (!user) {
     throw new Error('User not found');
@@ -44,6 +46,11 @@ export async function setPassword(token: string, password: string, userId: numbe
 
   if (user.tokenExpiresAt && new Date() > user.tokenExpiresAt) {
     throw new Error('Token has expired');
+  }
+
+  const blocked = getAccessBlock(user);
+  if (blocked) {
+    throw new Error(blocked);
   }
 
   const hashedPassword = await bcrypt.hash(password, SALT_ROUNDS);
@@ -119,8 +126,17 @@ async function issueTokens(user: User, roleName: string): Promise<TokenResponse>
   return { accessToken, refreshToken };
 }
 
-export async function signin(email: string, password: string): Promise<TokenResponse> {
-  const user = await User.findOne({ where: { email } });
+export interface ClosureLoginResponse {
+  closure: ClosureScope;
+  accessToken: string;
+}
+
+export async function signin(email: string, password: string): Promise<TokenResponse | ClosureLoginResponse> {
+  const user = await User.findOne({
+    where: { email },
+    include: [{ model: OrganizationSetting, attributes: ['status', 'deletionScheduledFor'] }],
+  });
+
   if (!user) {
     throw new Error('Invalid email or password');
   }
@@ -134,8 +150,27 @@ export async function signin(email: string, password: string): Promise<TokenResp
   if (!user.password) {
     throw new Error('Password not set. Please use the password setup link sent to your email.');
   }
+
   if (!(await bcrypt.compare(password, user.password))) {
     throw new Error('Invalid email or password');
+  }
+
+  // Checked after the password so the account's status is only revealed to its owner.
+  const blocked = getAccessBlock(user);
+  if (blocked) {
+    const closure = getClosureScope(user, roleName);
+    if (!closure) {
+      throw new Error(blocked);
+    }
+    // Short-lived, no refresh token: only the account-closure endpoints accept it.
+    const accessToken = generateAccessToken({
+      userId: user.id,
+      email: user.email,
+      role: roleName as RoleEnum,
+      orgId: user.organizationId,
+      scope: 'closure',
+    });
+    return { closure, accessToken };
   }
 
   return issueTokens(user, roleName);
@@ -170,8 +205,11 @@ export async function refresh(token: string): Promise<TokenResponse> {
     throw new Error('Invalid or expired refresh token');
   }
 
-  const user = await User.findByPk(payload.userId);
-  if (!user || user.refreshToken !== token) {
+    const user = await User.findByPk(payload.userId, {
+    include: [{ model: OrganizationSetting, attributes: ['status', 'deletionScheduledFor'] }],
+  });
+  if (!user || user.refreshToken !== token || getAccessBlock(user)) {
+
     throw new Error('Refresh token revoked');
   }
 

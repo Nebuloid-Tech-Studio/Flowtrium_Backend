@@ -75,7 +75,20 @@ export class OrganizationSetting extends Model {
     allowNull: false,
   })
   businessAddress!: string;
+    @Column({
+    type: DataType.STRING(10),
+    allowNull: false,
+    defaultValue: 'ACTIVE',
+    validate: { isIn: [['ACTIVE', 'INACTIVE']] },
+  })
+  status!: string;
 
+  @Column({
+    type: DataType.DATE,
+    allowNull: true,
+  })
+  deletionScheduledFor!: Date | null;
+  
   @HasOne(() => OrganizationWorkingSchedule)
   workingSchedule!: OrganizationWorkingSchedule;
 

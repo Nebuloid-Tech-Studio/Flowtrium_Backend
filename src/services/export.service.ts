@@ -1,0 +1,132 @@
+import fs from 'fs';
+import path from 'path';
+import archiver, { type Archiver, type ArchiverError } from 'archiver';
+import type { Response } from 'express';
+import { QueryTypes } from 'sequelize';
+import sequelize from '../config/database';
+import { getStorageProvider, LocalStorageProvider } from './storage.service';
+
+type Row = Record<string, unknown>;
+
+interface StoredFileRow {
+  id: string | number;
+  storageKey: string;
+  originalName: string | null;
+}
+
+// Passwords, tokens and reset links are deliberately left out of every export.
+const USER_COLUMNS =
+  '"id", "firstName", "lastName", "name", "email", "phoneNumber", "designation", "employeeCode", "status", "roleId", "departmentId", "lastLogin", "createdAt"';
+
+const ATTACHMENT_COLUMNS =
+  '"id", "taskId", "originalName", "mimeType", "fileSize", "url", "attachmentType", "uploadedBy", "createdAt"';
+
+const VERSION_COLUMNS =
+  '"id", "deliverableId", "versionNumber", "deliveryType", "originalName", "mimeType", "fileSize", "url", "approvalStatus", "submittedBy", "submittedAt", "decidedBy", "decisionComment", "decidedAt", "uploadedBy", "createdAt"';
+
+async function select(sql: string, replacements: Record<string, unknown>): Promise<Row[]> {
+  return sequelize.query<Row>(sql, { replacements, type: QueryTypes.SELECT });
+}
+
+async function selectFiles(sql: string, replacements: Record<string, unknown>): Promise<StoredFileRow[]> {
+  return sequelize.query<StoredFileRow>(sql, { replacements, type: QueryTypes.SELECT });
+}
+
+function safeName(name: string): string {
+  return path.basename(name).replace(/[^\w.\- ]+/g, '_').slice(0, 120) || 'file';
+}
+
+function startZip(res: Response, downloadName: string): Archiver {
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="${safeName(downloadName)}"`);
+
+  const archive = archiver('zip', { zlib: { level: 9 } });
+  archive.on('error', (err: ArchiverError) => {
+    console.error('Data export failed:', err);
+    res.destroy(err);
+  });
+  archive.pipe(res);
+  return archive;
+}
+
+function addJson(archive: Archiver, name: string, data: unknown): void {
+  archive.append(JSON.stringify(data, null, 2), { name });
+}
+
+/** Adds files kept on the server disk; files stored in Google Drive are already the customer's. */
+function addStoredFiles(archive: Archiver, files: StoredFileRow[], folder: string): void {
+  const storage = getStorageProvider();
+  if (!(storage instanceof LocalStorageProvider)) return;
+
+  const root = path.resolve(storage.rootDir);
+  for (const file of files) {
+    const absolute = path.resolve(root, file.storageKey);
+    // Never read outside the uploads folder, whatever the stored key says.
+    if (!absolute.startsWith(root + path.sep) || !fs.existsSync(absolute)) continue;
+    archive.file(absolute, { name: `${folder}/${file.id}-${safeName(file.originalName || 'file')}` });
+  }
+}
+
+const DISK_FILES_WHERE = '"storageKey" IS NOT NULL AND "driveFileId" IS NULL';
+
+export async function streamOrganizationExport(organizationId: string, organizationName: string, res: Response) {
+  const p = { id: organizationId };
+
+  const [organization] = await select(
+    'SELECT "id", "companyName", "legalCompanyName", "websiteUrl", "gstNumber", "vatNumber", "businessAddress", "createdAt" FROM "organization_settings" WHERE "id" = :id',
+    p,
+  );
+  const sections: Array<[string, Row[]]> = [
+    ['users.json', await select(`SELECT ${USER_COLUMNS} FROM "users" WHERE "organizationId" = :id ORDER BY "id"`, p)],
+    ['departments.json', await select('SELECT * FROM "departments" WHERE "organizationId" = :id ORDER BY "id"', p)],
+    ['projects.json', await select('SELECT * FROM "projects" WHERE "organizationId" = :id ORDER BY "createdAt"', p)],
+    ['project-members.json', await select('SELECT * FROM "project_members" WHERE "organizationId" = :id', p)],
+    ['tasks.json', await select('SELECT * FROM "tasks" WHERE "organizationId" = :id ORDER BY "createdAt"', p)],
+    ['task-comments.json', await select('SELECT * FROM "task_comments" WHERE "organizationId" = :id ORDER BY "createdAt"', p)],
+    ['task-attachments.json', await select(`SELECT ${ATTACHMENT_COLUMNS} FROM "task_attachments" WHERE "organizationId" = :id`, p)],
+    ['deliverables.json', await select('SELECT * FROM "task_deliverables" WHERE "organizationId" = :id', p)],
+    ['deliverable-versions.json', await select(`SELECT ${VERSION_COLUMNS} FROM "task_deliverable_versions" WHERE "organizationId" = :id`, p)],
+  ];
+  const attachmentFiles = await selectFiles(
+    `SELECT "id", "storageKey", "originalName" FROM "task_attachments" WHERE "organizationId" = :id AND ${DISK_FILES_WHERE}`,
+    p,
+  );
+  const versionFiles = await selectFiles(
+    `SELECT "id", "storageKey", "originalName" FROM "task_deliverable_versions" WHERE "organizationId" = :id AND ${DISK_FILES_WHERE}`,
+    p,
+  );
+
+  const archive = startZip(res, `flowtrium-${organizationName}-export.zip`);
+  addJson(archive, 'organization.json', organization ?? null);
+  for (const [name, rows] of sections) addJson(archive, name, rows);
+  addStoredFiles(archive, attachmentFiles, 'files/attachments');
+  addStoredFiles(archive, versionFiles, 'files/deliverables');
+  await archive.finalize();
+}
+
+export async function streamUserExport(userId: number, userEmail: string, res: Response) {
+  const p = { id: userId };
+
+  const [profile] = await select(`SELECT ${USER_COLUMNS} FROM "users" WHERE "id" = :id`, p);
+  const sections: Array<[string, Row[]]> = [
+    ['tasks.json', await select('SELECT * FROM "tasks" WHERE "assigneeId" = :id OR "createdBy" = :id ORDER BY "createdAt"', p)],
+    ['task-comments.json', await select('SELECT * FROM "task_comments" WHERE "userId" = :id ORDER BY "createdAt"', p)],
+    ['task-attachments.json', await select(`SELECT ${ATTACHMENT_COLUMNS} FROM "task_attachments" WHERE "uploadedBy" = :id`, p)],
+    ['deliverable-versions.json', await select(`SELECT ${VERSION_COLUMNS} FROM "task_deliverable_versions" WHERE "uploadedBy" = :id`, p)],
+  ];
+  const attachmentFiles = await selectFiles(
+    `SELECT "id", "storageKey", "originalName" FROM "task_attachments" WHERE "uploadedBy" = :id AND ${DISK_FILES_WHERE}`,
+    p,
+  );
+  const versionFiles = await selectFiles(
+    `SELECT "id", "storageKey", "originalName" FROM "task_deliverable_versions" WHERE "uploadedBy" = :id AND ${DISK_FILES_WHERE}`,
+    p,
+  );
+
+  const archive = startZip(res, `flowtrium-${userEmail}-export.zip`);
+  addJson(archive, 'profile.json', profile ?? null);
+  for (const [name, rows] of sections) addJson(archive, name, rows);
+  addStoredFiles(archive, attachmentFiles, 'files/attachments');
+  addStoredFiles(archive, versionFiles, 'files/deliverables');
+  await archive.finalize();
+}

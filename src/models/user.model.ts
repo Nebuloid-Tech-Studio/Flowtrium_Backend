@@ -154,6 +154,11 @@ export class User extends Model {
     defaultValue: 'ACTIVE',
   })
   status!: string;
+    @Column({
+    type: DataType.DATE,
+    allowNull: true,
+  })
+  deletionScheduledFor!: Date | null;
 
   @Column({
     type: DataType.DATE,

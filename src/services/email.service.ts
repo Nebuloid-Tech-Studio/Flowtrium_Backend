@@ -203,3 +203,52 @@ export async function sendAccessRequestNotificationToAdmin(
   throw new Error('No email service configured');
 }
 
+export async function sendPasswordResetEmail(
+  email: string,
+  firstName: string,
+  resetToken: string,
+  userId: number,
+): Promise<void> {
+  const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+  const resetLink = `${frontendUrl}/auth/set-password?token=${resetToken}&userId=${userId}`;
+
+  const htmlContent = `
+    <h2>Reset your Flowtrium password</h2>
+    <p>Hi ${escapeHtml(firstName)},</p>
+    <p>A password reset was requested for your account. Click below to choose a new password.</p>
+    <p>
+      <a href="${resetLink}" style="display: inline-block; padding: 10px 20px; background: #667eea; color: white; text-decoration: none; border-radius: 4px;">
+        Reset Password
+      </a>
+    </p>
+    <p>Or copy this link: ${resetLink}</p>
+    <p style="color: #999; font-size: 12px;">This link expires in 24 hours. If you did not expect this email, you can ignore it — your current password still works.</p>
+  `;
+
+  if (resend) {
+    try {
+      await resend.emails.send({
+        from: process.env.RESEND_FROM || 'noreply@flowtrium.com',
+        to: email,
+        subject: 'Flowtrium - Reset Your Password',
+        html: htmlContent,
+      });
+      return;
+    } catch (err) {
+      console.error('Resend failed, falling back to Nodemailer:', err);
+    }
+  }
+
+  if (nodemailerTransporter) {
+    await nodemailerTransporter.sendMail({
+      from: process.env.SMTP_FROM || 'noreply@flowtrium.com',
+      to: email,
+      subject: 'Flowtrium - Reset Your Password',
+      html: htmlContent,
+    });
+    return;
+  }
+
+  throw new Error('No email service configured');
+}
+

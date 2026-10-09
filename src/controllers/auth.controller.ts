@@ -3,9 +3,10 @@ import { AuthRequest } from '../types';
 import * as authService from '../services/auth.service';
 import { sendSuccess, sendError } from '../utils/response';
 import { User } from '../models/user.model';
-
+import { isAccessBlockedError } from '../utils/account-status';
 
 export async function signin(req: Request, res: Response, next: NextFunction): Promise<void> {
+  
   try {
     const { email, password } = req.body;
 
@@ -17,6 +18,11 @@ export async function signin(req: Request, res: Response, next: NextFunction): P
     const result = await authService.signin(email, password);
     sendSuccess(res, result, 'Signed in successfully', 200);
   } catch (err) {
+    if (isAccessBlockedError(err)) {
+      sendError(res, err.message, 403);
+      return;
+    }
+
     if (err instanceof Error && err.message.includes('Invalid')) {
       sendError(res, err.message, 401);
       return;
@@ -106,6 +112,11 @@ export async function setPassword(req: Request, res: Response, next: NextFunctio
     const result = await authService.setPassword(token, password, userId);
     sendSuccess(res, result, 'Password set successfully. You can now login.', 200);
   } catch (err) {
+    if (isAccessBlockedError(err)) {
+      sendError(res, err.message, 403);
+      return;
+    }
+
     if (err instanceof Error && (err.message.includes('Invalid') || err.message.includes('expired') || err.message === 'User not found')) {
       sendError(res, err.message, 400);
       return;

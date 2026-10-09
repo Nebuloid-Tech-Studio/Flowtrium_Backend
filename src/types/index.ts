@@ -31,11 +31,16 @@ export interface JwtPayload {
   email: string;
   role: Role;
   orgId: string;
+  /** Set on limited tokens that only allow downloading or deleting data awaiting deletion. */
+  scope?: 'closure';
 }
+
+export type ClosureScope = 'organization' | 'user';
 
 export interface AuthRequest extends Request {
   user?: JwtPayload;
   permissionsMap?: Map<string, AccessLevel>;
+  closureScope?: ClosureScope;
 }
 
 export interface PaginationQuery {

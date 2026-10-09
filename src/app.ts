@@ -43,6 +43,9 @@ async function start(): Promise<void> {
     const { syncSuperAdmin } = await import('./bootstrap');
     await syncSuperAdmin();
 
+    const { startDeletionJob } = await import('./jobs/deletion.job');
+    startDeletionJob();
+
     console.log('Models synchronized');
 
     app.listen(PORT, () => {

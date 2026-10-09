@@ -2,7 +2,7 @@ import { Response, NextFunction } from 'express';
 import { User } from '../models/user.model';
 import { RolePermission } from '../models/role-permission.model';
 import { Permission } from '../models/permission.model';
-import { AccessLevel, AuthRequest } from '../types';
+import { AccessLevel, AuthRequest, Role } from '../types';
 import { sendError } from '../utils/response';
 
 const ACCESS_LEVEL_RANK: Record<AccessLevel, number> = {
@@ -19,6 +19,11 @@ export function requirePermission(
   return async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
     if (!req.user) {
       sendError(res, 'Authentication required', 401);
+      return;
+    }
+
+    if (req.user.role === Role.SUPER_ADMIN) {
+      sendError(res, 'Insufficient permissions', 403);
       return;
     }
 

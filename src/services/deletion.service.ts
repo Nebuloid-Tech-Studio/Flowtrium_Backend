@@ -1,0 +1,204 @@
+import { Op, QueryTypes } from 'sequelize';
+import sequelize from '../config/database';
+import { OrganizationSetting } from '../models/organization.model';
+import { User } from '../models/user.model';
+import { Role } from '../models/role.model';
+import { AdminError, findManagedOrganization, findManagedUser } from './admin.service';
+import { logAdminAction } from './audit.service';
+import { getStorageProvider } from './storage.service';
+
+export const DELETION_GRACE_DAYS = 30;
+
+const SYSTEM_ACTOR = 'system';
+
+function gracePeriodEnd(): Date {
+  return new Date(Date.now() + DELETION_GRACE_DAYS * 24 * 60 * 60 * 1000);
+}
+
+function describeUser(user: User): string {
+  return `${user.firstName} ${user.lastName} (${user.email})`;
+}
+
+/** Another Owner of the same organization who can take over a deleted user's work. */
+async function findHeir(user: User): Promise<User | null> {
+  return User.findOne({
+    where: { organizationId: user.organizationId, id: { [Op.ne]: user.id }, deletionScheduledFor: null },
+    include: [{ model: Role, attributes: [], where: { name: 'Owner' } }],
+    order: [['id', 'ASC']],
+  });
+}
+
+// ---------- Organizations ----------
+
+export async function scheduleOrganizationDeletion(organizationId: string, actorEmail: string) {
+  const organization = await findManagedOrganization(organizationId);
+  if (organization.deletionScheduledFor) {
+    throw new AdminError('This organization is already scheduled for deletion', 409);
+  }
+
+  await organization.update({ deletionScheduledFor: gracePeriodEnd() });
+  // Ends every session in the organization immediately.
+  await User.update({ refreshToken: null }, { where: { organizationId } });
+  await logAdminAction(actorEmail, 'ORGANIZATION_DELETION_SCHEDULED', 'ORGANIZATION', organization.id, organization.companyName);
+  return { id: organization.id, deletionScheduledFor: organization.deletionScheduledFor };
+}
+
+export async function cancelOrganizationDeletion(organizationId: string, actorEmail: string) {
+  const organization = await findManagedOrganization(organizationId);
+  if (!organization.deletionScheduledFor) {
+    throw new AdminError('This organization is not scheduled for deletion', 409);
+  }
+
+  await organization.update({ deletionScheduledFor: null });
+  await logAdminAction(actorEmail, 'ORGANIZATION_DELETION_CANCELLED', 'ORGANIZATION', organization.id, organization.companyName);
+  return { id: organization.id };
+}
+
+/** Permanently removes an organization and everything in it. `confirmName` is omitted only by the scheduled job. */
+export async function purgeOrganization(organizationId: string, actorEmail: string, confirmName?: string) {
+  const organization = await findManagedOrganization(organizationId);
+  if (!organization.deletionScheduledFor) {
+    throw new AdminError('Schedule the organization for deletion first', 409);
+  }
+  if (confirmName !== undefined && confirmName.trim() !== organization.companyName) {
+    throw new AdminError('The name you typed does not match. Nothing was deleted.', 400);
+  }
+
+  const files = await sequelize.query<{ storageKey: string }>(
+    `SELECT "storageKey" FROM "task_attachments"
+       WHERE "organizationId" = :id AND "storageKey" IS NOT NULL AND "driveFileId" IS NULL
+     UNION
+     SELECT "storageKey" FROM "task_deliverable_versions"
+       WHERE "organizationId" = :id AND "storageKey" IS NOT NULL AND "driveFileId" IS NULL`,
+    { replacements: { id: organizationId }, type: QueryTypes.SELECT },
+  );
+
+  // Order matters: rows that block deletion (no cascade) are removed before what they point to.
+  const statements = [
+    'DELETE FROM "deliverable_version_annotations" WHERE "organizationId" = :id',
+    'DELETE FROM "task_deliverable_versions" WHERE "organizationId" = :id',
+    'DELETE FROM "projects" WHERE "organizationId" = :id',
+    'DELETE FROM "tasks" WHERE "organizationId" = :id',
+    'DELETE FROM "user_google_calendar_credentials" WHERE "organizationId" = :id',
+    'DELETE FROM "user_google_chat_credentials" WHERE "organizationId" = :id',
+    'DELETE FROM "organization_chat_spaces" WHERE "organizationId" = :id',
+    'DELETE FROM "organization_integrations" WHERE "organizationId" = :id',
+    'DELETE FROM "access_requests" WHERE "organizationId" = :id OR "email" IN (SELECT "email" FROM "users" WHERE "organizationId" = :id)',
+    'DELETE FROM "users" WHERE "organizationId" = :id',
+    'DELETE FROM "roles" WHERE "organizationId" = :id',
+    'DELETE FROM "organization_settings" WHERE "id" = :id',
+  ];
+
+  await sequelize.transaction(async (transaction) => {
+    for (const sql of statements) {
+      await sequelize.query(sql, { replacements: { id: organizationId }, transaction });
+    }
+  });
+
+  // Files are removed only after the database delete has committed.
+  const storage = getStorageProvider();
+  await Promise.all(files.map((file) => storage.remove(file.storageKey)));
+
+  await logAdminAction(actorEmail, 'ORGANIZATION_DELETED', 'ORGANIZATION', organization.id, organization.companyName);
+  return { id: organization.id };
+}
+
+// ---------- Users ----------
+
+export async function scheduleUserDeletion(userId: number, actorEmail: string) {
+  const user = await findManagedUser(userId);
+  if (user.deletionScheduledFor) {
+    throw new AdminError('This user is already scheduled for deletion', 409);
+  }
+  if (!(await findHeir(user))) {
+    throw new AdminError("No other Owner can take over this user's work. Delete the organization instead.", 409);
+  }
+
+  await user.update({ deletionScheduledFor: gracePeriodEnd(), refreshToken: null });
+  await logAdminAction(actorEmail, 'USER_DELETION_SCHEDULED', 'USER', user.id, describeUser(user));
+  return { id: user.id, deletionScheduledFor: user.deletionScheduledFor };
+}
+
+export async function cancelUserDeletion(userId: number, actorEmail: string) {
+  const user = await findManagedUser(userId);
+  if (!user.deletionScheduledFor) {
+    throw new AdminError('This user is not scheduled for deletion', 409);
+  }
+
+  await user.update({ deletionScheduledFor: null });
+  await logAdminAction(actorEmail, 'USER_DELETION_CANCELLED', 'USER', user.id, describeUser(user));
+  return { id: user.id };
+}
+
+/** Hands the user's work to another Owner, then removes the user. `confirmEmail` is omitted only by the scheduled job. */
+export async function purgeUser(userId: number, actorEmail: string, confirmEmail?: string) {
+  const user = await findManagedUser(userId);
+  if (!user.deletionScheduledFor) {
+    throw new AdminError('Schedule the user for deletion first', 409);
+  }
+  if (confirmEmail !== undefined && confirmEmail.trim().toLowerCase() !== user.email.toLowerCase()) {
+    throw new AdminError('The email you typed does not match. Nothing was deleted.', 400);
+  }
+
+  const heir = await findHeir(user);
+  if (!heir) {
+    throw new AdminError("No other Owner can take over this user's work. Delete the organization instead.", 409);
+  }
+
+  // Without reassignment, deleting a user would cascade-delete every project they created, own or manage.
+  const reassign: Array<[string, string]> = [
+    ['projects', 'createdBy'],
+    ['projects', 'managerId'],
+    ['projects', 'ownerId'],
+    ['tasks', 'createdBy'],
+    ['project_statuses', 'createdBy'],
+    ['task_statuses', 'createdBy'],
+    ['project_templates', 'createdBy'],
+    ['task_attachments', 'uploadedBy'],
+    ['task_deliverables', 'createdBy'],
+    ['task_deliverable_versions', 'uploadedBy'],
+  ];
+
+  await sequelize.transaction(async (transaction) => {
+    const run = (sql: string) =>
+      sequelize.query(sql, { replacements: { from: user.id, to: heir.id, email: user.email }, transaction });
+
+    for (const [table, column] of reassign) {
+      await run(`UPDATE "${table}" SET "${column}" = :to WHERE "${column}" = :from`);
+    }
+    await run('DELETE FROM "user_google_calendar_credentials" WHERE "userId" = :from');
+    await run('DELETE FROM "user_google_chat_credentials" WHERE "userId" = :from');
+    await run('DELETE FROM "access_requests" WHERE "email" = :email');
+    await run('DELETE FROM "users" WHERE "id" = :from');
+  });
+
+  await logAdminAction(actorEmail, 'USER_DELETED', 'USER', user.id, describeUser(user));
+  return { id: user.id };
+}
+
+// ---------- Scheduled job ----------
+
+export async function purgeDueDeletions(): Promise<void> {
+  const now = new Date();
+
+  const organizations = await OrganizationSetting.findAll({
+    where: { deletionScheduledFor: { [Op.lte]: now } },
+    attributes: ['id'],
+  });
+  for (const organization of organizations) {
+    try {
+      await purgeOrganization(organization.id, SYSTEM_ACTOR);
+    } catch (err) {
+      console.error(`Scheduled deletion of organization ${organization.id} failed:`, err);
+    }
+  }
+
+  const users = await User.findAll({ where: { deletionScheduledFor: { [Op.lte]: now } }, attributes: ['id'] });
+  for (const user of users) {
+    try {
+      await purgeUser(user.id, SYSTEM_ACTOR);
+    } catch (err) {
+      console.error(`Scheduled deletion of user ${user.id} failed:`, err);
+    }
+  }
+}

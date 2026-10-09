@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import accessRequestRoutes from './access-request.routes';
 import adminRoutes from './admin.routes';
+import closureRoutes from './closure.routes';
 import authRoutes from './auth.routes';
 import dashboardRoutes from './dashboard.routes';
 import userRoutes from './user.routes';
@@ -39,6 +40,7 @@ router.use('/approvals', approvalsRoutes);
 router.use('/files-assets', filesAssetsRoutes);
 router.use('/access', accessRequestRoutes);
 router.use('/admin', adminRoutes);
+router.use('/closure', closureRoutes);
 router.use('/', taskRoutes);
 
 export default router;
