@@ -8,6 +8,8 @@ import { RolePermission } from '../models/role-permission.model';
 import { AccessLevel } from '../types';
 import { MODULES, PERMISSIONS, SYSTEM_ROLES, ROLE_PERMISSIONS } from './data';
 
+export const PLATFORM_ORG_NAME = 'Flowtrium Platform';
+
 export async function bootstrapData(): Promise<void> {
   for (const mod of MODULES) {
     await Module.findOrCreate({
@@ -120,8 +122,8 @@ export async function syncSuperAdmin(): Promise<void> {
 
   if (!superAdmin) {
     const [platformOrg] = await OrganizationSetting.findOrCreate({
-      where: { companyName: 'Flowtrium Platform' },
-      defaults: { companyName: 'Flowtrium Platform', businessAddress: 'Platform' },
+      where: { companyName: PLATFORM_ORG_NAME },
+      defaults: { companyName: PLATFORM_ORG_NAME, businessAddress: 'Platform' },
     });
 
     await User.create({
