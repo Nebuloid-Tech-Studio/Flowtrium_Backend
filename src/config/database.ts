@@ -31,6 +31,7 @@ import { OrganizationChatSpace } from '../models/organization-chat-space.model';
 import { UserGoogleChatCredential } from '../models/user-google-chat-credential.model';
 import { UserGoogleCalendarCredential } from '../models/user-google-calendar-credential.model';
 import { AdminAuditLog } from '../models/admin-audit-log.model';
+import { Invitation } from '../models/invitation.model';
 
 const sequelize = new Sequelize({
   dialect: 'postgres',
@@ -41,7 +42,7 @@ const sequelize = new Sequelize({
   password: process.env.DB_PASSWORD || 'postgres',
   models: [User, Project, AccessRequest, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department, ProjectTemplate, ProjectTemplateTask, ProjectStatus, OrganizationApprovalWorkflow,            OrganizationProjectDefault, TaskStatus, Task,
            ProjectMember, TaskMember, TaskComment, TaskAttachment, TaskActivityLog,
-           TaskDeliverable, TaskDeliverableVersion, DeliverableVersionAnnotation, OrganizationIntegration, OrganizationChatSpace, UserGoogleChatCredential, UserGoogleCalendarCredential, AdminAuditLog],
+           TaskDeliverable, TaskDeliverableVersion, DeliverableVersionAnnotation, OrganizationIntegration, OrganizationChatSpace, UserGoogleChatCredential, UserGoogleCalendarCredential, AdminAuditLog, Invitation],
   logging: process.env.NODE_ENV === 'development' ? console.log : false,
   pool: {
     max: 10,

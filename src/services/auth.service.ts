@@ -24,13 +24,22 @@ function tokensMatch(a: string, b: string): boolean {
   return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
 }
 
-async function getRoleName(roleId: number): Promise<string> {
-  const role = await Role.findByPk(roleId, { attributes: ['name'] });
+async function getRoleName(user: User): Promise<string> {
+  const role = await Role.findByPk(user.roleId, { attributes: ['name', 'isSystem', 'organizationId'] });
   if (!role) {
     throw new Error('Role not found');
   }
-  return role.name.toUpperCase();
+
+  const roleName = role.name.toUpperCase();
+  if (roleName === RoleEnum.SUPER_ADMIN) {
+    const isRealSuperAdmin = role.isSystem && role.organizationId === null && isSuperAdminLogin(user.email);
+    if (!isRealSuperAdmin) {
+      throw new Error('Invalid account role');
+    }
+  }
+  return roleName;
 }
+
 
 // NEW: Set password with token (for advanced flow)
 export async function setPassword(token: string, password: string, userId: number): Promise<TokenResponse> {
@@ -61,7 +70,8 @@ export async function setPassword(token: string, password: string, userId: numbe
     tokenExpiresAt: null,
   });
 
-  const roleName = await getRoleName(user.roleId);
+  const roleName = await getRoleName(user);
+
 
   const payload: JwtPayload = {
     userId: user.id,
@@ -110,7 +120,7 @@ function matchesSuperAdminPassword(password: string): boolean {
   return tokensMatch(sha256(password), sha256(expected));
 }
 
-async function issueTokens(user: User, roleName: string): Promise<TokenResponse> {
+export async function issueTokens(user: User, roleName: string): Promise<TokenResponse> {
   const payload: JwtPayload = {
     userId: user.id,
     email: user.email,
@@ -132,8 +142,9 @@ export interface ClosureLoginResponse {
 }
 
 export async function signin(email: string, password: string): Promise<TokenResponse | ClosureLoginResponse> {
+  // Emails are compared case-insensitively: Tom@Gmail.com and tom@gmail.com are the same person.
   const user = await User.findOne({
-    where: { email },
+    where: sequelize.where(sequelize.fn('LOWER', sequelize.col('User.email')), email.trim().toLowerCase()),
     include: [{ model: OrganizationSetting, attributes: ['status', 'deletionScheduledFor'] }],
   });
 
@@ -141,7 +152,8 @@ export async function signin(email: string, password: string): Promise<TokenResp
     throw new Error('Invalid email or password');
   }
 
-  const roleName = await getRoleName(user.roleId);
+  const roleName = await getRoleName(user);
+
 
   // Super Admin signs in only through the Super Admin panel, using the .env credentials.
   if (roleName === RoleEnum.SUPER_ADMIN || isSuperAdminLogin(email)) {
@@ -189,7 +201,8 @@ export async function superAdminSignin(email: string, password: string): Promise
     throw new Error('Super Admin is not configured on the server');
   }
 
-  const roleName = await getRoleName(user.roleId);
+  const roleName = await getRoleName(user);
+
   if (roleName !== RoleEnum.SUPER_ADMIN) {
     throw new Error('Super Admin is not configured on the server');
   }
@@ -213,7 +226,8 @@ export async function refresh(token: string): Promise<TokenResponse> {
     throw new Error('Refresh token revoked');
   }
 
-  const roleName = await getRoleName(user.roleId);
+  const roleName = await getRoleName(user);
+
 
   const newPayload: JwtPayload = {
     userId: user.id,

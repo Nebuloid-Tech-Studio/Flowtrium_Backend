@@ -1,54 +1,6 @@
 import { body, param, query } from 'express-validator';
 import { UserStatus } from '../types';
 
-export const createUserValidation = [
-  body('firstName')
-    .trim()
-    .notEmpty().withMessage('First name is required')
-    .isLength({ min: 1, max: 100 }).withMessage('First name must be 1-100 characters'),
-
-  body('lastName')
-    .trim()
-    .notEmpty().withMessage('Last name is required')
-    .isLength({ min: 1, max: 100 }).withMessage('Last name must be 1-100 characters'),
-
-  body('phoneNumber')
-    .trim()
-    .notEmpty().withMessage('Phone number is required')
-    .matches(/^\+?[\d\s\-()]{7,20}$/).withMessage('Invalid phone number'),
-
-  body('email')
-    .trim()
-    .notEmpty().withMessage('Email is required')
-    .isEmail().withMessage('Invalid email format')
-    .normalizeEmail(),
-
-  body('roleId')
-    .notEmpty().withMessage('Role is required')
-    .isInt().withMessage('Role ID must be an integer')
-    .toInt(),
-
-  body('departmentId')
-    .optional({ nullable: true })
-    .isInt().withMessage('Department ID must be an integer')
-    .toInt(),
-
-  body('designation')
-    .optional()
-    .trim()
-    .isLength({ max: 100 }).withMessage('Designation must be at most 100 characters'),
-
-  body('skills')
-    .optional()
-    .isArray().withMessage('Skills must be an array'),
-
-  body('skills.*')
-    .optional()
-    .isString().withMessage('Each skill must be a string')
-    .trim()
-    .notEmpty().withMessage('Skill cannot be empty'),
-];
-
 export const updateUserValidation = [
   body('name')
     .optional()

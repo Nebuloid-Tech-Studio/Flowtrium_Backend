@@ -1,11 +1,11 @@
-import { Op, Transaction } from 'sequelize';
+import { Op } from 'sequelize';
 import bcrypt from 'bcryptjs';
-import crypto from 'crypto';
 import sequelize from '../config/database';
 import { User } from '../models/user.model';
 import { Role } from '../models/role.model';
 import { Department } from '../models/department.model';
-import { UserQuery } from '../types';
+import { reassignWorkAndDeleteUser } from './deletion.service';
+import { Role as RoleEnum, UserQuery } from '../types';
 
 const SALT_ROUNDS = 12;
 
@@ -15,38 +15,31 @@ const USER_INCLUDE = [
 ];
 
 function safeAttributes() {
-  return { exclude: ['password', 'refreshToken'] };
+  return { exclude: ['password', 'refreshToken', 'passwordResetToken', 'tokenExpiresAt'] };
 }
 
 function buildOrgWhere(organizationId: string) {
   return { organizationId };
 }
 
-function generateTempPassword(): string {
-  const upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-  const lower = 'abcdefghijklmnopqrstuvwxyz';
-  const digits = '0123456789';
-  const all = upper + lower + digits;
+const HIDDEN_FROM_MANAGERS = ['Owner', 'Manager', 'SuperAdmin'];
 
-  const chars = [
-    upper[crypto.randomInt(upper.length)],
-    lower[crypto.randomInt(lower.length)],
-    digits[crypto.randomInt(digits.length)],
+function userIncludeFor(viewerRole: RoleEnum) {
+  if (viewerRole !== RoleEnum.MANAGER) {
+    return USER_INCLUDE;
+  }
+  return [
+    {
+      model: Role,
+      attributes: ['id', 'name', 'description', 'isSystem'],
+      where: { name: { [Op.notIn]: HIDDEN_FROM_MANAGERS } },
+    },
+    { model: Department, attributes: ['id', 'name'] },
   ];
-
-  for (let i = 0; i < 9; i++) {
-    chars.push(all[crypto.randomInt(all.length)]);
-  }
-
-  for (let i = chars.length - 1; i > 0; i--) {
-    const j = crypto.randomInt(i + 1);
-    [chars[i], chars[j]] = [chars[j], chars[i]];
-  }
-
-  return chars.join('');
 }
 
-export async function getUsers(organizationId: string, query: UserQuery) {
+
+export async function getUsers(organizationId: string, viewerRole: RoleEnum, query: UserQuery) {
   const page = query.page || 1;
   const limit = query.limit || 20;
   const offset = (page - 1) * limit;
@@ -78,7 +71,7 @@ export async function getUsers(organizationId: string, query: UserQuery) {
   const { rows, count } = await User.findAndCountAll({
     where,
     attributes: safeAttributes(),
-    include: USER_INCLUDE,
+    include: userIncludeFor(viewerRole),
     limit,
     offset,
     order: [['createdAt', 'DESC']],
@@ -95,11 +88,11 @@ export async function getUsers(organizationId: string, query: UserQuery) {
   };
 }
 
-export async function getUserById(organizationId: string, targetId: number) {
+export async function getUserById(organizationId: string, viewerRole: RoleEnum, targetId: number) {
   const user = await User.findOne({
     where: { id: targetId, ...buildOrgWhere(organizationId) },
     attributes: safeAttributes(),
-    include: USER_INCLUDE,
+    include: userIncludeFor(viewerRole),
   });
 
   if (!user) {
@@ -109,99 +102,34 @@ export async function getUserById(organizationId: string, targetId: number) {
   return user;
 }
 
-async function generateEmployeeCode(organizationId: string): Promise<string> {
+/**
+ * People the viewer may assign work to. Owners get everyone, Managers get Employees plus
+ * themselves, and Employees get only themselves. Returns names only, no contact details.
+ */
+export async function getAssignableUsers(organizationId: string, viewerId: number, viewerRole: RoleEnum) {
+  const where: any = { organizationId, status: 'ACTIVE', deletionScheduledFor: null };
+  if (viewerRole === RoleEnum.EMPLOYEE) {
+    where.id = viewerId;
+  }
+
+  const users = await User.findAll({
+    where,
+    attributes: ['id', 'name', 'firstName', 'lastName', 'avatar', 'designation'],
+    include: [{ model: Role, attributes: ['name'] }],
+    order: [['name', 'ASC']],
+  });
+
+  if (viewerRole !== RoleEnum.MANAGER) {
+    return users;
+  }
+  return users.filter((u) => u.id === viewerId || !HIDDEN_FROM_MANAGERS.includes(u.role?.name ?? ''));
+}
+
+
+export async function generateEmployeeCode(organizationId: string): Promise<string> {
   const count = await User.count({ where: { organizationId } });
   const padded = String(count + 1).padStart(4, '0');
   return `EMP-${padded}`;
-}
-
-export async function createUser(
-  organizationId: string,
-  currentUserId: number,
-  data: {
-    firstName: string;
-    lastName: string;
-    email: string;
-    phoneNumber: string;
-    roleId: number;
-    departmentId?: number | null;
-    designation?: string;
-    skills?: string[];
-  },
-) {
-  const existingEmail = await User.findOne({ where: { email: data.email } });
-  if (existingEmail) {
-    throw new Error('Email already registered');
-  }
-
-  const existingPhone = await User.findOne({ where: { phoneNumber: data.phoneNumber } });
-  if (existingPhone) {
-    throw new Error('Phone number already registered');
-  }
-
-  const role = await Role.findOne({
-    where: { id: data.roleId, organizationId },
-  });
-  if (!role) {
-    throw new Error('Role not found in your organization');
-  }
-
-  if (data.departmentId) {
-    const department = await Department.findOne({
-      where: { id: data.departmentId, organizationId },
-    });
-    if (!department) {
-      throw new Error('Department not found in your organization');
-    }
-  }
-
-  return sequelize.transaction(async (t: Transaction) => {
-    const employeeCode = await generateEmployeeCode(organizationId);
-
-    const existingCode = await User.findOne({
-      where: { employeeCode, organizationId },
-      transaction: t,
-    });
-    if (existingCode) {
-      throw new Error('Employee code already exists in your organization');
-    }
-
-    const tempPassword = generateTempPassword();
-    const hashed = await bcrypt.hash(tempPassword, SALT_ROUNDS);
-
-    const name = `${data.firstName} ${data.lastName}`.trim();
-
-    const user = await User.create(
-      {
-        firstName: data.firstName,
-        lastName: data.lastName,
-        name,
-        email: data.email,
-        phoneNumber: data.phoneNumber,
-        password: hashed,
-        organizationId,
-        roleId: data.roleId,
-        departmentId: data.departmentId || null,
-        designation: data.designation || null,
-        employeeCode,
-        skills: data.skills || null,
-        createdBy: currentUserId,
-        status: 'ACTIVE',
-      },
-      { transaction: t },
-    );
-
-    const result = await User.findByPk(user.id, {
-      attributes: safeAttributes(),
-      include: USER_INCLUDE,
-      transaction: t,
-    });
-
-    return {
-      ...result!.toJSON(),
-      temporaryPassword: tempPassword,
-    };
-  });
 }
 
 export async function updateUser(
@@ -242,7 +170,13 @@ export async function updateUser(
   }
 
   if (data.roleId) {
-    const role = await Role.findByPk(data.roleId);
+    const role = await Role.findOne({
+      where: {
+        id: data.roleId,
+        name: { [Op.notILike]: 'superadmin' },
+        [Op.or]: [{ organizationId }, { isSystem: true, organizationId: null }],
+      },
+    });
     if (!role) {
       throw new Error('Role not found');
     }
@@ -299,7 +233,7 @@ export async function deleteUser(organizationId: string, targetId: number, curre
   }
 
   const ownerRole = await Role.findOne({
-    where: { name: 'OWNER', organizationId },
+    where: { name: 'Owner', isSystem: true },
   });
 
   if (ownerRole) {
@@ -316,5 +250,7 @@ export async function deleteUser(organizationId: string, targetId: number, curre
     }
   }
 
-  await user.destroy();
+  // A plain delete would cascade away every project this user created, owns or manages;
+  // their work goes to the Owner performing the deletion instead.
+  await sequelize.transaction((transaction) => reassignWorkAndDeleteUser(user, currentUserId, transaction));
 }

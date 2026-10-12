@@ -6,7 +6,7 @@ import { AuthRequest } from '../types';
 export async function getUsers(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const { page, limit, search, roleId, departmentId, status } = req.query;
-    const result = await userService.getUsers(req.user!.orgId, {
+    const result = await userService.getUsers(req.user!.orgId, req.user!.role, {
       page: page ? Number(page) : undefined,
       limit: limit ? Number(limit) : undefined,
       search: search as string | undefined,
@@ -23,7 +23,7 @@ export async function getUsers(req: AuthRequest, res: Response, next: NextFuncti
 export async function getUserById(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const id = Number(req.params.id);
-    const user = await userService.getUserById(req.user!.orgId, id);
+    const user = await userService.getUserById(req.user!.orgId, req.user!.role, id);
     sendSuccess(res, user, 'User fetched successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'User not found') {
@@ -34,33 +34,11 @@ export async function getUserById(req: AuthRequest, res: Response, next: NextFun
   }
 }
 
-export async function createUser(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+export async function getAssignableUsers(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { firstName, lastName, email, phoneNumber, roleId, departmentId, designation, skills } = req.body;
-    const user = await userService.createUser(req.user!.orgId, req.user!.userId, {
-      firstName,
-      lastName,
-      email,
-      phoneNumber,
-      roleId,
-      departmentId: departmentId ?? null,
-      designation,
-      skills,
-    });
-    sendSuccess(res, user, 'User created successfully', 201);
+    const users = await userService.getAssignableUsers(req.user!.orgId, req.user!.userId, req.user!.role);
+    sendSuccess(res, users, 'Assignable users fetched successfully');
   } catch (err) {
-    if (err instanceof Error && (err.message === 'Email already registered' || err.message === 'Phone number already registered')) {
-      sendError(res, err.message, 409);
-      return;
-    }
-    if (err instanceof Error && err.message === 'Role not found in your organization') {
-      sendError(res, err.message, 404);
-      return;
-    }
-    if (err instanceof Error && (err.message === 'Department not found in your organization' || err.message === 'Employee code already exists in your organization')) {
-      sendError(res, err.message, 422);
-      return;
-    }
     next(err);
   }
 }

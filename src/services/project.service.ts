@@ -116,10 +116,12 @@ async function resolveStatusId(organizationId: string): Promise<string> {
 }
 
 async function getProjectManagers(organizationId: string) {
+  // Owner and Manager are shared system roles, not roles owned by the organization.
   const managerRoles = await Role.findAll({
     where: {
-      organizationId,
-      name: { [Op.in]: ['OWNER', 'ADMIN', 'MANAGER'] },
+      isSystem: true,
+      organizationId: null,
+      name: { [Op.in]: ['Owner', 'Manager'] },
     },
     attributes: ['id'],
   });
@@ -131,6 +133,7 @@ async function getProjectManagers(organizationId: string) {
       organizationId,
       roleId: { [Op.in]: roleIds },
       status: 'ACTIVE',
+      deletionScheduledFor: null,
     },
     attributes: ['id', 'firstName', 'lastName', 'email', 'avatar', 'designation'],
     include: [{ model: Role, attributes: ['id', 'name'] }],
@@ -219,7 +222,8 @@ export async function createProject(
 
   const defaults = await getProjectCreationDefaults(organizationId);
 
-  let managerId = data.managerId;
+  // Managers only see the projects they manage, so a project a Manager creates is theirs to manage.
+  let managerId = currentUserRole === RoleEnum.MANAGER ? currentUserId : data.managerId;
   if (!managerId) {
     if (!defaults.projectManager) {
       throw new Error('No default project manager configured. Please specify a manager.');

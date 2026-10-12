@@ -1,9 +1,9 @@
-import { Op } from 'sequelize';
 import sequelize from '../config/database';
 import { Role } from '../models/role.model';
 import { RolePermission } from '../models/role-permission.model';
 import { Permission } from '../models/permission.model';
 import { Module } from '../models/module.model';
+import { User } from '../models/user.model';
 import { AccessLevel } from '../types';
 
 interface CreateRoleInput {
@@ -16,6 +16,23 @@ interface UpdatePermissionInput {
   accessLevel: AccessLevel;
 }
 
+// The backend grants access by role name, so custom roles may not reuse a built-in one.
+const RESERVED_ROLE_NAMES = ['superadmin', 'owner', 'manager', 'employee', 'admin'];
+
+/**
+ * A role this organization may look at: its own custom roles, plus the shared system roles
+ * (never Super Admin). Other organizations' roles are reported as not found.
+ */
+async function findViewableRole(id: number, organizationId: string): Promise<Role> {
+  const role = await Role.findByPk(id);
+  const isOwn = role?.organizationId === organizationId;
+  const isSharedSystem = !!role && role.isSystem && role.organizationId === null && role.name !== 'SuperAdmin';
+  if (!role || (!isOwn && !isSharedSystem)) {
+    throw new Error('Role not found');
+  }
+  return role;
+}
+
 export async function getRoles(organizationId: string): Promise<Role[]> {
   return Role.findAll({
     where: { organizationId },
@@ -23,19 +40,12 @@ export async function getRoles(organizationId: string): Promise<Role[]> {
   });
 }
 
-export async function getRoleById(id: number): Promise<Role> {
-  const role = await Role.findByPk(id);
-  if (!role) {
-    throw new Error('Role not found');
-  }
-  return role;
+export async function getRoleById(id: number, organizationId: string): Promise<Role> {
+  return findViewableRole(id, organizationId);
 }
 
-export async function getRolePermissions(roleId: number) {
-  const role = await Role.findByPk(roleId);
-  if (!role) {
-    throw new Error('Role not found');
-  }
+export async function getRolePermissions(roleId: number, organizationId: string) {
+  const role = await findViewableRole(roleId, organizationId);
 
   const modules = await Module.findAll({
     include: [{ model: Permission }],
@@ -66,9 +76,25 @@ export async function getRolePermissions(roleId: number) {
   };
 }
 
-export async function createRole(data: CreateRoleInput, organizationId: string | null): Promise<Role> {
+export async function createRole(data: CreateRoleInput, organizationId: string): Promise<Role> {
+  const name = data.name.trim();
+
+  if (RESERVED_ROLE_NAMES.includes(name.toLowerCase().replace(/[\s_-]+/g, ''))) {
+    throw new Error('This role name is reserved');
+  }
+
+  const duplicate = await Role.findOne({
+    where: sequelize.and(
+      { organizationId },
+      sequelize.where(sequelize.fn('LOWER', sequelize.col('name')), name.toLowerCase()),
+    ),
+  });
+  if (duplicate) {
+    throw new Error('A role with this name already exists');
+  }
+
   return Role.create({
-    name: data.name,
+    name,
     description: data.description || null,
     isSystem: false,
     organizationId,
@@ -77,12 +103,10 @@ export async function createRole(data: CreateRoleInput, organizationId: string |
 
 export async function updateRolePermissions(
   roleId: number,
+  organizationId: string,
   permissions: UpdatePermissionInput[],
 ): Promise<void> {
-  const role = await Role.findByPk(roleId);
-  if (!role) {
-    throw new Error('Role not found');
-  }
+  const role = await findViewableRole(roleId, organizationId);
 
   if (role.isSystem) {
     throw new Error('Cannot modify permissions of a system role');
@@ -132,14 +156,16 @@ export async function updateRolePermissions(
   }
 }
 
-export async function deleteRole(id: number): Promise<void> {
-  const role = await Role.findByPk(id);
-  if (!role) {
-    throw new Error('Role not found');
-  }
+export async function deleteRole(id: number, organizationId: string): Promise<void> {
+  const role = await findViewableRole(id, organizationId);
 
   if (role.isSystem) {
     throw new Error('Cannot delete a system role');
+  }
+
+  const usersWithRole = await User.count({ where: { roleId: id } });
+  if (usersWithRole > 0) {
+    throw new Error('This role is still assigned to users');
   }
 
   const transaction = await sequelize.transaction();

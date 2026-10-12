@@ -10,6 +10,10 @@ import { getStaticMountDirectory } from './services/storage.service';
 import { sendError } from './utils/response';
 
 const app = express();
+
+// Nginx on the same server forwards requests from loopback; trusting only loopback gives rate limits the real
+// client IP while preventing clients connecting directly from spoofing X-Forwarded-For.
+app.set('trust proxy', 'loopback');
 const PORT = process.env.PORT || 4000;
 
 app.use(cors());

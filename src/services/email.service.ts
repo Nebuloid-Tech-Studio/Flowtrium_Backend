@@ -252,3 +252,46 @@ export async function sendPasswordResetEmail(
   throw new Error('No email service configured');
 }
 
+
+async function deliverEmail(to: string, subject: string, html: string): Promise<void> {
+  if (resend) {
+    try {
+      await resend.emails.send({ from: process.env.RESEND_FROM || 'noreply@flowtrium.com', to, subject, html });
+      return;
+    } catch (err) {
+      console.error('Resend failed, falling back to Nodemailer:', err);
+    }
+  }
+
+  if (nodemailerTransporter) {
+    await nodemailerTransporter.sendMail({ from: process.env.SMTP_FROM || 'noreply@flowtrium.com', to, subject, html });
+    return;
+  }
+
+  throw new Error('No email service configured');
+}
+
+export async function sendInvitationEmail(
+  email: string,
+  organizationName: string,
+  roleName: string,
+  inviterName: string,
+  token: string,
+): Promise<void> {
+  const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+  const inviteLink = `${frontendUrl}/auth/accept-invite?token=${token}`;
+
+  const htmlContent = `
+    <h2>You're invited to join ${escapeHtml(organizationName)} on Flowtrium</h2>
+    <p>${escapeHtml(inviterName)} has invited you to join <strong>${escapeHtml(organizationName)}</strong> as a <strong>${escapeHtml(roleName)}</strong>.</p>
+    <p>
+      <a href="${inviteLink}" style="display: inline-block; padding: 10px 20px; background: #667eea; color: white; text-decoration: none; border-radius: 4px;">
+        Accept Invitation
+      </a>
+    </p>
+    <p>Or copy this link: ${inviteLink}</p>
+    <p style="color: #999; font-size: 12px;">This invitation expires in 7 days. If you were not expecting it, you can ignore this email.</p>
+  `;
+
+  await deliverEmail(email, `You're invited to join ${organizationName} on Flowtrium`, htmlContent);
+}

@@ -197,11 +197,13 @@ export function buildReviewTimeline(
   const startedLog = firstWhere(logs, (l) => isStartEvent(l, statusNames));
   const submittedLog = firstWhere(logs, (l) => detailsOf(l).transition === 'SUBMITTED_FOR_REVIEW');
   const rejectedLog = lastWhere(logs, (l) => detailsOf(l).transition === 'REJECTED');
+  // A rejection, or the Owner reopening a finished task, supersedes any approval recorded before it.
+  const sinceLastRejection = rejectedLog ? logs.slice(logs.lastIndexOf(rejectedLog) + 1) : logs;
   const finalApprovalLog = lastWhere(
-    logs,
+    sinceLastRejection,
     (l) => detailsOf(l).transition === 'APPROVED' && detailsOf(l).completed === true,
   );
-  const completedLog = lastWhere(logs, (l) => l.action === TaskActivityAction.COMPLETED);
+  const completedLog = lastWhere(sinceLastRejection, (l) => l.action === TaskActivityAction.COMPLETED);
 
   const isCompleted =
     task.taskStatus?.isCompleted === true || !!finalApprovalLog || !!completedLog;
@@ -289,8 +291,10 @@ export function buildReviewTimeline(
 }
 
 export function buildApprovalStages(workflow: OrganizationApprovalWorkflow | null): ApprovalStage[] {
+  // With the organization's approval workflow switched off, a submitted task still needs one
+  // sign-off from its project manager (or the Owner); otherwise it could never leave "Under Review".
   if (!workflow || !workflow.approvalRequiredBeforeCompletion) {
-    return [];
+    return ['manager'];
   }
   const stages: ApprovalStage[] = [];
   if (workflow.managerApprovalRequired) {
@@ -358,6 +362,11 @@ function isTaskCompleted(task: Record<string, any>): boolean {
   return task.taskStatus?.isCompleted === true;
 }
 
+/** The organization Owner: their decision is final and overrides a Manager's. */
+function isOrganizationOwner(ctx: TaskAccessContext): boolean {
+  return taskAuthorization.canApproveStage(ctx, 'owner');
+}
+
 function isUnderReviewStatus(task: Record<string, any>): boolean {
   return (task.taskStatus?.name || '').toLowerCase() === 'under review';
 }
@@ -368,16 +377,6 @@ export function computeApproval(
   logs: ReviewLog[],
   ctx: TaskAccessContext,
 ): ApprovalInfo {
-  if (!workflow || !workflow.approvalRequiredBeforeCompletion) {
-    return {
-      approvalRequired: false,
-      canApprove: false,
-      canReject: false,
-      currentStage: null,
-      waitingFor: null,
-    };
-  }
-
   const stages = buildApprovalStages(workflow);
   const phase = reviewPhaseOf(logs);
   const completed = isTaskCompleted(task);
@@ -390,9 +389,13 @@ export function computeApproval(
     canApprove = taskAuthorization.canApproveStage(ctx, pendingStage);
     canReject = canApprove;
   }
+  // The Owner outranks every other approver and may send a finished task back for changes.
+  if (completed && isOrganizationOwner(ctx)) {
+    canReject = true;
+  }
 
   return {
-    approvalRequired: true,
+    approvalRequired: !!workflow?.approvalRequiredBeforeCompletion,
     canApprove,
     canReject,
     currentStage: completed ? null : pendingStage,
@@ -660,12 +663,6 @@ async function loadReviewLogs(organizationId: string, taskId: string): Promise<R
   return rows.map((row) => row.toJSON() as unknown as ReviewLog);
 }
 
-async function assertApprovalEnabled(workflow: OrganizationApprovalWorkflow | null): Promise<void> {
-  if (!workflow || !workflow.approvalRequiredBeforeCompletion) {
-    throw new Error('Approval workflow is disabled for this organization');
-  }
-}
-
 async function assertTaskAwaitingApproval(
   task: Task,
   logs: ReviewLog[],
@@ -697,16 +694,19 @@ export async function approveTask(
   const task = ctx.task!;
 
   const workflow = await loadWorkflow(organizationId);
-  await assertApprovalEnabled(workflow);
   const logs = await loadReviewLogs(organizationId, taskId);
-  const { pendingStage, stages } = await assertTaskAwaitingApproval(task, logs, workflow);
+  const awaiting = await assertTaskAwaitingApproval(task, logs, workflow);
+  const { stages } = awaiting;
 
-  if (!taskAuthorization.canApproveStage(ctx, pendingStage)) {
+  if (!taskAuthorization.canApproveStage(ctx, awaiting.pendingStage)) {
     throw new Error('Forbidden');
   }
 
   const t = task.toJSON() as any;
-  const finalApproval = pendingStage === stages[stages.length - 1];
+  const lastStage = stages[stages.length - 1];
+  // The Owner's approval is final: it completes the task whichever stage it was waiting at.
+  const pendingStage = isOrganizationOwner(ctx) ? lastStage : awaiting.pendingStage;
+  const finalApproval = pendingStage === lastStage;
   const oldStatusId = task.statusId;
   const oldStatusName = t.taskStatus?.name || null;
 
@@ -790,17 +790,26 @@ export async function rejectTask(
   const task = ctx.task!;
 
   const workflow = await loadWorkflow(organizationId);
-  await assertApprovalEnabled(workflow);
   const logs = await loadReviewLogs(organizationId, taskId);
-  const { pendingStage } = await assertTaskAwaitingApproval(task, logs, workflow);
+  const currentStatus = await TaskStatus.findByPk(task.statusId, { attributes: ['name', 'isCompleted'] });
 
-  if (!taskAuthorization.canApproveStage(ctx, pendingStage)) {
-    throw new Error('Forbidden');
+  // Reopening: only the Owner can send an already approved, completed task back for changes.
+  const reopened = currentStatus?.isCompleted === true;
+  let pendingStage: ApprovalStage;
+  if (reopened) {
+    if (!isOrganizationOwner(ctx)) {
+      throw new Error('Forbidden');
+    }
+    pendingStage = 'owner';
+  } else {
+    ({ pendingStage } = await assertTaskAwaitingApproval(task, logs, workflow));
+    if (!taskAuthorization.canApproveStage(ctx, pendingStage)) {
+      throw new Error('Forbidden');
+    }
   }
 
-  const t = task.toJSON() as any;
   const oldStatusId = task.statusId;
-  const oldStatusName = t.taskStatus?.name || null;
+  const oldStatusName = currentStatus?.name || null;
 
   await sequelize.transaction(async (tx: Transaction) => {
     const revision = await getRevisionRequiredStatus(organizationId);
@@ -814,12 +823,18 @@ export async function rejectTask(
         transition: 'REJECTED',
         stage: pendingStage,
         reason,
+        reopened,
         fromStatusId: oldStatusId,
         toStatusId: revision.id,
         fromName: oldStatusName,
         toName: revision.name,
       },
       tx,
+    );
+    // The reviewer's note is also kept as a comment, so the assignee reads it on the task itself.
+    await TaskComment.create(
+      { organizationId, taskId: task.id, userId, comment: reason },
+      { transaction: tx },
     );
   });
 

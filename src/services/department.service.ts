@@ -43,7 +43,7 @@ async function enrichDepartment(dept: Department) {
   });
 
   const managerRole = await Role.findOne({
-    where: { name: 'MANAGER', organizationId: dept.organizationId },
+    where: { name: 'Manager', isSystem: true, organizationId: null },
   });
 
   let managerCount = 0;

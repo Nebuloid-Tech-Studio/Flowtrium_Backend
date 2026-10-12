@@ -26,7 +26,7 @@ export async function getRoles(req: AuthRequest, res: Response, next: NextFuncti
 
 export async function getRoleById(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const role = await roleService.getRoleById(req.params.id as unknown as number);
+    const role = await roleService.getRoleById(req.params.id as unknown as number, req.user!.orgId);
     sendSuccess(res, role, 'Role fetched successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'Role not found') {
@@ -39,7 +39,7 @@ export async function getRoleById(req: AuthRequest, res: Response, next: NextFun
 
 export async function getRolePermissions(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const result = await roleService.getRolePermissions(req.params.id as unknown as number);
+    const result = await roleService.getRolePermissions(req.params.id as unknown as number, req.user!.orgId);
     sendSuccess(res, result, 'Role permissions fetched successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'Role not found') {
@@ -61,6 +61,10 @@ export async function createRole(req: AuthRequest, res: Response, next: NextFunc
       sendError(res, err.message, 500);
       return;
     }
+    if (err instanceof Error && (err.message === 'This role name is reserved' || err.message === 'A role with this name already exists')) {
+      sendError(res, err.message, 409);
+      return;
+    }
     next(err);
   }
 }
@@ -68,7 +72,7 @@ export async function createRole(req: AuthRequest, res: Response, next: NextFunc
 export async function updateRolePermissions(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const { permissions } = req.body;
-    await roleService.updateRolePermissions(req.params.id as unknown as number, permissions);
+    await roleService.updateRolePermissions(req.params.id as unknown as number, req.user!.orgId, permissions);
     sendSuccess(res, null, 'Role permissions updated successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'Role not found') {
@@ -89,7 +93,7 @@ export async function updateRolePermissions(req: AuthRequest, res: Response, nex
 
 export async function deleteRole(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    await roleService.deleteRole(req.params.id as unknown as number);
+    await roleService.deleteRole(req.params.id as unknown as number, req.user!.orgId);
     sendSuccess(res, null, 'Role deleted successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'Role not found') {
@@ -98,6 +102,10 @@ export async function deleteRole(req: AuthRequest, res: Response, next: NextFunc
     }
     if (err instanceof Error && err.message === 'Cannot delete a system role') {
       sendError(res, err.message, 403);
+      return;
+    }
+    if (err instanceof Error && err.message === 'This role is still assigned to users') {
+      sendError(res, err.message, 409);
       return;
     }
     next(err);

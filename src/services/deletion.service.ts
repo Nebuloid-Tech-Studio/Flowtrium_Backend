@@ -1,4 +1,4 @@
-import { Op, QueryTypes } from 'sequelize';
+import { Op, QueryTypes, Transaction } from 'sequelize';
 import sequelize from '../config/database';
 import { OrganizationSetting } from '../models/organization.model';
 import { User } from '../models/user.model';
@@ -103,6 +103,34 @@ export async function purgeOrganization(organizationId: string, actorEmail: stri
   return { id: organization.id };
 }
 
+// Without reassignment, deleting a user would cascade-delete every project they created, own or manage.
+const REASSIGNED_COLUMNS: Array<[string, string]> = [
+  ['projects', 'createdBy'],
+  ['projects', 'managerId'],
+  ['projects', 'ownerId'],
+  ['tasks', 'createdBy'],
+  ['project_statuses', 'createdBy'],
+  ['task_statuses', 'createdBy'],
+  ['project_templates', 'createdBy'],
+  ['task_attachments', 'uploadedBy'],
+  ['task_deliverables', 'createdBy'],
+  ['task_deliverable_versions', 'uploadedBy'],
+];
+
+/** Hands a user's work to `heirId`, then removes the user. Must run inside the caller's transaction. */
+export async function reassignWorkAndDeleteUser(user: User, heirId: number, transaction: Transaction): Promise<void> {
+  const run = (sql: string) =>
+    sequelize.query(sql, { replacements: { from: user.id, to: heirId, email: user.email }, transaction });
+
+  for (const [table, column] of REASSIGNED_COLUMNS) {
+    await run(`UPDATE "${table}" SET "${column}" = :to WHERE "${column}" = :from`);
+  }
+  await run('DELETE FROM "user_google_calendar_credentials" WHERE "userId" = :from');
+  await run('DELETE FROM "user_google_chat_credentials" WHERE "userId" = :from');
+  await run('DELETE FROM "access_requests" WHERE "email" = :email');
+  await run('DELETE FROM "users" WHERE "id" = :from');
+}
+
 // ---------- Users ----------
 
 export async function scheduleUserDeletion(userId: number, actorEmail: string) {
@@ -145,32 +173,7 @@ export async function purgeUser(userId: number, actorEmail: string, confirmEmail
     throw new AdminError("No other Owner can take over this user's work. Delete the organization instead.", 409);
   }
 
-  // Without reassignment, deleting a user would cascade-delete every project they created, own or manage.
-  const reassign: Array<[string, string]> = [
-    ['projects', 'createdBy'],
-    ['projects', 'managerId'],
-    ['projects', 'ownerId'],
-    ['tasks', 'createdBy'],
-    ['project_statuses', 'createdBy'],
-    ['task_statuses', 'createdBy'],
-    ['project_templates', 'createdBy'],
-    ['task_attachments', 'uploadedBy'],
-    ['task_deliverables', 'createdBy'],
-    ['task_deliverable_versions', 'uploadedBy'],
-  ];
-
-  await sequelize.transaction(async (transaction) => {
-    const run = (sql: string) =>
-      sequelize.query(sql, { replacements: { from: user.id, to: heir.id, email: user.email }, transaction });
-
-    for (const [table, column] of reassign) {
-      await run(`UPDATE "${table}" SET "${column}" = :to WHERE "${column}" = :from`);
-    }
-    await run('DELETE FROM "user_google_calendar_credentials" WHERE "userId" = :from');
-    await run('DELETE FROM "user_google_chat_credentials" WHERE "userId" = :from');
-    await run('DELETE FROM "access_requests" WHERE "email" = :email');
-    await run('DELETE FROM "users" WHERE "id" = :from');
-  });
+  await sequelize.transaction((transaction) => reassignWorkAndDeleteUser(user, heir.id, transaction));
 
   await logAdminAction(actorEmail, 'USER_DELETED', 'USER', user.id, describeUser(user));
   return { id: user.id };

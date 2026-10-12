@@ -4,7 +4,6 @@ import { authenticate } from '../middlewares/auth.middleware';
 import { authorize } from '../middlewares/authorize.middleware';
 import { validate } from '../middlewares/validation.middleware';
 import {
-  createUserValidation,
   updateUserValidation,
   userIdParam,
   listUsersValidation,
@@ -21,6 +20,7 @@ router.get(
   validate,
   userController.getUsers,
 );
+router.get('/assignable', authenticate, userController.getAssignableUsers);
 
 router.get(
   '/:id',
@@ -29,15 +29,6 @@ router.get(
   userIdParam,
   validate,
   userController.getUserById,
-);
-
-router.post(
-  '/',
-  authenticate,
-  authorize(Role.OWNER, Role.ADMIN),
-  createUserValidation,
-  validate,
-  userController.createUser,
 );
 
 router.patch(
