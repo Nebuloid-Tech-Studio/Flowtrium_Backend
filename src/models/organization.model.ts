@@ -7,31 +7,30 @@ import {
   UpdatedAt,
   HasOne,
   HasMany,
-} from 'sequelize-typescript';
-import { OrganizationWorkingSchedule } from './organization-working-schedule.model';
-import { OrganizationNonWorkingDay } from './organization-non-working-day.model';
-import { OrganizationHoliday } from './organization-holiday.model';
-import { OrganizationApprovalWorkflow } from './organization-approval-workflow.model';
-import { User } from './user.model';
-import { Department } from './department.model';
-import { ProjectTemplate } from './project-template.model';
-import { ProjectStatus } from './project-status.model';
-import { OrganizationProjectDefault } from './organization-project-default.model';
-import { Project } from './project.model';
-import { TaskStatus } from './task-status.model';
-import { Task } from './task.model';
-import { ProjectMember } from './project-member.model';
-import { TaskMember } from './task-member.model';
-import { TaskComment } from './task-comment.model';
-import { TaskAttachment } from './task-attachment.model';
-import { TaskActivityLog } from './task-activity-log.model';
-import { TaskDeliverable } from './task-deliverable.model';
+} from "sequelize-typescript";
+import { OrganizationWorkingSchedule } from "./organization-working-schedule.model";
+import { OrganizationNonWorkingDay } from "./organization-non-working-day.model";
+import { OrganizationHoliday } from "./organization-holiday.model";
+import { OrganizationApprovalWorkflow } from "./organization-approval-workflow.model";
+import { User } from "./user.model";
+import { Department } from "./department.model";
+import { ProjectTemplate } from "./project-template.model";
+import { ProjectStatus } from "./project-status.model";
+import { OrganizationProjectDefault } from "./organization-project-default.model";
+import { Project } from "./project.model";
+import { TaskStatus } from "./task-status.model";
+import { Task } from "./task.model";
+import { ProjectMember } from "./project-member.model";
+import { TaskMember } from "./task-member.model";
+import { TaskComment } from "./task-comment.model";
+import { TaskAttachment } from "./task-attachment.model";
+import { TaskActivityLog } from "./task-activity-log.model";
+import { TaskDeliverable } from "./task-deliverable.model";
 
 @Table({
-  tableName: 'organization_settings',
+  tableName: "organization_settings",
   timestamps: true,
 })
-
 export class OrganizationSetting extends Model {
   @Column({
     type: DataType.UUID,
@@ -75,11 +74,32 @@ export class OrganizationSetting extends Model {
     allowNull: false,
   })
   businessAddress!: string;
-    @Column({
+
+  @Column({
+    type: DataType.STRING(64),
+    allowNull: false,
+    defaultValue: "Asia/Kolkata",
+  })
+  timezone!: string;
+
+  @Column({
+    type: DataType.STRING(12),
+    allowNull: false,
+    defaultValue: "DD/MM/YYYY",
+  })
+  dateFormat!: string;
+
+  @Column({ type: DataType.STRING(3), allowNull: false, defaultValue: "12h" })
+  timeFormat!: string;
+
+  @Column({ type: DataType.STRING(3), allowNull: false, defaultValue: "INR" })
+  currency!: string;
+
+  @Column({
     type: DataType.STRING(10),
     allowNull: false,
-    defaultValue: 'ACTIVE',
-    validate: { isIn: [['ACTIVE', 'INACTIVE']] },
+    defaultValue: "ACTIVE",
+    validate: { isIn: [["ACTIVE", "INACTIVE"]] },
   })
   status!: string;
 
@@ -88,7 +108,7 @@ export class OrganizationSetting extends Model {
     allowNull: true,
   })
   deletionScheduledFor!: Date | null;
-  
+
   @HasOne(() => OrganizationWorkingSchedule)
   workingSchedule!: OrganizationWorkingSchedule;
 

@@ -33,6 +33,7 @@ router.post('/accept', acceptLimit, acceptInvitationValidation, validate, invita
 router.use(authenticate, authorize(Role.OWNER, Role.MANAGER));
 
 router.get('/', invitationController.list);
+router.get('/roles', invitationController.roles);
 router.post('/', sendLimit, createInvitationValidation, validate, invitationController.create);
 router.post('/:id/resend', sendLimit, invitationIdParam, validate, invitationController.resend);
 router.delete('/:id', invitationIdParam, validate, invitationController.cancel);

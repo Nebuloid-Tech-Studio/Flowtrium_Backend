@@ -529,23 +529,8 @@ export async function disconnectIntegration(orgId: string): Promise<void> {
     throw new Error('No Google Drive integration found for this organization');
   }
 
-  if (integration.encryptedRefreshToken || integration.encryptedAccessToken) {
-    try {
-      const oauth2Client = getOAuth2Client();
-
-      if (integration.encryptedRefreshToken) {
-        const refreshToken = decrypt(integration.encryptedRefreshToken);
-        await oauth2Client.revokeToken(refreshToken);
-      } else if (integration.encryptedAccessToken) {
-        const accessToken = decrypt(integration.encryptedAccessToken);
-        await oauth2Client.revokeToken(accessToken);
-      }
-    } catch {
-      // Revocation failure does not prevent local cleanup.
-      // The credential may already be invalid or revoked on Google's side.
-    }
-  }
-
+  // The token is not revoked at Google: revoking one token cancels the account's whole grant
+  // for this app, which would also break Chat and Calendar connected with the same account.
   await integration.update({
     status: IntegrationStatus.DISCONNECTED,
     encryptedAccessToken: null,

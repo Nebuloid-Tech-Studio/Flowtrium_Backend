@@ -4,7 +4,7 @@ export const createInvitationValidation = [
   body('email').trim().notEmpty().withMessage('Email is required')
     .isEmail().withMessage('Invalid email format')
     .isLength({ max: 255 }).withMessage('Email must be at most 255 characters'),
-  body('role').isIn(['Manager', 'Employee']).withMessage('Role must be Manager or Employee'),
+  body('role').isString().trim().isLength({ min: 1, max: 100 }).withMessage('Role is required'),
 ];
 
 export const invitationIdParam = [

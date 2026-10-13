@@ -16,6 +16,7 @@ import {
 } from './task-authorization.service';
 import { createActivityLog, ensureTaskMember, resolveTaskStatus } from './task-activity.service';
 import * as taskReviewService from './task-review.service';
+import { canAssignTo } from './user.service';
 import { effectiveTaskProgress } from './task-progress.service';
 
 const taskAuthorization = new TaskAuthorizationService();
@@ -465,7 +466,9 @@ export async function createTask(
     const assignee = await User.findOne({
       where: { id: data.assigneeId, organizationId, status: 'ACTIVE' },
     });
-    if (!assignee) {
+    // A Manager's list of people does not include Owners or other Managers, so the server
+    // refuses them as assignees too, whatever the request says.
+    if (!assignee || !(await canAssignTo(organizationId, userId, userRole, data.assigneeId))) {
       throw new Error('Assignee not found in your organization');
     }
   }
@@ -529,7 +532,9 @@ export async function updateTask(
     const assignee = await User.findOne({
       where: { id: data.assigneeId, organizationId, status: 'ACTIVE' },
     });
-    if (!assignee) {
+    // Keeping the current assignee is always fine; only a new one is checked against the rule.
+    const changed = data.assigneeId !== task.assigneeId;
+    if (!assignee || (changed && !(await canAssignTo(organizationId, userId, userRole, data.assigneeId)))) {
       throw new Error('Assignee not found in your organization');
     }
   }

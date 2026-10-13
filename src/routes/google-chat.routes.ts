@@ -1,61 +1,53 @@
-import { Router } from 'express';
-import * as googleChatController from '../controllers/google-chat.controller';
-import { authenticate } from '../middlewares/auth.middleware';
+import { Router } from "express";
+import * as googleChatController from "../controllers/google-chat.controller";
+import { authenticate } from "../middlewares/auth.middleware";
+import * as conversationsController from "../controllers/google-chat-conversations.controller";
 
 const router = Router();
 
 router.post(
-  '/connect',
+  "/connect",
   authenticate,
   googleChatController.isConfigured,
   googleChatController.connect,
 );
 
-router.get(
-  '/callback',
-  googleChatController.callback,
-);
+router.get("/callback", googleChatController.callback);
 
-router.get(
-  '/status',
-  authenticate,
-  googleChatController.status,
-);
+router.get("/status", authenticate, googleChatController.status);
 
+router.post("/disconnect", authenticate, googleChatController.disconnect);
+
+router.post("/initialize", authenticate, googleChatController.initialize);
+
+router.get("/messages", authenticate, googleChatController.listMessages);
+
+router.post("/messages", authenticate, googleChatController.sendMessage);
+
+router.post("/members", authenticate, googleChatController.ensureMembership);
+
+router.get("/members", authenticate, googleChatController.listMembers);
+router.get("/conversations", authenticate, conversationsController.list);
 router.post(
-  '/disconnect',
+  "/conversations/direct",
   authenticate,
-  googleChatController.disconnect,
+  conversationsController.openDirectMessage,
 );
-
 router.post(
-  '/initialize',
+  "/conversations/spaces",
   authenticate,
-  googleChatController.initialize,
+  conversationsController.createSpace,
 );
-
 router.get(
-  '/messages',
+  "/conversations/:spaceId/messages",
   authenticate,
-  googleChatController.listMessages,
+  conversationsController.listMessages,
 );
-
 router.post(
-  '/messages',
+  "/conversations/:spaceId/messages",
   authenticate,
-  googleChatController.sendMessage,
+  conversationsController.sendMessage,
 );
-
-router.post(
-  '/members',
-  authenticate,
-  googleChatController.ensureMembership,
-);
-
-router.get(
-  '/members',
-  authenticate,
-  googleChatController.listMembers,
-);
+router.get("/colleagues", authenticate, conversationsController.listColleagues);
 
 export default router;

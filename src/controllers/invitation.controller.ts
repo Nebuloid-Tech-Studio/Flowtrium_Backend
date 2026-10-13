@@ -20,6 +20,15 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction):
   }
 }
 
+export async function roles(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const invitable = await invitationService.getInvitableRoles(req.user!);
+    sendSuccess(res, { roles: invitable.map((role) => role.name) }, 'Roles retrieved');
+  } catch (err) {
+    handleError(err, res, next);
+  }
+}
+
 export async function create(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const invitation = await invitationService.createInvitation(req.user!, req.body.email, req.body.role);

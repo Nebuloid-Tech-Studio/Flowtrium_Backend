@@ -40,9 +40,21 @@ function classifyMime(mimeType: string | null): FileCategory {
   return 'other';
 }
 
+/**
+ * Whose files a person may see, following the same rule as the task list: `null` means every
+ * project in the organization; otherwise every task in the listed projects, plus any task
+ * assigned to that person in other projects.
+ */
+export type ProjectScope = { projectIds: string[]; userId: number } | null;
+
+function seesWholeProject(scope: ProjectScope, projectId: string): boolean {
+  return scope === null || scope.projectIds.includes(projectId);
+}
+
 export async function listFilesAssets(
   organizationId: string,
   query: FilesAssetsQuery,
+  scope: ProjectScope = null,
 ): Promise<{
   data: Array<Record<string, unknown>>;
   pagination: { page: number; limit: number; total: number; totalPages: number };
@@ -119,9 +131,21 @@ export async function listFilesAssets(
   const replacements: Record<string, unknown> = { orgId: organizationId };
 
   if (matchingTaskIds) {
-    attWhere.push(`ta."taskId" = ANY(:taskIds)`);
-    verWhere.push(`td."taskId" = ANY(:taskIds)`);
+    // Sequelize expands an array into a comma-separated list, which fits IN (...) but not ANY(...).
+    attWhere.push(`ta."taskId" IN (:taskIds)`);
+    verWhere.push(`td."taskId" IN (:taskIds)`);
     replacements.taskIds = matchingTaskIds;
+  }
+
+  if (scope !== null) {
+    replacements.scopeUserId = scope.userId;
+    let visible = `t."assigneeId" = :scopeUserId`;
+    if (scope.projectIds.length > 0) {
+      visible = `(t."projectId" IN (:scopeProjectIds) OR ${visible})`;
+      replacements.scopeProjectIds = scope.projectIds;
+    }
+    attWhere.push(visible);
+    verWhere.push(visible);
   }
 
   if (query.projectId) {
@@ -437,6 +461,7 @@ export interface AssetProject {
 
 export async function listProjectsForAssets(
   organizationId: string,
+  scope: ProjectScope = null,
 ): Promise<{ projects: AssetProject[]; organizationName: string }> {
   const orgResult = await sequelize.query<{ companyName: string }>(
     `SELECT "companyName" FROM "organization_settings" WHERE "id" = :orgId`,
@@ -444,8 +469,19 @@ export async function listProjectsForAssets(
   );
   const organizationName = orgResult[0]?.companyName || 'Unknown Organization';
 
+  let visibleProjectIds: string[] | null = null;
+  if (scope !== null) {
+    const assigned = await Task.findAll({
+      where: { organizationId, assigneeId: scope.userId },
+      attributes: ['projectId'],
+      group: ['projectId'],
+      raw: true,
+    });
+    visibleProjectIds = [...new Set([...scope.projectIds, ...assigned.map((t) => t.projectId)])];
+  }
+
   const projects = await Project.findAll({
-    where: { organizationId },
+    where: visibleProjectIds === null ? { organizationId } : { organizationId, id: visibleProjectIds },
     attributes: [
       'id',
       'name',
@@ -537,6 +573,7 @@ export interface AssetTask {
 export async function listTasksForProject(
   organizationId: string,
   projectId: string,
+  scope: ProjectScope = null,
 ): Promise<{ tasks: AssetTask[]; projectName: string }> {
   const project = await Project.findOne({
     where: { id: projectId, organizationId },
@@ -548,8 +585,21 @@ export async function listTasksForProject(
     throw new Error('Project not found');
   }
 
+  // Outside their own projects a person only sees the tasks assigned to them.
+  const ownTasksOnly = !seesWholeProject(scope, projectId);
+  if (ownTasksOnly) {
+    const assignedHere = await Task.count({
+      where: { organizationId, projectId, assigneeId: scope!.userId },
+    });
+    if (assignedHere === 0) {
+      throw new Error('Project not found');
+    }
+  }
+
   const tasks = await Task.findAll({
-    where: { organizationId, projectId },
+    where: ownTasksOnly
+      ? { organizationId, projectId, assigneeId: scope!.userId }
+      : { organizationId, projectId },
     attributes: [
       'id',
       'title',
@@ -635,16 +685,20 @@ export interface AssetFile {
 export async function listFilesForTask(
   organizationId: string,
   taskId: string,
+  scope: ProjectScope = null,
 ): Promise<{ files: AssetFile[]; taskTitle: string; projectName: string }> {
   const task = await Task.findOne({
     where: { id: taskId, organizationId },
-    attributes: ['id', 'title', 'projectId'],
+    attributes: ['id', 'title', 'projectId', 'assigneeId'],
     include: [{ model: Project, as: 'project', attributes: ['id', 'name'] }],
     raw: true,
     nest: true,
   });
 
-  if (!task) {
+  const visible =
+    !!task &&
+    (seesWholeProject(scope, (task as any).projectId) || (task as any).assigneeId === scope?.userId);
+  if (!task || !visible) {
     throw new Error('Task not found');
   }
 

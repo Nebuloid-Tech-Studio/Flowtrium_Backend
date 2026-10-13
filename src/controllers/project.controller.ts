@@ -34,7 +34,10 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
 
 export async function getCreateData(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const data = await projectService.getCreateProjectData(req.user!.orgId);
+    const data = await projectService.getCreateProjectData(req.user!.orgId, {
+      userId: req.user!.userId,
+      role: req.user!.role,
+    });
     sendSuccess(res, data, 'Create project data fetched successfully');
   } catch (err) {
     next(err);

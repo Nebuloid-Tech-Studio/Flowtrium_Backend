@@ -36,8 +36,17 @@ async function getRoleName(user: User): Promise<string> {
     if (!isRealSuperAdmin) {
       throw new Error('Invalid account role');
     }
+    return roleName;
   }
-  return roleName;
+
+  // Only the built-in Owner and Manager roles carry management access. Every other role
+  // (Employee, Freelancer, an organization's own roles) works at Employee level; what each
+  // one may open is decided by that role's permissions.
+  const isBuiltIn = role.isSystem && role.organizationId === null;
+  if (isBuiltIn && (roleName === RoleEnum.OWNER || roleName === RoleEnum.MANAGER)) {
+    return roleName;
+  }
+  return RoleEnum.EMPLOYEE;
 }
 
 

@@ -1,0 +1,353 @@
+import { User } from '../models/user.model';
+import { extractGaxiosDetails, logGoogleApiError } from './google-drive.service';
+import { ChatMessage, getAuthenticatedChatClient, getValidAccessToken } from './google-chat.service';
+import { Op } from 'sequelize';
+import { google } from 'googleapis';
+import { ChatDirectConversation } from '../models/chat-direct-conversation.model';
+
+export type ConversationType = 'DIRECT_MESSAGE' | 'GROUP_CHAT' | 'SPACE';
+
+export interface Conversation {
+  spaceId: string;
+  type: ConversationType;
+  displayName: string;
+}
+
+export const CHAT_REQUEST_PENDING =
+  'You have not accepted this chat yet. Open Google Chat, accept the request from this person, then reply here.';
+
+const SPACE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+function spaceName(spaceId: string): string {
+  if (!SPACE_ID_PATTERN.test(spaceId)) {
+    throw new Error('Invalid conversation');
+  }
+  return `spaces/${spaceId}`;
+}
+
+function googleFailure(operation: string, err: unknown, fallback: string): Error {
+  const httpStatus = extractGaxiosDetails(err).httpStatus as number | undefined;
+  if (httpStatus === 404) return new Error('Conversation not found.');
+  if (httpStatus === 403) return new Error('You do not have access to this conversation.');
+  logGoogleApiError(`[GoogleChat] ${operation}`, err);
+  return new Error(fallback);
+}
+
+type ChatClient = Awaited<ReturnType<typeof getAuthenticatedChatClient>>;
+
+const CACHE_TTL_MS = 10 * 60 * 1000;
+
+type Cache<T> = Map<string, { value: T; expires: number }>;
+
+function cached<T>(store: Cache<T>, key: string): T | undefined {
+  const hit = store.get(key);
+  return hit && hit.expires > Date.now() ? hit.value : undefined;
+}
+
+function remember<T>(store: Cache<T>, key: string, value: T): T {
+  store.set(key, { value, expires: Date.now() + CACHE_TTL_MS });
+  return value;
+}
+
+const selfCache: Cache<string> = new Map();
+
+/** The signed-in person's own Google Chat id (`users/123`), used to tell their messages from others'. */
+export async function getSelfMemberName(orgId: string, userId: number): Promise<string | null> {
+  const key = `${orgId}:${userId}`;
+  const hit = cached(selfCache, key);
+  if (hit) return hit;
+  try {
+    const auth = new google.auth.OAuth2();
+    auth.setCredentials({ access_token: await getValidAccessToken(orgId, userId) });
+    const me = await google.oauth2({ version: 'v2', auth }).userinfo.get();
+    return me.data.id ? remember(selfCache, key, `users/${me.data.id}`) : null;
+  } catch {
+    return null;
+  }
+}
+
+const memberNamesCache: Cache<string> = new Map();
+
+// Chats started outside Flowtrium have no name of their own, so they are labelled with the other
+// members' names. Cached, because it costs one Google request per chat.
+async function otherMemberNames(chat: ChatClient, parent: string, self: string | null): Promise<string> {
+  const key = `${parent}:${self}`;
+  const hit = cached(memberNamesCache, key);
+  if (hit !== undefined) return hit;
+  try {
+    const res = await chat.spaces.members.list({ parent, pageSize: 20, showInvited: true });
+    const names = (res.data.memberships ?? [])
+      .filter((m) => m.member?.name !== self)
+      .map((m) => m.member?.displayName)
+      .filter((name): name is string => !!name)
+      .join(', ');
+    return remember(memberNamesCache, key, names);
+  } catch {
+    return '';
+  }
+}
+
+function orderedPair(a: number, b: number): { userLowId: number; userHighId: number } {
+  return { userLowId: Math.min(a, b), userHighId: Math.max(a, b) };
+}
+
+/** Personal chats this user has with colleagues, as spaceId -> the colleague's name. */
+async function directChatNames(orgId: string, userId: number): Promise<Map<string, string>> {
+  const rows = await ChatDirectConversation.findAll({
+    where: { organizationId: orgId, [Op.or]: [{ userLowId: userId }, { userHighId: userId }] },
+  });
+  if (rows.length === 0) return new Map();
+
+  const otherIdOf = (row: ChatDirectConversation) => (row.userLowId === userId ? row.userHighId : row.userLowId);
+  const users = await User.findAll({
+    where: { id: rows.map(otherIdOf), organizationId: orgId },
+    attributes: ['id', 'name'],
+  });
+  const nameById = new Map(users.map((u) => [u.id, u.name]));
+
+  const names = new Map<string, string>();
+  for (const row of rows) {
+    const name = nameById.get(otherIdOf(row));
+    if (name) names.set(row.spaceId, name);
+  }
+  return names;
+}
+
+async function rememberDirectChat(
+  orgId: string,
+  userId: number,
+  targetUserId: number,
+  spaceId: string,
+): Promise<void> {
+  const pair = orderedPair(userId, targetUserId);
+  const [row] = await ChatDirectConversation.findOrCreate({
+    where: { organizationId: orgId, ...pair },
+    defaults: { organizationId: orgId, ...pair, spaceId },
+  });
+  if (row.spaceId !== spaceId) {
+    await row.update({ spaceId });
+  }
+}
+
+export async function listConversations(
+  orgId: string,
+  userId: number,
+): Promise<{ conversations: Conversation[]; self: string | null }> {
+  const chat = await getAuthenticatedChatClient(orgId, userId);
+
+  let spaces;
+  try {
+    const res = await chat.spaces.list({
+      pageSize: 100,
+      filter: 'spaceType = "SPACE" OR spaceType = "GROUP_CHAT" OR spaceType = "DIRECT_MESSAGE"',
+    });
+    spaces = res.data.spaces ?? [];
+  } catch (err) {
+    throw googleFailure('spaces_list', err, 'Failed to load conversations');
+  }
+
+  const [self, directNames] = await Promise.all([
+    getSelfMemberName(orgId, userId),
+    directChatNames(orgId, userId),
+  ]);
+
+  const resolved = await Promise.all(
+    spaces.map(async (space): Promise<Conversation | null> => {
+      const name = space.name ?? '';
+      const spaceId = name.replace('spaces/', '');
+      const type = (space.spaceType ?? 'SPACE') as ConversationType;
+      const displayName =
+        directNames.get(spaceId) || space.displayName || (await otherMemberNames(chat, name, self));
+      // A chat nobody can be named for would only show as a blank row.
+      return displayName ? { spaceId, type, displayName } : null;
+    }),
+  );
+
+  const conversations = resolved
+    .filter((c): c is Conversation => c !== null)
+    .sort((a, b) => a.displayName.localeCompare(b.displayName));
+  return { conversations, self };
+}
+
+// Only colleagues from the same organization can be messaged or added.
+async function colleagueEmails(orgId: string, userIds: number[]): Promise<string[]> {
+  const users = await User.findAll({
+    where: { id: userIds, organizationId: orgId, status: 'ACTIVE' },
+    attributes: ['email'],
+  });
+  if (users.length !== new Set(userIds).size) {
+    throw new Error('One or more people were not found in your organization');
+  }
+  return users.map((u) => u.email);
+}
+
+export async function openDirectMessage(
+  orgId: string,
+  userId: number,
+  targetUserId: number,
+): Promise<Conversation> {
+  if (targetUserId === userId) {
+    throw new Error('You cannot start a chat with yourself');
+  }
+  const target = await User.findOne({
+    where: { id: targetUserId, organizationId: orgId, status: 'ACTIVE' },
+    attributes: ['email', 'name'],
+  });
+  if (!target) {
+    throw new Error('This person was not found in your organization');
+  }
+
+  const chat = await getAuthenticatedChatClient(orgId, userId);
+  const member = `users/${target.email}`;
+  let spaceId = '';
+
+  try {
+    const existing = await chat.spaces.findDirectMessage({ name: member });
+    spaceId = (existing.data.name ?? '').replace('spaces/', '');
+  } catch (err) {
+    // 404 only means the two have never chatted; anything else is a real failure.
+    if (extractGaxiosDetails(err).httpStatus !== 404) {
+      throw googleFailure('dm_find', err, 'Failed to open the chat');
+    }
+  }
+
+  if (!spaceId) {
+    try {
+      const created = await chat.spaces.setup({
+        requestBody: {
+          space: { spaceType: 'DIRECT_MESSAGE', singleUserBotDm: false },
+          memberships: [{ member: { name: member, type: 'HUMAN' } }],
+        },
+      });
+      spaceId = (created.data.name ?? '').replace('spaces/', '');
+    } catch (err) {
+      throw googleFailure('dm_setup', err, 'Failed to start the chat');
+    }
+  }
+  if (!spaceId) {
+    throw new Error('Failed to start the chat');
+  }
+
+  await rememberDirectChat(orgId, userId, targetUserId, spaceId);
+  return { spaceId, type: 'DIRECT_MESSAGE', displayName: target.name };
+}
+
+export async function createSpace(
+  orgId: string,
+  userId: number,
+  displayName: string,
+  memberUserIds: number[],
+): Promise<Conversation> {
+  const name = displayName.trim();
+  if (!name || name.length > 128) {
+    throw new Error('Space name must be 1-128 characters');
+  }
+  const others = [...new Set(memberUserIds)].filter((id) => id !== userId);
+  if (others.length > 20) {
+    throw new Error('A space can be created with at most 20 people; add more afterwards');
+  }
+  const emails = others.length ? await colleagueEmails(orgId, others) : [];
+
+  const chat = await getAuthenticatedChatClient(orgId, userId);
+  try {
+    const created = await chat.spaces.setup({
+      requestBody: {
+        space: { spaceType: 'SPACE', displayName: name },
+        memberships: emails.map((email) => ({
+          member: { name: `users/${email}`, type: 'HUMAN' },
+        })),
+      },
+    });
+    return {
+      spaceId: (created.data.name ?? '').replace('spaces/', ''),
+      type: 'SPACE',
+      displayName: name,
+    };
+  } catch (err) {
+    if (extractGaxiosDetails(err).httpStatus === 409) {
+      throw new Error('A space with this name already exists');
+    }
+    throw googleFailure('space_setup', err, 'Failed to create the space');
+  }
+}
+type RawMessage = {
+  name?: string | null;
+  sender?: { name?: string | null; displayName?: string | null } | null;
+  text?: string | null;
+  createTime?: string | null;
+  lastUpdateTime?: string | null;
+  thread?: { name?: string | null } | null;
+};
+
+function toChatMessage(msg: RawMessage): ChatMessage {
+  return {
+    name: msg.name ?? '',
+    sender: { name: msg.sender?.name ?? '', displayName: msg.sender?.displayName ?? '' },
+    text: msg.text ?? '',
+    createTime: msg.createTime ?? '',
+    lastUpdateTime: msg.lastUpdateTime ?? undefined,
+    thread: msg.thread ? { name: msg.thread.name ?? '' } : undefined,
+  };
+}
+
+export async function listConversationMessages(
+  orgId: string,
+  userId: number,
+  spaceId: string,
+  pageToken?: string,
+): Promise<{ messages: ChatMessage[]; nextPageToken?: string }> {
+  const parent = spaceName(spaceId);
+  const chat = await getAuthenticatedChatClient(orgId, userId);
+  try {
+    // Newest first, so the first page is the latest part of the conversation.
+    const res = await chat.spaces.messages.list({
+      parent,
+      pageSize: 50,
+      pageToken,
+      orderBy: 'createTime desc',
+    });
+    return {
+      messages: (res.data.messages ?? []).map(toChatMessage).reverse(),
+      nextPageToken: res.data.nextPageToken ?? undefined,
+    };
+  } catch (err) {
+    throw googleFailure('conversation_messages_list', err, 'Failed to load messages');
+  }
+}
+
+export async function sendConversationMessage(
+  orgId: string,
+  userId: number,
+  spaceId: string,
+  text: string,
+): Promise<ChatMessage> {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new Error('Message text cannot be empty');
+  }
+  if (trimmed.length > 40000) {
+    throw new Error('Message exceeds maximum length of 40,000 characters');
+  }
+  const parent = spaceName(spaceId);
+  const chat = await getAuthenticatedChatClient(orgId, userId);
+  try {
+    const res = await chat.spaces.messages.create({ parent, requestBody: { text: trimmed } });
+    return toChatMessage(res.data);
+  } catch (err) {
+    // Being able to read but not post means Google still treats this person as invited. Google only
+    // lets the invitation be accepted in Google Chat itself, not through the API.
+    if (extractGaxiosDetails(err).httpStatus === 403) {
+      throw new Error(CHAT_REQUEST_PENDING);
+    }
+    throw googleFailure('conversation_messages_create', err, 'Failed to send the message');
+  }
+}
+
+export async function listColleagues(orgId: string, userId: number): Promise<{ id: number; name: string }[]> {
+  const users = await User.findAll({
+    where: { organizationId: orgId, status: 'ACTIVE', deletionScheduledFor: null, id: { [Op.ne]: userId } },
+    attributes: ['id', 'name'],
+    order: [['name', 'ASC']],
+  });
+  return users.map((u) => ({ id: u.id, name: u.name }));
+}

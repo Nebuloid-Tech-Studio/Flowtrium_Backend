@@ -7,6 +7,7 @@ import { Department } from '../models/department.model';
 import { Role, TaskActivityAction, TaskPriority, TaskType } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
 import * as taskReviewService from './task-review.service';
+import { canAssignTo } from './user.service';
 import { effectiveSubtaskProgress } from './task-progress.service';
 import {
   createActivityLog,
@@ -80,11 +81,13 @@ async function findSubtask(
 async function assertAssigneeEligible(
   organizationId: string,
   assigneeId: number,
+  actorId: number,
+  actorRole: Role,
 ): Promise<void> {
   const assignee = await User.findOne({
     where: { id: assigneeId, organizationId, status: 'ACTIVE' },
   });
-  if (!assignee) {
+  if (!assignee || !(await canAssignTo(organizationId, actorId, actorRole, assigneeId))) {
     throw new Error('Assignee not found in your organization');
   }
 }
@@ -161,7 +164,7 @@ export async function createSubtask(
   }
 
   if (data.assigneeId) {
-    await assertAssigneeEligible(organizationId, data.assigneeId);
+    await assertAssigneeEligible(organizationId, data.assigneeId, userId, userRole);
   }
 
   const statusId = await validateStatus(organizationId, data.statusId);
@@ -278,7 +281,7 @@ export async function updateSubtask(
   const record = await findSubtask(taskId, subtaskId, organizationId);
 
   if (data.assigneeId !== undefined && data.assigneeId !== null) {
-    await assertAssigneeEligible(organizationId, data.assigneeId);
+    await assertAssigneeEligible(organizationId, data.assigneeId, userId, userRole);
   }
 
   if (data.statusId !== undefined) {

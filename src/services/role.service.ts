@@ -17,7 +17,7 @@ interface UpdatePermissionInput {
 }
 
 // The backend grants access by role name, so custom roles may not reuse a built-in one.
-const RESERVED_ROLE_NAMES = ['superadmin', 'owner', 'manager', 'employee', 'admin'];
+const RESERVED_ROLE_NAMES = ['superadmin', 'owner', 'manager', 'employee', 'freelancer', 'admin'];
 
 /**
  * A role this organization may look at: its own custom roles, plus the shared system roles

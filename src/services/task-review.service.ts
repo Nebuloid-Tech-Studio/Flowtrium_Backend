@@ -290,23 +290,10 @@ export function buildReviewTimeline(
   }
 }
 
-export function buildApprovalStages(workflow: OrganizationApprovalWorkflow | null): ApprovalStage[] {
-  // With the organization's approval workflow switched off, a submitted task still needs one
-  // sign-off from its project manager (or the Owner); otherwise it could never leave "Under Review".
-  if (!workflow || !workflow.approvalRequiredBeforeCompletion) {
-    return ['manager'];
-  }
-  const stages: ApprovalStage[] = [];
-  if (workflow.managerApprovalRequired) {
-    stages.push('manager');
-  }
-  if (workflow.ownerApprovalRequired) {
-    stages.push('owner');
-  }
-  if (stages.length === 0) {
-    stages.push('owner');
-  }
-  return stages;
+export function buildApprovalStages(_workflow: OrganizationApprovalWorkflow | null): ApprovalStage[] {
+  // One sign-off completes a task: the project manager's approval is final. The Owner can
+  // approve as well, and is the only one who can reopen a task after it was approved.
+  return ['manager'];
 }
 
 function reviewPhaseOf(logs: ReviewLog[]): 'none' | 'in_review' | 'revision' | 'completed' {

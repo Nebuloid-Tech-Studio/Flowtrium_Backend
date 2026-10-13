@@ -79,15 +79,41 @@ export async function updateUser(req: AuthRequest, res: Response, next: NextFunc
 export async function deleteUser(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const id = Number(req.params.id);
-    await userService.deleteUser(req.user!.orgId, id, req.user!.userId);
+    await userService.deleteUser(req.user!.orgId, id, req.user!.userId, req.user!.role);
     sendSuccess(res, null, 'User deleted successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'User not found') {
       sendError(res, err.message, 404);
       return;
     }
-    if (err instanceof Error && (err.message === 'Cannot delete yourself' || err.message === 'Cannot delete the last Owner in the organization')) {
+    if (err instanceof Error && (err.message === 'Cannot delete yourself' || err.message === 'You cannot manage this user')) {
       sendError(res, err.message, 403);
+      return;
+    }
+    next(err);
+  }
+}
+
+export async function sendPasswordReset(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const id = Number(req.params.id);
+    const result = await userService.sendUserPasswordReset(req.user!.orgId, id, req.user!.userId, req.user!.role);
+    sendSuccess(res, result, `Password reset link sent to ${result.email}`);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'User not found') {
+      sendError(res, err.message, 404);
+      return;
+    }
+    if (err instanceof Error && (err.message === 'You cannot manage this user' || err.message === 'Use your profile to change your own password')) {
+      sendError(res, err.message, 403);
+      return;
+    }
+    if (err instanceof Error && err.message === 'This account is deactivated or scheduled for deletion') {
+      sendError(res, err.message, 409);
+      return;
+    }
+    if (err instanceof Error && err.message.startsWith('The reset email could not be sent')) {
+      sendError(res, err.message, 502);
       return;
     }
     next(err);

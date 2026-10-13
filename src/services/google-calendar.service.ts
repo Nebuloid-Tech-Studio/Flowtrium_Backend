@@ -251,22 +251,8 @@ export async function disconnectCredential(orgId: string, userId: number): Promi
     throw new Error('No Google Calendar credential found for this user');
   }
 
-  if (credential.encryptedRefreshToken || credential.encryptedAccessToken) {
-    try {
-      const oauth2Client = getOAuth2Client();
-
-      if (credential.encryptedRefreshToken) {
-        const refreshToken = decrypt(credential.encryptedRefreshToken);
-        await oauth2Client.revokeToken(refreshToken);
-      } else if (credential.encryptedAccessToken) {
-        const accessToken = decrypt(credential.encryptedAccessToken);
-        await oauth2Client.revokeToken(accessToken);
-      }
-    } catch {
-      // Revocation failure does not prevent local cleanup.
-    }
-  }
-
+  // The token is not revoked at Google: revoking one token cancels the account's whole grant
+  // for this app, which would also break Drive and Chat connected with the same account.
   await credential.update({
     status: 'DISCONNECTED',
     encryptedAccessToken: null,

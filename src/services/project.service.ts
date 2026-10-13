@@ -141,7 +141,10 @@ async function getProjectManagers(organizationId: string) {
   });
 }
 
-export async function getCreateProjectData(organizationId: string) {
+export async function getCreateProjectData(
+  organizationId: string,
+  viewer?: { userId: number; role: RoleEnum },
+) {
   const defaults = await getProjectCreationDefaults(organizationId);
 
   const departments = await Department.findAll({
@@ -150,7 +153,7 @@ export async function getCreateProjectData(organizationId: string) {
     order: [['name', 'ASC']],
   });
 
-  const managers = await getProjectManagers(organizationId);
+  let managers = await getProjectManagers(organizationId);
 
   if (defaults.projectManager) {
     const alreadyInList = managers.some((m) => m.id === defaults.projectManager!.id);
@@ -161,6 +164,17 @@ export async function getCreateProjectData(organizationId: string) {
       });
       if (pm) managers.push(pm);
     }
+  }
+
+  // A Manager always manages the projects they create, so they are offered nobody else:
+  // not the Owner, and not other Managers.
+  if (viewer?.role === RoleEnum.MANAGER) {
+    managers = managers.filter((m) => m.id === viewer.userId);
+    // ...and the form starts with them already chosen.
+    const self = managers[0];
+    defaults.projectManager = self
+      ? { id: self.id, firstName: self.firstName, lastName: self.lastName, email: self.email, avatar: self.avatar }
+      : null;
   }
 
   const templates = await ProjectTemplate.findAll({

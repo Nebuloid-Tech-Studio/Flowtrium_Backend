@@ -9,6 +9,13 @@ import {
   listUsersValidation,
 } from '../validations/user.validation';
 import { Role } from '../types';
+import { rateLimit } from '../middlewares/rate-limit.middleware';
+
+const resetLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  message: 'Too many password resets sent. Please try again later.',
+});
 
 const router = Router();
 
@@ -40,13 +47,25 @@ router.patch(
   userController.updateUser,
 );
 
+// Who may act on whom is decided in the service: Owners manage Managers and staff,
+// Managers manage staff only.
 router.delete(
   '/:id',
   authenticate,
-  authorize(Role.OWNER),
+  authorize(Role.OWNER, Role.MANAGER),
   userIdParam,
   validate,
   userController.deleteUser,
+);
+
+router.post(
+  '/:id/password-reset',
+  authenticate,
+  authorize(Role.OWNER, Role.MANAGER),
+  resetLimit,
+  userIdParam,
+  validate,
+  userController.sendPasswordReset,
 );
 
 export default router;

@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
-import { Transaction } from 'sequelize';
+import { Op, Transaction } from 'sequelize';
 import sequelize from '../config/database';
 import { Invitation } from '../models/invitation.model';
 import { OrganizationSetting } from '../models/organization.model';
@@ -14,13 +14,30 @@ import { generateEmployeeCode } from './user.service';
 const INVITE_VALID_DAYS = 7;
 const SALT_ROUNDS = 12;
 
-export type InvitableRole = 'Manager' | 'Employee';
+type Inviter = Pick<JwtPayload, 'role' | 'orgId'>;
 
-/** Owners can invite Managers and Employees; Managers can invite Employees only. */
-const INVITABLE_ROLES: Record<string, InvitableRole[]> = {
-  OWNER: ['Manager', 'Employee'],
-  MANAGER: ['Employee'],
-};
+/**
+ * The roles a person may invite someone into.
+ * - Owner: Manager, every built-in staff role (Employee, Freelancer) and the organization's own roles.
+ * - Manager: the built-in staff roles only. An organization's own roles can be given wide
+ *   permissions, so handing those out stays with the Owner.
+ * Nobody can invite a Super Admin or an Owner.
+ */
+export async function getInvitableRoles(inviter: Inviter): Promise<Role[]> {
+  if (inviter.role !== 'OWNER' && inviter.role !== 'MANAGER') {
+    return [];
+  }
+  const isOwner = inviter.role === 'OWNER';
+  const roles = await Role.findAll({
+    where: isOwner
+      ? { [Op.or]: [{ isSystem: true, organizationId: null }, { isSystem: false, organizationId: inviter.orgId }] }
+      : { isSystem: true, organizationId: null },
+    attributes: ['id', 'name', 'isSystem'],
+    order: [['isSystem', 'DESC'], ['id', 'ASC']],
+  });
+  const blocked = isOwner ? ['superadmin', 'owner'] : ['superadmin', 'owner', 'manager'];
+  return roles.filter((role) => !blocked.includes(role.name.toLowerCase()));
+}
 
 export class InvitationError extends Error {
   constructor(message: string, public statusCode: number) {
@@ -49,10 +66,12 @@ async function findUserByEmail(email: string): Promise<User | null> {
   return User.findOne({ where: sequelize.where(sequelize.fn('LOWER', sequelize.col('email')), normalizeEmail(email)) });
 }
 
-function assertCanManage(inviter: JwtPayload, roleName: string): void {
-  if (!(INVITABLE_ROLES[inviter.role] ?? []).includes(roleName as InvitableRole)) {
+async function findInvitableRole(inviter: Inviter, roleName: string): Promise<Role> {
+  const role = (await getInvitableRoles(inviter)).find((r) => r.name === roleName);
+  if (!role) {
     throw new InvitationError(`You don't have permission to invite a ${roleName}`, 403);
   }
+  return role;
 }
 
 async function deliver(invitation: Invitation, token: string, inviterUserId: number): Promise<void> {
@@ -82,8 +101,8 @@ function toPublic(invitation: Invitation) {
   };
 }
 
-export async function createInvitation(inviter: JwtPayload, emailInput: string, roleName: InvitableRole) {
-  assertCanManage(inviter, roleName);
+export async function createInvitation(inviter: JwtPayload, emailInput: string, roleName: string) {
+  const role = await findInvitableRole(inviter, roleName);
   const email = normalizeEmail(emailInput);
 
   if (await findUserByEmail(email)) {
@@ -94,11 +113,6 @@ export async function createInvitation(inviter: JwtPayload, emailInput: string, 
   });
   if (pending) {
     throw new InvitationError('An invitation is already pending for this email. Use Resend instead.', 409);
-  }
-
-  const role = await Role.findOne({ where: { name: roleName, isSystem: true, organizationId: null } });
-  if (!role) {
-    throw new InvitationError(`${roleName} role not found`, 500);
   }
 
   const { token, tokenHash, expiresAt } = newToken();
@@ -130,11 +144,12 @@ export async function createInvitation(inviter: JwtPayload, emailInput: string, 
 }
 
 export async function listPendingInvitations(organizationId: string, viewerRole: string) {
+  const invitable = await getInvitableRoles({ role: viewerRole as JwtPayload['role'], orgId: organizationId });
   const invitations = await Invitation.findAll({
     where: { organizationId, status: 'PENDING' },
     include: [
       // Managers only see the invitations they could have sent themselves.
-      { model: Role, attributes: ['name'], where: { name: INVITABLE_ROLES[viewerRole] ?? [] } },
+      { model: Role, attributes: ['name'], where: { id: invitable.map((role) => role.id) } },
       { model: User, as: 'inviter', attributes: ['firstName', 'lastName'] },
     ],
     order: [['createdAt', 'DESC']],
@@ -151,7 +166,7 @@ async function findManagedInvitation(inviter: JwtPayload, invitationId: string):
   if (!invitation) {
     throw new InvitationError('Invitation not found', 404);
   }
-  assertCanManage(inviter, invitation.role.name);
+  await findInvitableRole(inviter, invitation.role.name);
   return invitation;
 }
 

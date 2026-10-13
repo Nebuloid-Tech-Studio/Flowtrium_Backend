@@ -81,6 +81,7 @@ export const SYSTEM_ROLES: SystemRoleDef[] = [
   { name: 'Owner', description: 'Full system access' },
   { name: 'Manager', description: 'Can manage projects and team members' },
   { name: 'Employee', description: 'Can view and interact with assigned work' },
+  { name: 'Freelancer', description: 'External contributor with the same access as an Employee' },
 ];
 
 export const ROLE_PERMISSIONS: RolePermissionDef[] = [
@@ -111,4 +112,8 @@ export const ROLE_PERMISSIONS: RolePermissionDef[] = [
   { roleName: 'Employee', permissionKey: 'VIEW_TASKS', accessLevel: 'VIEW' },
   { roleName: 'Employee', permissionKey: 'VIEW_APPROVALS', accessLevel: 'VIEW' },
   { roleName: 'Employee', permissionKey: 'VIEW_FILES', accessLevel: 'VIEW' },
+
+  { roleName: 'Freelancer', permissionKey: 'VIEW_TASKS', accessLevel: 'VIEW' },
+  { roleName: 'Freelancer', permissionKey: 'VIEW_APPROVALS', accessLevel: 'VIEW' },
+  { roleName: 'Freelancer', permissionKey: 'VIEW_FILES', accessLevel: 'VIEW' },
 ];

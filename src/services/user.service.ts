@@ -6,6 +6,10 @@ import { Role } from '../models/role.model';
 import { Department } from '../models/department.model';
 import { reassignWorkAndDeleteUser } from './deletion.service';
 import { Role as RoleEnum, UserQuery } from '../types';
+import { OrganizationSetting } from '../models/organization.model';
+import { generatePasswordResetToken } from './auth.service';
+import { sendPasswordResetEmail } from './email.service';
+import { getAccessBlock } from '../utils/account-status';
 
 const SALT_ROUNDS = 12;
 
@@ -219,38 +223,88 @@ export async function updateUser(
   return result;
 }
 
-export async function deleteUser(organizationId: string, targetId: number, currentUserId: number) {
-  if (targetId === currentUserId) {
-    throw new Error('Cannot delete yourself');
+/**
+ * Who may reset the password of, or delete, whom:
+ * - an Owner: Managers and every staff role (Employee, Freelancer, the organization's own roles);
+ * - a Manager: staff roles only;
+ * - nobody: an Owner or the Super Admin, and nobody themselves.
+ */
+function canManage(actorRole: RoleEnum, targetRoleName: string): boolean {
+  const target = targetRoleName.toLowerCase();
+  if (target === 'superadmin' || target === 'owner') {
+    return false;
   }
+  if (actorRole === RoleEnum.OWNER) {
+    return true;
+  }
+  return actorRole === RoleEnum.MANAGER && target !== 'manager';
+}
 
+async function findManageableUser(
+  organizationId: string,
+  targetId: number,
+  actorId: number,
+  actorRole: RoleEnum,
+  selfMessage: string,
+): Promise<User> {
+  if (targetId === actorId) {
+    throw new Error(selfMessage);
+  }
   const user = await User.findOne({
     where: { id: targetId, ...buildOrgWhere(organizationId) },
+    include: [
+      { model: Role, attributes: ['name'] },
+      { model: OrganizationSetting, attributes: ['status', 'deletionScheduledFor'] },
+    ],
   });
-
-  if (!user) {
+  // A Manager cannot see Owners or other Managers at all, so to them such a user does not exist.
+  const hiddenFromActor = actorRole === RoleEnum.MANAGER && HIDDEN_FROM_MANAGERS.includes(user?.role?.name ?? '');
+  if (!user || hiddenFromActor) {
     throw new Error('User not found');
   }
-
-  const ownerRole = await Role.findOne({
-    where: { name: 'Owner', isSystem: true },
-  });
-
-  if (ownerRole) {
-    const activeOwners = await User.count({
-      where: {
-        organizationId,
-        roleId: ownerRole.id,
-        status: 'ACTIVE',
-      },
-    });
-
-    if (user.roleId === ownerRole.id && activeOwners <= 1) {
-      throw new Error('Cannot delete the last Owner in the organization');
-    }
+  if (!canManage(actorRole, user.role?.name ?? '')) {
+    throw new Error('You cannot manage this user');
   }
+  return user;
+}
+
+export async function deleteUser(organizationId: string, targetId: number, currentUserId: number, actorRole: RoleEnum) {
+  const user = await findManageableUser(organizationId, targetId, currentUserId, actorRole, 'Cannot delete yourself');
 
   // A plain delete would cascade away every project this user created, owns or manages;
-  // their work goes to the Owner performing the deletion instead.
+  // their work goes to the person performing the deletion instead.
   await sequelize.transaction((transaction) => reassignWorkAndDeleteUser(user, currentUserId, transaction));
+}
+
+/** Emails the user a link to choose a new password. Their current password keeps working until they use it. */
+export async function sendUserPasswordReset(
+  organizationId: string,
+  targetId: number,
+  actorId: number,
+  actorRole: RoleEnum,
+): Promise<{ email: string }> {
+  const user = await findManageableUser(organizationId, targetId, actorId, actorRole, 'Use your profile to change your own password');
+  if (getAccessBlock(user)) {
+    throw new Error('This account is deactivated or scheduled for deletion');
+  }
+
+  const token = await generatePasswordResetToken(user.id);
+  try {
+    await sendPasswordResetEmail(user.email, user.firstName, token, user.id);
+  } catch (err) {
+    console.error('Failed to send password reset email:', err);
+    throw new Error('The reset email could not be sent. Please try again later.');
+  }
+  return { email: user.email };
+}
+
+/** Whether `actor` may give a task to `assigneeId`: the same people their assignee list offers. */
+export async function canAssignTo(
+  organizationId: string,
+  actorId: number,
+  actorRole: RoleEnum,
+  assigneeId: number,
+): Promise<boolean> {
+  const allowed = await getAssignableUsers(organizationId, actorId, actorRole);
+  return allowed.some((user) => user.id === assigneeId);
 }
