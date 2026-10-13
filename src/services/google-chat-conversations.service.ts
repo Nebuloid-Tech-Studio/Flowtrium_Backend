@@ -4,6 +4,8 @@ import { ChatMessage, getAuthenticatedChatClient, getValidAccessToken } from './
 import { Op } from 'sequelize';
 import { google } from 'googleapis';
 import { ChatDirectConversation } from '../models/chat-direct-conversation.model';
+import { ChatSpace } from '../models/chat-space.model';
+import { OrganizationChatSpace } from '../models/organization-chat-space.model';
 
 export type ConversationType = 'DIRECT_MESSAGE' | 'GROUP_CHAT' | 'SPACE';
 
@@ -33,8 +35,6 @@ function googleFailure(operation: string, err: unknown, fallback: string): Error
   return new Error(fallback);
 }
 
-type ChatClient = Awaited<ReturnType<typeof getAuthenticatedChatClient>>;
-
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
 type Cache<T> = Map<string, { value: T; expires: number }>;
@@ -63,27 +63,6 @@ export async function getSelfMemberName(orgId: string, userId: number): Promise<
     return me.data.id ? remember(selfCache, key, `users/${me.data.id}`) : null;
   } catch {
     return null;
-  }
-}
-
-const memberNamesCache: Cache<string> = new Map();
-
-// Chats started outside Flowtrium have no name of their own, so they are labelled with the other
-// members' names. Cached, because it costs one Google request per chat.
-async function otherMemberNames(chat: ChatClient, parent: string, self: string | null): Promise<string> {
-  const key = `${parent}:${self}`;
-  const hit = cached(memberNamesCache, key);
-  if (hit !== undefined) return hit;
-  try {
-    const res = await chat.spaces.members.list({ parent, pageSize: 20, showInvited: true });
-    const names = (res.data.memberships ?? [])
-      .filter((m) => m.member?.name !== self)
-      .map((m) => m.member?.displayName)
-      .filter((name): name is string => !!name)
-      .join(', ');
-    return remember(memberNamesCache, key, names);
-  } catch {
-    return '';
   }
 }
 
@@ -129,6 +108,15 @@ async function rememberDirectChat(
   }
 }
 
+/** The spaces that belong to this organization: its company-wide space and those made in Flowtrium. */
+async function organizationSpaceIds(orgId: string): Promise<Set<string>> {
+  const [created, companyWide] = await Promise.all([
+    ChatSpace.findAll({ where: { organizationId: orgId }, attributes: ['spaceId'] }),
+    OrganizationChatSpace.findAll({ where: { organizationId: orgId }, attributes: ['spaceId'] }),
+  ]);
+  return new Set([...created, ...companyWide].map((row) => row.spaceId));
+}
+
 export async function listConversations(
   orgId: string,
   userId: number,
@@ -146,26 +134,25 @@ export async function listConversations(
     throw googleFailure('spaces_list', err, 'Failed to load conversations');
   }
 
-  const [self, directNames] = await Promise.all([
+  const [self, directNames, orgSpaces] = await Promise.all([
     getSelfMemberName(orgId, userId),
     directChatNames(orgId, userId),
+    organizationSpaceIds(orgId),
   ]);
 
-  const resolved = await Promise.all(
-    spaces.map(async (space): Promise<Conversation | null> => {
-      const name = space.name ?? '';
-      const spaceId = name.replace('spaces/', '');
-      const type = (space.spaceType ?? 'SPACE') as ConversationType;
-      const displayName =
-        directNames.get(spaceId) || space.displayName || (await otherMemberNames(chat, name, self));
-      // A chat nobody can be named for would only show as a blank row.
-      return displayName ? { spaceId, type, displayName } : null;
-    }),
-  );
-
-  const conversations = resolved
-    .filter((c): c is Conversation => c !== null)
-    .sort((a, b) => a.displayName.localeCompare(b.displayName));
+  // The person's Google account may hold any number of private conversations. Only the ones
+  // that belong to Flowtrium are shown: personal chats with colleagues, and this organization's spaces.
+  const conversations: Conversation[] = [];
+  for (const space of spaces) {
+    const spaceId = (space.name ?? '').replace('spaces/', '');
+    const colleague = directNames.get(spaceId);
+    if (colleague) {
+      conversations.push({ spaceId, type: 'DIRECT_MESSAGE', displayName: colleague });
+    } else if (orgSpaces.has(spaceId)) {
+      conversations.push({ spaceId, type: 'SPACE', displayName: space.displayName || 'Space' });
+    }
+  }
+  conversations.sort((a, b) => a.displayName.localeCompare(b.displayName));
   return { conversations, self };
 }
 
@@ -258,11 +245,12 @@ export async function createSpace(
         })),
       },
     });
-    return {
-      spaceId: (created.data.name ?? '').replace('spaces/', ''),
-      type: 'SPACE',
-      displayName: name,
-    };
+    const spaceId = (created.data.name ?? '').replace('spaces/', '');
+    await ChatSpace.findOrCreate({
+      where: { organizationId: orgId, spaceId },
+      defaults: { organizationId: orgId, spaceId, createdBy: userId },
+    });
+    return { spaceId, type: 'SPACE', displayName: name };
   } catch (err) {
     if (extractGaxiosDetails(err).httpStatus === 409) {
       throw new Error('A space with this name already exists');

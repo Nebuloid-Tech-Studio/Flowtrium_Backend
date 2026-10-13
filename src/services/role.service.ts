@@ -4,6 +4,7 @@ import { RolePermission } from '../models/role-permission.model';
 import { Permission } from '../models/permission.model';
 import { Module } from '../models/module.model';
 import { User } from '../models/user.model';
+import { Invitation } from '../models/invitation.model';
 import { AccessLevel } from '../types';
 
 interface CreateRoleInput {
@@ -168,9 +169,16 @@ export async function deleteRole(id: number, organizationId: string): Promise<vo
     throw new Error('This role is still assigned to users');
   }
 
+  const pendingInvitations = await Invitation.count({ where: { roleId: id, status: 'PENDING' } });
+  if (pendingInvitations > 0) {
+    throw new Error('This role has pending invitations. Cancel them first.');
+  }
+
   const transaction = await sequelize.transaction();
 
   try {
+    // Finished invitations (accepted or cancelled) are only history and would block the delete.
+    await Invitation.destroy({ where: { roleId: id }, transaction });
     await RolePermission.destroy({ where: { roleId: id }, transaction });
     await Role.destroy({ where: { id }, transaction });
     await transaction.commit();

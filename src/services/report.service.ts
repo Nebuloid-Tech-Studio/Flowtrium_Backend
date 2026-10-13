@@ -3,6 +3,7 @@ import { Task } from '../models/task.model';
 import { TaskStatus } from '../models/task-status.model';
 import { Project } from '../models/project.model';
 import { User } from '../models/user.model';
+import { OrganizationSetting } from '../models/organization.model';
 import { Role } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
 
@@ -34,12 +35,17 @@ export async function getTaskReport(userRole: Role, userId: number, organization
     attributes: ['id', 'title', 'priority', 'deadline', 'projectId', 'assigneeId'],
     include: [
       { model: TaskStatus, as: 'taskStatus', attributes: ['name', 'color', 'isCompleted'] },
-      { model: Project, as: 'project', attributes: ['id', 'name'] },
+      { model: Project, as: 'project', attributes: ['id', 'name'], required: true },
       { model: User, as: 'assignee', attributes: ['id', 'name'] },
     ],
   });
 
-  const today = new Date().toISOString().slice(0, 10);
+  const organization = await OrganizationSetting.findByPk(organizationId, { attributes: ['timezone'] });
+  // "Today" as the organization sees it, not as the server's clock (UTC) does.
+  // The en-CA locale writes dates as YYYY-MM-DD, the same shape as a deadline.
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: organization?.timezone || 'Asia/Kolkata',
+  }).format(new Date());
   const byStatus = new Map<string, Count>();
   const byPriority = new Map<string, Count>();
   const byProject = new Map<string, { id: string; name: string; total: number; completed: number }>();

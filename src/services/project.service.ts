@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { Op, literal, type ProjectionAlias } from 'sequelize';
+import { Op, QueryTypes, literal, type ProjectionAlias } from 'sequelize';
 import sequelize from '../config/database';
 import { Project } from '../models/project.model';
 import { Task } from '../models/task.model';
@@ -141,6 +141,12 @@ async function getProjectManagers(organizationId: string) {
   });
 }
 
+/** Only an active, built-in Owner or Manager can be put in charge of a project. */
+async function isEligibleProjectManager(organizationId: string, userId: number): Promise<boolean> {
+  const managers = await getProjectManagers(organizationId);
+  return managers.some((manager) => manager.id === userId);
+}
+
 export async function getCreateProjectData(
   organizationId: string,
   viewer?: { userId: number; role: RoleEnum },
@@ -245,8 +251,7 @@ export async function createProject(
     managerId = defaults.projectManager.id;
   }
 
-  const manager = await User.findOne({ where: { id: managerId, organizationId } });
-  if (!manager) {
+  if (!(await isEligibleProjectManager(organizationId, managerId))) {
     throw new Error('Manager not found in your organization');
   }
 
@@ -300,6 +305,20 @@ export async function createProject(
   return project;
 }
 
+/**
+ * The projects a staff member (anyone who is not an Owner or Manager) may see: those they are
+ * a member of, and those holding a task assigned to them.
+ */
+async function staffProjectIds(organizationId: string, userId: number): Promise<string[]> {
+  const rows = await sequelize.query<{ projectId: string }>(
+    `SELECT "projectId" FROM "project_members" WHERE "organizationId" = :organizationId AND "userId" = :userId
+     UNION
+     SELECT "projectId" FROM "tasks" WHERE "organizationId" = :organizationId AND "assigneeId" = :userId`,
+    { replacements: { organizationId, userId }, type: QueryTypes.SELECT },
+  );
+  return rows.map((row) => row.projectId);
+}
+
 export async function getProjects(
   currentUserRole: RoleEnum,
   currentUserId: number,
@@ -314,6 +333,8 @@ export async function getProjects(
 
   if (currentUserRole === RoleEnum.MANAGER) {
     where.managerId = currentUserId;
+  } else if (currentUserRole !== RoleEnum.OWNER) {
+    where.id = { [Op.in]: await staffProjectIds(organizationId, currentUserId) };
   }
 
   if (query.search) {
@@ -440,6 +461,12 @@ export async function getProjectById(
   if (currentUserRole === RoleEnum.MANAGER && project.managerId !== currentUserId) {
     throw new Error('Forbidden');
   }
+  if (currentUserRole !== RoleEnum.OWNER && currentUserRole !== RoleEnum.MANAGER) {
+    const visible = await staffProjectIds(organizationId, currentUserId);
+    if (!visible.includes(project.id)) {
+      throw new Error('Project not found');
+    }
+  }
 
   return project;
 }
@@ -467,9 +494,13 @@ export async function updateProject(
     throw new Error('Forbidden');
   }
 
-  if (data.managerId) {
-    const manager = await User.findOne({ where: { id: data.managerId, organizationId } });
-    if (!manager) {
+  if (data.managerId && data.managerId !== project.managerId) {
+    // Handing a project to someone else is the Owner's decision; a Manager cannot give away
+    // (or reassign) the project they run.
+    if (currentUserRole !== RoleEnum.OWNER) {
+      throw new Error('Forbidden');
+    }
+    if (!(await isEligibleProjectManager(organizationId, data.managerId))) {
       throw new Error('Manager not found');
     }
   }

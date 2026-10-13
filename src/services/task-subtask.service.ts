@@ -280,7 +280,8 @@ export async function updateSubtask(
 
   const record = await findSubtask(taskId, subtaskId, organizationId);
 
-  if (data.assigneeId !== undefined && data.assigneeId !== null) {
+  // Keeping the current assignee is always fine; only a new one is checked against the rule.
+  if (data.assigneeId !== undefined && data.assigneeId !== null && data.assigneeId !== record.assigneeId) {
     await assertAssigneeEligible(organizationId, data.assigneeId, userId, userRole);
   }
 

@@ -9,7 +9,7 @@ const router = Router();
 
 router.use(authenticate);
 
-router.get('/tasks', requirePermission('VIEW_TASKS'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+router.get('/tasks', requirePermission('VIEW_REPORTS'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { role, userId, orgId } = req.user!;
     sendSuccess(res, await getTaskReport(role, userId, orgId), 'Report fetched successfully');

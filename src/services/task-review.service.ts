@@ -323,7 +323,9 @@ function computePendingStage(logs: ReviewLog[], stages: ApprovalStage[]): Approv
     if (d.transition === 'SUBMITTED_FOR_REVIEW' || d.transition === 'REJECTED') {
       approved.clear();
     }
-    if (d.transition === 'APPROVED' && typeof d.stage === 'string') {
+    // Only an approval that completed the task counts. A first-step approval from the old
+    // two-step flow completed nothing, so such a task is still waiting for its one sign-off.
+    if (d.transition === 'APPROVED' && typeof d.stage === 'string' && d.completed === true) {
       approved.add(d.stage as ApprovalStage);
     }
   }
@@ -354,6 +356,11 @@ function isOrganizationOwner(ctx: TaskAccessContext): boolean {
   return taskAuthorization.canApproveStage(ctx, 'owner');
 }
 
+/** Nobody signs off their own work. The Owner, as the final authority, is the one exception. */
+function isOwnWork(ctx: TaskAccessContext): boolean {
+  return ctx.isAssignee && !isOrganizationOwner(ctx);
+}
+
 function isUnderReviewStatus(task: Record<string, any>): boolean {
   return (task.taskStatus?.name || '').toLowerCase() === 'under review';
 }
@@ -373,7 +380,7 @@ export function computeApproval(
   let canApprove = false;
   let canReject = false;
   if (pendingStage && inReview) {
-    canApprove = taskAuthorization.canApproveStage(ctx, pendingStage);
+    canApprove = taskAuthorization.canApproveStage(ctx, pendingStage) && !isOwnWork(ctx);
     canReject = canApprove;
   }
   // The Owner outranks every other approver and may send a finished task back for changes.
@@ -685,7 +692,7 @@ export async function approveTask(
   const awaiting = await assertTaskAwaitingApproval(task, logs, workflow);
   const { stages } = awaiting;
 
-  if (!taskAuthorization.canApproveStage(ctx, awaiting.pendingStage)) {
+  if (!taskAuthorization.canApproveStage(ctx, awaiting.pendingStage) || isOwnWork(ctx)) {
     throw new Error('Forbidden');
   }
 
@@ -790,7 +797,7 @@ export async function rejectTask(
     pendingStage = 'owner';
   } else {
     ({ pendingStage } = await assertTaskAwaitingApproval(task, logs, workflow));
-    if (!taskAuthorization.canApproveStage(ctx, pendingStage)) {
+    if (!taskAuthorization.canApproveStage(ctx, pendingStage) || isOwnWork(ctx)) {
       throw new Error('Forbidden');
     }
   }

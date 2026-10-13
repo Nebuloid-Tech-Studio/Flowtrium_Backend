@@ -3,6 +3,35 @@ import { ProjectMember } from '../models/project-member.model';
 import { User } from '../models/user.model';
 import { ProjectMemberRole } from './task-authorization.service';
 import sequelize from '../config/database';
+import { Role } from '../models/role.model';
+import { Role as RoleEnum } from '../types';
+
+export interface MemberActor {
+  userId: number;
+  role: RoleEnum;
+}
+
+const MANAGEMENT_ROLE_NAMES = ['owner', 'manager'];
+// Project roles that let their holder manage the project and approve its tasks.
+const MANAGING_PROJECT_ROLES: string[] = [ProjectMemberRole.OWNER, ProjectMemberRole.MANAGER];
+
+/**
+ * The Owner manages the members of every project; a Manager only of the projects they run.
+ * Having the general "edit projects" permission is not enough on its own.
+ */
+async function assertCanManageMembers(organizationId: string, projectId: string, actor: MemberActor): Promise<void> {
+  const project = await Project.findOne({
+    where: { id: projectId, organizationId },
+    attributes: ['id', 'managerId'],
+  });
+  if (!project) {
+    throw new Error('Project not found');
+  }
+  const runsProject = actor.role === RoleEnum.MANAGER && project.managerId === actor.userId;
+  if (actor.role !== RoleEnum.OWNER && !runsProject) {
+    throw new Error('Forbidden');
+  }
+}
 
 const MEMBER_USER_ATTRIBUTES = ['id', 'name', 'email', 'avatar'];
 
@@ -53,19 +82,29 @@ export async function addProjectMember(
   organizationId: string,
   projectId: string,
   userId: number,
-  roleInProject?: string | null,
+  roleInProject: string | null | undefined,
+  actor: MemberActor,
 ) {
-  await assertProjectInOrganization(organizationId, projectId);
+  await assertCanManageMembers(organizationId, projectId, actor);
 
   const user = await User.findOne({
-    where: { id: userId, organizationId },
+    where: { id: userId, organizationId, status: 'ACTIVE' },
     attributes: MEMBER_USER_ATTRIBUTES,
+    include: [{ model: Role, attributes: ['name'] }],
   });
-  if (!user) {
+  const targetIsManagement = MANAGEMENT_ROLE_NAMES.includes((user?.role?.name ?? '').toLowerCase());
+  // A Manager works with staff only: Owners and other Managers are not theirs to add.
+  const hiddenFromActor = actor.role === RoleEnum.MANAGER && targetIsManagement && userId !== actor.userId;
+  if (!user || hiddenFromActor) {
     throw new Error('User not found in your organization');
   }
 
   const role = roleInProject || ProjectMemberRole.MEMBER;
+  // A managing project role carries approval rights, so only the Owner hands it out,
+  // and only to someone who is an Owner or Manager in the organization.
+  if (MANAGING_PROJECT_ROLES.includes(role) && (actor.role !== RoleEnum.OWNER || !targetIsManagement)) {
+    throw new Error('This person cannot be given a managing role on the project');
+  }
 
   const existing = await ProjectMember.findOne({
     where: { projectId, userId, organizationId },
@@ -97,8 +136,9 @@ export async function removeProjectMember(
   organizationId: string,
   projectId: string,
   userId: number,
+  actor: MemberActor,
 ) {
-  await assertProjectInOrganization(organizationId, projectId);
+  await assertCanManageMembers(organizationId, projectId, actor);
 
   const membership = await ProjectMember.findOne({
     where: { projectId, userId, organizationId },

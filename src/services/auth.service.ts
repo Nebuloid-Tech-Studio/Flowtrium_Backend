@@ -24,7 +24,7 @@ function tokensMatch(a: string, b: string): boolean {
   return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
 }
 
-async function getRoleName(user: User): Promise<string> {
+export async function getRoleName(user: User): Promise<string> {
   const role = await Role.findByPk(user.roleId, { attributes: ['name', 'isSystem', 'organizationId'] });
   if (!role) {
     throw new Error('Role not found');

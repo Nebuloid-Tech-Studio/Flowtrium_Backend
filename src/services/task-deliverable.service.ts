@@ -669,6 +669,11 @@ async function applyDecision(
     throw new Error('Version not found');
   }
 
+  // Nobody decides on a design they uploaded themselves, except the Owner.
+  if (version.uploadedBy === userId && userRole !== Role.OWNER) {
+    throw new Error('Forbidden');
+  }
+
   await assertDecisionAllowed(organizationId, taskId, deliverable, version);
 
   return sequelize.transaction(async (tx: Transaction) => {

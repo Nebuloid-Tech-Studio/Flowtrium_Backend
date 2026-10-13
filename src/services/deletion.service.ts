@@ -82,6 +82,7 @@ export async function purgeOrganization(organizationId: string, actorEmail: stri
     'DELETE FROM "user_google_calendar_credentials" WHERE "organizationId" = :id',
     'DELETE FROM "user_google_chat_credentials" WHERE "organizationId" = :id',
     'DELETE FROM "chat_direct_conversations" WHERE "organizationId" = :id',
+    'DELETE FROM "chat_spaces" WHERE "organizationId" = :id',
     'DELETE FROM "organization_chat_spaces" WHERE "organizationId" = :id',
     'DELETE FROM "organization_integrations" WHERE "organizationId" = :id',
     'DELETE FROM "access_requests" WHERE "organizationId" = :id OR "email" IN (SELECT "email" FROM "users" WHERE "organizationId" = :id)',

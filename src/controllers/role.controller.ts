@@ -104,7 +104,7 @@ export async function deleteRole(req: AuthRequest, res: Response, next: NextFunc
       sendError(res, err.message, 403);
       return;
     }
-    if (err instanceof Error && err.message === 'This role is still assigned to users') {
+    if (err instanceof Error && (err.message === 'This role is still assigned to users' || err.message === 'This role has pending invitations. Cancel them first.')) {
       sendError(res, err.message, 409);
       return;
     }

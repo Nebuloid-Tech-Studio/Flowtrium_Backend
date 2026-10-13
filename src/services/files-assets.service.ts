@@ -126,8 +126,9 @@ export async function listFilesAssets(
   }
 
   // Step 2: Build WHERE clauses for each source table
-  const attWhere: string[] = ['ta."organizationId" = :orgId'];
-  const verWhere: string[] = ['tdv."organizationId" = :orgId'];
+  // A deleted project is only hidden in the database, so its files are left out explicitly.
+  const attWhere: string[] = ['ta."organizationId" = :orgId', 'p."deletedAt" IS NULL'];
+  const verWhere: string[] = ['tdv."organizationId" = :orgId', 'p."deletedAt" IS NULL'];
   const replacements: Record<string, unknown> = { orgId: organizationId };
 
   if (matchingTaskIds) {
@@ -695,8 +696,10 @@ export async function listFilesForTask(
     nest: true,
   });
 
+  // The task's project comes back empty when that project was deleted.
   const visible =
     !!task &&
+    !!(task as any).project?.id &&
     (seesWholeProject(scope, (task as any).projectId) || (task as any).assigneeId === scope?.userId);
   if (!task || !visible) {
     throw new Error('Task not found');

@@ -43,7 +43,7 @@ export async function listActivityLogs(
         attributes: ['id', 'title'],
         required: true,
         where: taskWhere,
-        include: [{ model: Project, attributes: ['id', 'name'] }],
+        include: [{ model: Project, attributes: ['id', 'name'], required: true }],
       },
       { model: User, attributes: ['id', 'name'] },
     ],

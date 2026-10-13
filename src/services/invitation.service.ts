@@ -7,7 +7,7 @@ import { OrganizationSetting } from '../models/organization.model';
 import { Role } from '../models/role.model';
 import { User } from '../models/user.model';
 import { JwtPayload, TokenResponse } from '../types';
-import { issueTokens } from './auth.service';
+import { getRoleName, issueTokens } from './auth.service';
 import { sendInvitationEmail } from './email.service';
 import { generateEmployeeCode } from './user.service';
 
@@ -274,6 +274,5 @@ export async function acceptInvitation(data: {
     );
   });
 
-  const role = await Role.findByPk(user.roleId, { attributes: ['name'] });
-  return issueTokens(user, (role?.name ?? '').toUpperCase());
+  return issueTokens(user, await getRoleName(user));
 }
