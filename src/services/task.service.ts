@@ -18,6 +18,8 @@ import { createActivityLog, ensureTaskMember, resolveTaskStatus } from './task-a
 import * as taskReviewService from './task-review.service';
 import { canAssignTo } from './user.service';
 import { effectiveTaskProgress } from './task-progress.service';
+import { notifyTaskAssigned } from './task-notifications.service';
+
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -466,8 +468,6 @@ export async function createTask(
     const assignee = await User.findOne({
       where: { id: data.assigneeId, organizationId, status: 'ACTIVE' },
     });
-    // A Manager's list of people does not include Owners or other Managers, so the server
-    // refuses them as assignees too, whatever the request says.
     if (!assignee || !(await canAssignTo(organizationId, userId, userRole, data.assigneeId))) {
       throw new Error('Assignee not found in your organization');
     }
@@ -475,7 +475,7 @@ export async function createTask(
 
   const statusId = await resolveTaskStatus(organizationId, data.statusId);
 
-  return sequelize.transaction(async (t: Transaction) => {
+  const created = await sequelize.transaction(async (t: Transaction) => {
     const task = await Task.create(
       {
         organizationId,
@@ -507,6 +507,12 @@ export async function createTask(
 
     return task;
   });
+
+  // Sent once the task is saved, so the notification can find it.
+  if (data.assigneeId) {
+    void notifyTaskAssigned(organizationId, created.id, data.assigneeId, userId);
+  }
+  return created;
 }
 
 export async function updateTask(
@@ -532,7 +538,6 @@ export async function updateTask(
     const assignee = await User.findOne({
       where: { id: data.assigneeId, organizationId, status: 'ACTIVE' },
     });
-    // Keeping the current assignee is always fine; only a new one is checked against the rule.
     const changed = data.assigneeId !== task.assigneeId;
     if (!assignee || (changed && !(await canAssignTo(organizationId, userId, userRole, data.assigneeId)))) {
       throw new Error('Assignee not found in your organization');
@@ -587,6 +592,9 @@ export async function updateTask(
         { field: 'assigneeId', old: task.assigneeId, new: data.assigneeId },
         t,
       );
+      if (data.assigneeId !== null) {
+        void notifyTaskAssigned(organizationId, task.id, data.assigneeId, userId);
+      }
     }
     if (data.estimatedHours !== undefined && data.estimatedHours !== task.estimatedHours) {
       fieldChanges.push({ field: 'estimatedHours', old: task.estimatedHours, new: data.estimatedHours });

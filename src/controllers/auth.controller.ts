@@ -107,8 +107,8 @@ export async function setPassword(req: Request, res: Response, next: NextFunctio
       return;
     }
 
-    if (password.length < 8) {
-      sendError(res, 'Password must be at least 8 characters', 400);
+    if (typeof password !== 'string' || !authService.PASSWORD_RULE.test(password)) {
+      sendError(res, authService.PASSWORD_RULE_MESSAGE, 400);
       return;
     }
 
@@ -180,6 +180,48 @@ export async function getCurrentUser(req: AuthRequest, res: Response, next: Next
 
     sendSuccess(res, { ...user.toJSON(), permissions }, 'User retrieved successfully', 200);
   } catch (err) {
+    next(err);
+  }
+}
+
+
+export async function forgotPassword(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const email = req.body?.email;
+    if (typeof email !== 'string' || !email.trim() || email.length > 255) {
+      sendError(res, 'Email is required', 400);
+      return;
+    }
+    await authService.requestPasswordReset(email);
+    sendSuccess(res, null, 'If an account exists for that email, a reset link has been sent.', 200);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function changePassword(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { currentPassword, newPassword } = req.body ?? {};
+    if (typeof currentPassword !== 'string' || typeof newPassword !== 'string') {
+      sendError(res, 'Current and new password are required', 400);
+      return;
+    }
+    const tokens = await authService.changePassword(req.user!.userId, currentPassword, newPassword);
+    sendSuccess(res, tokens, 'Password changed successfully', 200);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '';
+    if (
+      message === 'Current password is incorrect' ||
+      message.startsWith('Password must be') ||
+      message.startsWith('New password must be')
+    ) {
+      sendError(res, message, 400);
+      return;
+    }
+    if (message === 'User not found') {
+      sendError(res, message, 404);
+      return;
+    }
     next(err);
   }
 }

@@ -22,6 +22,8 @@ import googleChatRoutes from './google-chat.routes';
 import googleCalendarRoutes from './google-calendar.routes';
 import activityLogRoutes from './activity-log.routes';
 import reportRoutes from './report.routes';
+import notificationRoutes from './notification.routes';
+
 
 
 const router = Router();
@@ -48,6 +50,7 @@ router.use('/closure', closureRoutes);
 router.use('/invitations', invitationRoutes);
 router.use('/activity-logs', activityLogRoutes);
 router.use('/reports', reportRoutes);
+router.use('/notifications', notificationRoutes);
 router.use('/', taskRoutes);
 
 export default router;

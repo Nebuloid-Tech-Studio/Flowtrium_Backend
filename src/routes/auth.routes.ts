@@ -16,6 +16,12 @@ const superAdminLimit = rateLimit({
   max: 5,
   message: 'Too many attempts. Please wait 15 minutes and try again.',
 });
+const resetRequestLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  message: 'Too many reset requests. Please wait 15 minutes and try again.',
+});
+
 
 router.post('/signin', credentialLimit, authController.signin);
 router.post('/superadmin-signin', superAdminLimit, authController.superAdminSignin);
@@ -24,5 +30,7 @@ router.post('/logout', authenticate, authController.logout);
 router.post('/set-password', credentialLimit, authController.setPassword);
 router.get('/me', authenticate, authController.getCurrentUser);
 router.put('/profile', authenticate, authController.updateProfile);
+router.post('/forgot-password', resetRequestLimit, authController.forgotPassword);
+router.post('/change-password', authenticate, credentialLimit, authController.changePassword);
 
 export default router;

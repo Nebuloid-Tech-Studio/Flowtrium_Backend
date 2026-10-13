@@ -83,6 +83,7 @@ export async function purgeOrganization(organizationId: string, actorEmail: stri
     'DELETE FROM "user_google_chat_credentials" WHERE "organizationId" = :id',
     'DELETE FROM "chat_direct_conversations" WHERE "organizationId" = :id',
     'DELETE FROM "chat_spaces" WHERE "organizationId" = :id',
+    'DELETE FROM "notifications" WHERE "organizationId" = :id',
     'DELETE FROM "organization_chat_spaces" WHERE "organizationId" = :id',
     'DELETE FROM "organization_integrations" WHERE "organizationId" = :id',
     'DELETE FROM "access_requests" WHERE "organizationId" = :id OR "email" IN (SELECT "email" FROM "users" WHERE "organizationId" = :id)',
@@ -130,6 +131,8 @@ export async function reassignWorkAndDeleteUser(user: User, heirId: number, tran
   await run('DELETE FROM "user_google_calendar_credentials" WHERE "userId" = :from');
   await run('DELETE FROM "user_google_chat_credentials" WHERE "userId" = :from');
   await run('DELETE FROM "chat_direct_conversations" WHERE "userLowId" = :from OR "userHighId" = :from');
+  await run('DELETE FROM "notifications" WHERE "userId" = :from');
+  await run('UPDATE "notifications" SET "actorId" = NULL WHERE "actorId" = :from');
   await run('DELETE FROM "access_requests" WHERE "email" = :email');
   await run('DELETE FROM "users" WHERE "id" = :from');
 }

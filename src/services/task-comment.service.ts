@@ -1,3 +1,4 @@
+import { notifyCommentAdded } from './task-notifications.service';
 import { Transaction } from 'sequelize';
 import sequelize from '../config/database';
 import { TaskComment } from '../models/task-comment.model';
@@ -57,6 +58,7 @@ export async function addComment(
       tx,
     );
 
+    void notifyCommentAdded(organizationId, taskId, userId, comment);
     return record;
   });
 }

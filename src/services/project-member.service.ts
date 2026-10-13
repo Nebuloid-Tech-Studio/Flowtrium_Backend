@@ -3,6 +3,7 @@ import { ProjectMember } from '../models/project-member.model';
 import { User } from '../models/user.model';
 import { ProjectMemberRole } from './task-authorization.service';
 import sequelize from '../config/database';
+import { notifyAddedToProject } from './task-notifications.service';
 import { Role } from '../models/role.model';
 import { Role as RoleEnum } from '../types';
 
@@ -124,6 +125,8 @@ export async function addProjectMember(
       { transaction: t },
     );
   });
+
+  void notifyAddedToProject(organizationId, projectId, userId, actor.userId);
 
   const full = await ProjectMember.findByPk(member.id, {
     include: [{ model: User, as: 'user', attributes: MEMBER_USER_ATTRIBUTES }],

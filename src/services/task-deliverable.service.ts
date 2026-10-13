@@ -1,3 +1,4 @@
+import { notifyDesignDecision } from './task-notifications.service';
 import { Op, Transaction, QueryTypes } from 'sequelize';
 import path from 'path';
 import sequelize from '../config/database';
@@ -709,6 +710,7 @@ async function applyDecision(
       tx,
     );
 
+    void notifyDesignDecision(organizationId, taskId, userId, version.uploadedBy, nextStatus, comment);
     return version;
   }).then((saved) => loadVersion(organizationId, deliverableId, saved.id)).then(
     (saved) => toVersionJson(saved, taskId) as Record<string, unknown>,

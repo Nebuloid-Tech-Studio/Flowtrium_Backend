@@ -10,6 +10,8 @@ import { syncSuperAdmin } from '../bootstrap';
 import { ClosureScope, JwtPayload, TokenResponse, Role as RoleEnum } from '../types';
 import { OrganizationSetting } from '../models/organization.model';
 import { getAccessBlock, getClosureScope } from '../utils/account-status';
+import { sendPasswordResetEmail } from './email.service';
+
 
 const SALT_ROUNDS = 12;
 const TOKEN_EXPIRY_HOURS = 24;
@@ -279,4 +281,64 @@ export async function updateProfile(userId: number, data: { name?: string; email
 
 export async function logout(userId: number): Promise<void> {
   await User.update({ refreshToken: null }, { where: { id: userId } });
+}
+
+export const PASSWORD_RULE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,128}$/;
+export const PASSWORD_RULE_MESSAGE = 'Password must be 8-128 characters with uppercase, lowercase, and a number';
+const RESET_RESEND_WAIT_MS = 2 * 60 * 1000;
+
+
+export async function requestPasswordReset(email: string): Promise<void> {
+  if (isSuperAdminLogin(email)) {
+    return;
+  }
+  const user = await User.findOne({
+    where: sequelize.where(sequelize.fn('LOWER', sequelize.col('User.email')), email.trim().toLowerCase()),
+    include: [{ model: OrganizationSetting, attributes: ['status', 'deletionScheduledFor'] }],
+  });
+  if (!user || getAccessBlock(user)) {
+    return;
+  }
+
+  // A link was sent moments ago: asking again would only invalidate it and send another email.
+  const lastSentAt = user.passwordResetToken && user.tokenExpiresAt
+    ? user.tokenExpiresAt.getTime() - TOKEN_EXPIRY_HOURS * 60 * 60 * 1000
+    : 0;
+  if (Date.now() - lastSentAt < RESET_RESEND_WAIT_MS) {
+    return;
+  }
+
+  const token = await generatePasswordResetToken(user.id);
+  // Sent in the background, so the answer takes the same time whether or not the account exists.
+  void sendPasswordResetEmail(user.email, user.firstName, token, user.id).catch((err) => {
+    console.error('Failed to send password reset email:', err);
+  });
+}
+
+export async function changePassword(
+  userId: number,
+  currentPassword: string,
+  newPassword: string,
+): Promise<TokenResponse> {
+  const user = await User.findByPk(userId);
+  if (!user || !user.password) {
+    throw new Error('User not found');
+  }
+  if (!(await bcrypt.compare(currentPassword, user.password))) {
+    throw new Error('Current password is incorrect');
+  }
+  if (!PASSWORD_RULE.test(newPassword)) {
+    throw new Error(PASSWORD_RULE_MESSAGE);
+  }
+  if (await bcrypt.compare(newPassword, user.password)) {
+    throw new Error('New password must be different from the current one');
+  }
+
+  await user.update({
+    password: await bcrypt.hash(newPassword, SALT_ROUNDS),
+    passwordResetToken: null,
+    tokenExpiresAt: null,
+  });
+
+  return issueTokens(user, await getRoleName(user));
 }

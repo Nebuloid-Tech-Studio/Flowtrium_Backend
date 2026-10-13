@@ -49,6 +49,8 @@ async function start(): Promise<void> {
 
     const { startDeletionJob } = await import('./jobs/deletion.job');
     startDeletionJob();
+    const { startReminderJob } = await import('./jobs/reminder.job');
+    startReminderJob();
 
     console.log('Models synchronized');
 

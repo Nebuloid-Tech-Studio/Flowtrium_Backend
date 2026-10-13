@@ -25,6 +25,7 @@ import {
 import { getRequiredDeliverableApprovalState } from './task-deliverable.service';
 import { DeliverableApprovalGateError } from '../utils/task-service-error';
 import { getStorageProvider } from './storage.service';
+import { notifyReviewRequested, notifyTaskDecision } from './task-notifications.service';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -641,6 +642,7 @@ export async function submitForReview(
     );
   });
 
+  void notifyReviewRequested(organizationId, taskId, userId);
   return getTaskReviewPage(userRole, userId, organizationId, taskId);
 }
 
@@ -770,6 +772,7 @@ export async function approveTask(
     }
   });
 
+  if (finalApproval) void notifyTaskDecision(organizationId, taskId, userId, 'APPROVED');
   return getTaskReviewPage(userRole, userId, organizationId, taskId);
 }
 
@@ -832,5 +835,6 @@ export async function rejectTask(
     );
   });
 
+  void notifyTaskDecision(organizationId, taskId, userId, reopened ? 'REOPENED' : 'REJECTED', reason);
   return getTaskReviewPage(userRole, userId, organizationId, taskId);
 }
