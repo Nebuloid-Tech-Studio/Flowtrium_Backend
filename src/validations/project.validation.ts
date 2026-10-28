@@ -58,6 +58,11 @@ export const createProjectValidation = [
 ];
 
 export const updateProjectValidation = [
+  body('status')
+    .optional()
+    .isIn(['DRAFT', 'ACTIVE', 'ON_HOLD', 'DELAYED', 'COMPLETED', 'ARCHIVED'])
+    .withMessage('Status must be one of: Draft, Active, On hold, Delayed, Completed, Archived'),
+
   body('name')
     .optional()
     .trim()

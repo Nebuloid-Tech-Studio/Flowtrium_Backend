@@ -46,6 +46,7 @@ interface CreateProjectInput {
 }
 
 interface UpdateProjectInput {
+  status?: ProjectStatusEnum;
   name?: string;
   description?: string;
   priority?: ProjectPriority;
@@ -374,7 +375,7 @@ export async function getProjects(
 
   if (query.archived === true) {
     where.archivedAt = { [Op.ne]: null };
-  } else if (query.archived === false) {
+  } else {
     where.archivedAt = null;
   }
 
@@ -505,7 +506,20 @@ export async function updateProject(
     }
   }
 
-  await project.update({ ...data, updatedBy: currentUserId });
+  // Archiving stamps who did it and when; restoring clears those stamps again.
+  const { status, ...rest } = data;
+  const statusChanges: Record<string, unknown> = {};
+  if (status !== undefined) {
+    statusChanges.status = status;
+    if (status === ProjectStatusEnum.ARCHIVED) {
+      statusChanges.archivedAt = new Date();
+      statusChanges.archivedBy = currentUserId;
+    } else if (project.status === ProjectStatusEnum.ARCHIVED) {
+      statusChanges.archivedAt = null;
+      statusChanges.archivedBy = null;
+    }
+  }
+  await project.update({ ...rest, ...statusChanges, updatedBy: currentUserId });
   return project;
 }
 

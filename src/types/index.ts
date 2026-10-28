@@ -75,10 +75,12 @@ export interface TokenResponse {
 }
 
 export enum ProjectStatus {
+  DRAFT = 'DRAFT',
   ACTIVE = 'ACTIVE',
   ON_HOLD = 'ON_HOLD',
   DELAYED = 'DELAYED',
   COMPLETED = 'COMPLETED',
+  ARCHIVED = 'ARCHIVED',
 }
 
 export enum ProjectPriority {
