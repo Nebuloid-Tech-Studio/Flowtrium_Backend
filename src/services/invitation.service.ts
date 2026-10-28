@@ -36,7 +36,11 @@ export async function getInvitableRoles(inviter: Inviter): Promise<Role[]> {
     order: [['isSystem', 'DESC'], ['id', 'ASC']],
   });
   const blocked = isOwner ? ['superadmin', 'owner'] : ['superadmin', 'owner', 'manager'];
-  return roles.filter((role) => !blocked.includes(role.name.toLowerCase()));
+  // Old per-organization copies of the built-in roles are not offered; their holders are moved to the shared roles.
+  const legacy = ['owner', 'manager', 'employee', 'admin'];
+  return roles.filter(
+    (role) => !blocked.includes(role.name.toLowerCase()) && (role.isSystem || !legacy.includes(role.name.toLowerCase())),
+  );
 }
 
 export class InvitationError extends Error {
