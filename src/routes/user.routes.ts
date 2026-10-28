@@ -28,6 +28,7 @@ router.get(
   userController.getUsers,
 );
 router.get('/assignable', authenticate, userController.getAssignableUsers);
+router.get('/role-options', authenticate, authorize(Role.OWNER, Role.MANAGER), userController.getRoleOptions);
 
 router.get(
   '/:id',

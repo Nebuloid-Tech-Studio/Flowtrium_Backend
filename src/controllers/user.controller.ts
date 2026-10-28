@@ -119,3 +119,11 @@ export async function sendPasswordReset(req: AuthRequest, res: Response, next: N
     next(err);
   }
 }
+
+export async function getRoleOptions(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    sendSuccess(res, { roles: await userService.getRoleOptions(req.user!.orgId) }, 'Role options fetched');
+  } catch (err) {
+    next(err);
+  }
+}

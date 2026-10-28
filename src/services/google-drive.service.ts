@@ -250,6 +250,23 @@ export async function getValidAccessToken(orgId: string): Promise<string> {
   return refreshAccessToken(orgId, integration);
 }
 
+/**
+ * Asks Google whether the organization's Drive connection still works. A connection Google has
+ * revoked is marked as needing attention (refreshAccessToken does that), instead of looking fine
+ * until the next upload fails.
+ */
+export async function checkConnection(orgId: string): Promise<void> {
+  const integration = await getIntegration(orgId);
+  if (!integration || integration.status !== IntegrationStatus.CONNECTED || !integration.encryptedRefreshToken) {
+    return;
+  }
+  try {
+    await refreshAccessToken(orgId, integration);
+  } catch {
+    // Already recorded on the integration when Google rejected it; nothing more to do here.
+  }
+}
+
 export async function getAuthenticatedDriveClient(orgId: string) {
   const accessToken = await getValidAccessToken(orgId);
   const oauth2Client = getOAuth2Client();

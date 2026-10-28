@@ -308,3 +308,25 @@ export async function canAssignTo(
   const allowed = await getAssignableUsers(organizationId, actorId, actorRole);
   return allowed.some((user) => user.id === assigneeId);
 }
+
+// Copies of the built-in roles that older versions created inside each organization. They are
+// never offered in filters; their holders are moved onto the shared roles.
+const LEGACY_ROLE_NAMES = ['owner', 'manager', 'employee', 'admin', 'superadmin'];
+
+/** The roles this organization's user list can be filtered by, with their ids. */
+export async function getRoleOptions(organizationId: string): Promise<{ id: number; name: string }[]> {
+  const roles = await Role.findAll({
+    where: {
+      [Op.or]: [
+        { isSystem: true, organizationId: null, name: { [Op.in]: ['Owner', 'Manager', 'Employee', 'Freelancer'] } },
+        { isSystem: false, organizationId },
+      ],
+    },
+    attributes: ['id', 'name', 'isSystem', 'organizationId'],
+    order: [['name', 'ASC']],
+  });
+  return roles
+    // The shared roles always stay; only an organization's own copies of the old names are hidden.
+    .filter((role) => (role.isSystem && role.organizationId === null) || !LEGACY_ROLE_NAMES.includes(role.name.toLowerCase()))
+    .map((role) => ({ id: role.id, name: role.name }));
+}

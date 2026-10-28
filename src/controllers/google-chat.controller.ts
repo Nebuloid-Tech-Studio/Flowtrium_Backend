@@ -128,6 +128,7 @@ export async function status(req: AuthRequest, res: Response, next: NextFunction
   try {
     const orgId = req.user!.orgId;
     const userId = req.user!.userId;
+    await googleChatService.checkCredential(orgId, userId);
     const credential = await googleChatService.getUserCredential(orgId, userId);
 
     if (!credential) {

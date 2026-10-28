@@ -325,7 +325,12 @@ export async function sendConversationMessage(
     // Being able to read but not post means Google still treats this person as invited. Google only
     // lets the invitation be accepted in Google Chat itself, not through the API.
     if (extractGaxiosDetails(err).httpStatus === 403) {
-      throw new Error(CHAT_REQUEST_PENDING);
+      const isPersonal = (await ChatDirectConversation.count({ where: { organizationId: orgId, spaceId } })) > 0;
+      throw new Error(
+        isPersonal
+          ? CHAT_REQUEST_PENDING
+          : "You can't post in this conversation. Ask someone in it to add you.",
+      );
     }
     throw googleFailure('conversation_messages_create', err, 'Failed to send the message');
   }

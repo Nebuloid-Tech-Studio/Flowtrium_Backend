@@ -107,6 +107,7 @@ export async function callback(req: AuthRequest, res: Response, next: NextFuncti
 export async function status(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const orgId = req.user!.orgId;
+    await googleDriveService.checkConnection(orgId);
     const integration = await googleDriveService.getIntegration(orgId);
 
     if (!integration) {

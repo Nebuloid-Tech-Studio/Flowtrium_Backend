@@ -245,6 +245,18 @@ export async function persistCredential(
   return credential;
 }
 
+export async function checkCredential(orgId: string, userId: number): Promise<void> {
+  const credential = await getUserCredential(orgId, userId);
+  if (!credential || credential.status !== 'CONNECTED' || !credential.encryptedRefreshToken) {
+    return;
+  }
+  try {
+    await refreshAccessToken(orgId, userId, credential);
+  } catch {
+    // Google rejected it: refreshAccessToken has already recorded that the connection needs attention.
+  }
+}
+
 export async function getUserCredential(orgId: string, userId: number): Promise<UserGoogleChatCredential | null> {
   return UserGoogleChatCredential.findOne({
     where: { organizationId: orgId, userId },
