@@ -44,6 +44,8 @@ const NOT_FOUND = new Set([
 
 const BAD_REQUEST = new Set([
   'Cannot submit a completed task for review',
+  'Only the Owner can mark a task Completed directly. Submit it for review instead.',
+  'Use "Submit for review" or "Ask for revision" to move a task into review.',
   'Task is already under review',
   'Task is already completed',
   'Task is not submitted for review',

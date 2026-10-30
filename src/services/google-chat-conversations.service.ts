@@ -1,6 +1,7 @@
 import { User } from '../models/user.model';
 import { extractGaxiosDetails, logGoogleApiError } from './google-drive.service';
-import { ChatMessage, getAuthenticatedChatClient, getValidAccessToken } from './google-chat.service';
+import { ChatAttachment, ChatMessage, getAuthenticatedChatClient, getValidAccessToken } from './google-chat.service';
+import { Readable } from 'stream';
 import { Op } from 'sequelize';
 import { google } from 'googleapis';
 import { ChatDirectConversation } from '../models/chat-direct-conversation.model';
@@ -18,6 +19,9 @@ export interface Conversation {
 export const CHAT_REQUEST_PENDING =
   'You have not accepted this chat yet. Open Google Chat, accept the request from this person, then reply here.';
 
+export const CHAT_PERMISSIONS_MISSING =
+  "Google Chat permissions are missing. Disconnect Google Chat, connect it again, and tick every box on Google's permission screen.";
+
 const SPACE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 function spaceName(spaceId: string): string {
@@ -30,7 +34,13 @@ function spaceName(spaceId: string): string {
 function googleFailure(operation: string, err: unknown, fallback: string): Error {
   const httpStatus = extractGaxiosDetails(err).httpStatus as number | undefined;
   if (httpStatus === 404) return new Error('Conversation not found.');
-  if (httpStatus === 403) return new Error('You do not have access to this conversation.');
+  if (httpStatus === 403) {
+    const body = extractGaxiosDetails(err).googleErrorBody as { details?: Array<{ reason?: string }> } | undefined;
+    if (body?.details?.some((d) => d.reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT')) {
+      return new Error(CHAT_PERMISSIONS_MISSING);
+    }
+    return new Error('You do not have access to this conversation.');
+  }
   logGoogleApiError(`[GoogleChat] ${operation}`, err);
   return new Error(fallback);
 }
@@ -265,7 +275,25 @@ type RawMessage = {
   createTime?: string | null;
   lastUpdateTime?: string | null;
   thread?: { name?: string | null } | null;
+  attachment?: Array<{
+    name?: string | null;
+    contentName?: string | null;
+    contentType?: string | null;
+    attachmentDataRef?: { resourceName?: string | null } | null;
+    driveDataRef?: { driveFileId?: string | null } | null;
+  }> | null;
 };
+
+function toAttachments(raw: RawMessage['attachment']): ChatAttachment[] | undefined {
+  if (!raw || raw.length === 0) return undefined;
+  return raw.map((a) => ({
+    name: a.name ?? '',
+    contentName: a.contentName ?? 'File',
+    contentType: a.contentType ?? 'application/octet-stream',
+    resourceName: a.attachmentDataRef?.resourceName ?? undefined,
+    driveFileId: a.driveDataRef?.driveFileId ?? undefined,
+  }));
+}
 
 function toChatMessage(msg: RawMessage): ChatMessage {
   return {
@@ -275,6 +303,7 @@ function toChatMessage(msg: RawMessage): ChatMessage {
     createTime: msg.createTime ?? '',
     lastUpdateTime: msg.lastUpdateTime ?? undefined,
     thread: msg.thread ? { name: msg.thread.name ?? '' } : undefined,
+    attachments: toAttachments(msg.attachment),
   };
 }
 
@@ -303,14 +332,22 @@ export async function listConversationMessages(
   }
 }
 
+export interface ChatFileUpload {
+  originalname: string;
+  mimetype: string;
+  buffer: Buffer;
+}
+
+/** Sends text, a file, or both. The file is uploaded to Google Chat, so it lives in Google like any Chat attachment. */
 export async function sendConversationMessage(
   orgId: string,
   userId: number,
   spaceId: string,
   text: string,
+  file?: ChatFileUpload,
 ): Promise<ChatMessage> {
   const trimmed = text.trim();
-  if (!trimmed) {
+  if (!trimmed && !file) {
     throw new Error('Message text cannot be empty');
   }
   if (trimmed.length > 40000) {
@@ -319,7 +356,18 @@ export async function sendConversationMessage(
   const parent = spaceName(spaceId);
   const chat = await getAuthenticatedChatClient(orgId, userId);
   try {
-    const res = await chat.spaces.messages.create({ parent, requestBody: { text: trimmed } });
+    const requestBody: { text?: string; attachment?: Array<{ attachmentDataRef: unknown }> } = {};
+    if (trimmed) requestBody.text = trimmed;
+    if (file) {
+      const uploaded = await chat.media.upload({
+        parent,
+        requestBody: { filename: file.originalname },
+        media: { mimeType: file.mimetype || 'application/octet-stream', body: Readable.from(file.buffer) },
+      });
+      if (!uploaded.data.attachmentDataRef) throw new Error('Google Chat did not accept the file');
+      requestBody.attachment = [{ attachmentDataRef: uploaded.data.attachmentDataRef }];
+    }
+    const res = await chat.spaces.messages.create({ parent, requestBody: requestBody as never });
     return toChatMessage(res.data);
   } catch (err) {
     // Being able to read but not post means Google still treats this person as invited. Google only
@@ -333,6 +381,29 @@ export async function sendConversationMessage(
       );
     }
     throw googleFailure('conversation_messages_create', err, 'Failed to send the message');
+  }
+}
+
+/**
+ * Streams a file uploaded to a Chat message. Google checks the person's own access, so they only
+ * get files from conversations they are in.
+ */
+export async function downloadAttachment(
+  orgId: string,
+  userId: number,
+  spaceId: string,
+  resourceName: string,
+): Promise<Readable> {
+  spaceName(spaceId);
+  if (!resourceName || resourceName.length > 4000) {
+    throw new Error('Invalid attachment');
+  }
+  const chat = await getAuthenticatedChatClient(orgId, userId);
+  try {
+    const res = await chat.media.download({ resourceName, alt: 'media' }, { responseType: 'stream' });
+    return res.data as unknown as Readable;
+  } catch (err) {
+    throw googleFailure('attachment_download', err, 'The file could not be downloaded');
   }
 }
 

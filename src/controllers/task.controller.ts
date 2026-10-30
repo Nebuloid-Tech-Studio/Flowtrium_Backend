@@ -132,6 +132,13 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
       sendError(res, err.message, 403);
       return;
     }
+    if (
+      err instanceof Error &&
+      (err.message === taskService.STATUS_COMPLETE_BLOCKED || err.message === taskService.STATUS_REVIEW_BLOCKED)
+    ) {
+      sendError(res, err.message, 400);
+      return;
+    }
     if (err instanceof Error && (err.message === 'Department not found in your organization' || err.message === 'Assignee not found in your organization' || err.message === 'Task status not found in your organization')) {
       sendError(res, err.message, 404);
       return;

@@ -10,6 +10,15 @@ const SCOPES = ['https://www.googleapis.com/auth/drive.file'];
 const FLOWTRIUM_FOLDER_NAME = 'Flowtrium';
 const TOKEN_SAFETY_BUFFER_MS = 5 * 60 * 1000;
 
+/**
+ * The Drive permissions a connection lacks. Google's consent screen lets people untick boxes;
+ * a connection without them looks connected while every action is refused.
+ */
+export function missingScopes(scopes: string[] | string | null | undefined): string[] {
+  const granted = new Set(Array.isArray(scopes) ? scopes : (scopes ?? '').split(' ').filter(Boolean));
+  return SCOPES.filter((s) => !granted.has(s));
+}
+
 export function extractGaxiosDetails(err: unknown): Record<string, unknown> {
   if (!err || typeof err !== 'object') return {};
   const e = err as Record<string, unknown>;

@@ -202,19 +202,19 @@ export class TaskAuthorizationService {
   }
 
   public canEditTask(ctx: TaskAccessContext): boolean {
-    return this.isOrgAdmin(ctx) || this.isManager(ctx);
+    return this.managesTask(ctx);
   }
 
   public canDeleteTask(ctx: TaskAccessContext): boolean {
-    return this.isOrgAdmin(ctx) || this.isManager(ctx);
+    return this.managesTask(ctx);
   }
 
   public canAssignTask(ctx: TaskAccessContext): boolean {
-    return this.isOrgAdmin(ctx) || this.isManager(ctx);
+    return this.managesTask(ctx);
   }
 
   public canManageMembers(ctx: TaskAccessContext): boolean {
-    return this.isOrgAdmin(ctx) || this.isManager(ctx);
+    return this.managesTask(ctx);
   }
 
   public canChangeStatus(ctx: TaskAccessContext): boolean {
@@ -251,7 +251,7 @@ export class TaskAuthorizationService {
   }
 
   public canManageSubtasks(ctx: TaskAccessContext): boolean {
-    return this.isOrgAdmin(ctx) || this.isManager(ctx);
+    return this.managesTask(ctx);
   }
 
   public canUpdateSubtask(ctx: TaskAccessContext): boolean {
@@ -269,6 +269,18 @@ export class TaskAuthorizationService {
       canChangeStatus: this.canChangeStatus(ctx),
       canUpdateProgress: this.canUpdateProgress(ctx),
     };
+  }
+
+  /**
+   * Who controls a task (its details, deadline, assignee, deletion, subtasks and design decisions):
+   * the Owner always; a project manager only when the task is not assigned to them. A manager who
+   * is given a task works on it like any assignee, so nobody changes the terms of their own work.
+   */
+  private managesTask(ctx: TaskAccessContext): boolean {
+    if (this.isOrgAdmin(ctx)) {
+      return true;
+    }
+    return this.isManager(ctx) && !ctx.isAssignee;
   }
 
   private isOrgAdmin(ctx: TaskAccessContext): boolean {

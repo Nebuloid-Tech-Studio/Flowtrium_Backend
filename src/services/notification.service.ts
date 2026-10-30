@@ -1,6 +1,7 @@
 import { Op } from 'sequelize';
 import { Notification } from '../models/notification.model';
 import { User } from '../models/user.model';
+import { UserPreference } from '../models/user-preference.model';
 
 export type NotificationType =
   | 'TASK_ASSIGNED'
@@ -11,7 +12,28 @@ export type NotificationType =
   | 'COMMENT_ADDED'
   | 'DESIGN_DECISION'
   | 'ADDED_TO_PROJECT'
-  | 'DEADLINE_REMINDER';
+  | 'DEADLINE_REMINDER'
+  | 'MENTION';
+
+export const NOTIFICATION_TYPES: NotificationType[] = [
+  'TASK_ASSIGNED',
+  'REVIEW_REQUESTED',
+  'TASK_APPROVED',
+  'TASK_REJECTED',
+  'TASK_REOPENED',
+  'COMMENT_ADDED',
+  'DESIGN_DECISION',
+  'ADDED_TO_PROJECT',
+  'DEADLINE_REMINDER',
+  'MENTION',
+];
+
+/** The subset of user ids who have muted this notification type. */
+export async function mutedRecipients(userIds: number[], type: NotificationType): Promise<Set<number>> {
+  if (userIds.length === 0) return new Set();
+  const rows = await UserPreference.findAll({ where: { userId: userIds }, attributes: ['userId', 'mutedNotificationTypes'] });
+  return new Set(rows.filter((r) => (r.mutedNotificationTypes ?? []).includes(type)).map((r) => r.userId));
+}
 
 interface NotifyInput {
   organizationId: string;
@@ -27,9 +49,11 @@ interface NotifyInput {
 
 export async function notify(input: NotifyInput): Promise<void> {
   try {
-    const recipients = [...new Set(input.recipients)].filter(
+    const candidates = [...new Set(input.recipients)].filter(
       (id): id is number => typeof id === 'number' && id !== input.actorId,
     );
+    const muted = await mutedRecipients(candidates, input.type);
+    const recipients = candidates.filter((id) => !muted.has(id));
     if (recipients.length === 0) return;
 
     await Notification.bulkCreate(

@@ -74,6 +74,12 @@ export async function callback(req: AuthRequest, res: Response, next: NextFuncti
     return;
   }
 
+  if (googleCalendarService.missingScopes(tokens.scopes).length > 0) {
+    console.error('[GoogleCalendar:callback] Calendar permission not granted:', tokens.scopes.join(' '));
+    res.redirect(`${redirectBase}?googleCalendar=missing_permissions`);
+    return;
+  }
+
   try {
     await googleCalendarService.persistCredential(
       verified.orgId,
@@ -101,6 +107,12 @@ export async function status(req: AuthRequest, res: Response, next: NextFunction
 
     if (!credential) {
       sendSuccess(res, { connected: false, status: null }, 'No Google Calendar credential');
+      return;
+    }
+
+    // Connected without the Calendar permission: nothing would work, so it needs reconnecting.
+    if (credential.status === 'CONNECTED' && googleCalendarService.missingScopes(credential.scopes).length > 0) {
+      sendSuccess(res, { connected: false, status: 'ERROR', reason: 'MISSING_PERMISSIONS' }, 'Google Calendar permission missing');
       return;
     }
 
@@ -224,6 +236,10 @@ export async function createEvent(req: AuthRequest, res: Response, next: NextFun
       return;
     }
 
+    const attendeeUserIds = Array.isArray(req.body?.attendeeUserIds)
+      ? (req.body.attendeeUserIds as unknown[]).map(Number).filter((id) => Number.isInteger(id) && id > 0)
+      : undefined;
+
     const event = await googleCalendarService.createEvent(orgId, userId, calendarId, {
       summary,
       description,
@@ -231,6 +247,7 @@ export async function createEvent(req: AuthRequest, res: Response, next: NextFun
       start,
       end,
       recurrence,
+      attendeeUserIds,
     });
 
     sendSuccess(res, event, 'Event created successfully', 201);

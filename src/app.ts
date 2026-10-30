@@ -46,6 +46,9 @@ async function start(): Promise<void> {
     await bootstrapData();
     const { syncSuperAdmin } = await import('./bootstrap');
     await syncSuperAdmin();
+    const { ensureAssignedTaskStatus } = await import('./services/task-status.service');
+    const addedAssigned = await ensureAssignedTaskStatus();
+    if (addedAssigned > 0) console.log(`Added the "Assigned" task status to ${addedAssigned} organization(s)`);
 
     const { startDeletionJob } = await import('./jobs/deletion.job');
     startDeletionJob();

@@ -3,6 +3,7 @@ import { Project } from '../models/project.model';
 import { Task } from '../models/task.model';
 import { TaskStatus } from '../models/task-status.model';
 import { User } from '../models/user.model';
+import { OrganizationSetting } from '../models/organization.model';
 import { TaskDeliverable } from '../models/task-deliverable.model';
 import { TaskDeliverableVersion } from '../models/task-deliverable-version.model';
 import { DeliverableApprovalState, Role, TaskPriority, AttachmentType } from '../types';
@@ -190,7 +191,14 @@ async function computeInboxStats(
   let overdue = 0;
   const statusCounts: Record<string, number> = { ALL: 0 };
 
-  const now = new Date();
+  // "Today" as the organization sees it; deadlines are plain YYYY-MM-DD dates.
+  const organization = await OrganizationSetting.findByPk(organizationId, { attributes: ['timezone'] });
+  let today: string;
+  try {
+    today = new Intl.DateTimeFormat('en-CA', { timeZone: organization?.timezone || 'Asia/Kolkata' }).format(new Date());
+  } catch {
+    today = new Date().toISOString().slice(0, 10);
+  }
   for (const deliverable of deliverables) {
     const d = deliverable.toJSON() as any;
 
@@ -216,16 +224,15 @@ async function computeInboxStats(
       rejected += 1;
     }
 
-    const deadline = d.task?.deadline as string | null | undefined;
-    if (deadline) {
-      const deadlineDate = new Date(deadline);
-      if (deadlineDate.getTime() < now.getTime()) {
+    // Only work still waiting for a decision can be due or overdue; approved work is done.
+    const deadline = d.task?.deadline ? String(d.task.deadline).slice(0, 10) : null;
+    const waiting =
+      status !== DeliverableApprovalState.APPROVED &&
+      status !== DeliverableApprovalState.REJECTED;
+    if (deadline && waiting) {
+      if (deadline < today) {
         overdue += 1;
-      } else if (
-        deadlineDate.getFullYear() === now.getFullYear() &&
-        deadlineDate.getMonth() === now.getMonth() &&
-        deadlineDate.getDate() === now.getDate()
-      ) {
+      } else if (deadline === today) {
         dueToday += 1;
       }
     }

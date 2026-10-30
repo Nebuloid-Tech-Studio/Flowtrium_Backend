@@ -72,6 +72,12 @@ export async function callback(req: AuthRequest, res: Response, next: NextFuncti
     return;
   }
 
+  if (googleDriveService.missingScopes(tokens.scopes).length > 0) {
+    console.error('[GoogleDrive:callback] Drive permission not granted:', tokens.scopes.join(' '));
+    res.redirect(`${redirectBase}?googleDrive=missing_permissions`);
+    return;
+  }
+
   let driveInfo;
   try {
     driveInfo = await googleDriveService.getDriveUserInfoFromToken(tokens.accessToken);
@@ -112,6 +118,19 @@ export async function status(req: AuthRequest, res: Response, next: NextFunction
 
     if (!integration) {
       sendSuccess(res, { connected: false, status: null, provider: null }, 'No Google Drive integration');
+      return;
+    }
+
+    // Connected without the Drive permission: uploads would fail, so it needs reconnecting.
+    if (integration.status === IntegrationStatus.CONNECTED && googleDriveService.missingScopes(integration.scopes).length > 0) {
+      sendSuccess(res, {
+        connected: false,
+        status: IntegrationStatus.ERROR,
+        reason: 'MISSING_PERMISSIONS',
+        provider: integration.provider,
+        displayName: integration.displayName,
+        driveType: integration.driveType,
+      }, 'Google Drive permission missing');
       return;
     }
 

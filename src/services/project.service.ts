@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { Op, QueryTypes, literal, type ProjectionAlias } from 'sequelize';
 import sequelize from '../config/database';
+import { recordActivity } from './activity-event.service';
 import { Project } from '../models/project.model';
 import { Task } from '../models/task.model';
 import { TaskStatus } from '../models/task-status.model';
@@ -303,6 +304,13 @@ export async function createProject(
     createdBy: currentUserId,
   });
 
+  void recordActivity({
+    organizationId,
+    userId: currentUserId,
+    action: 'PROJECT_CREATED',
+    projectId: project.id,
+    subject: project.name,
+  });
   return project;
 }
 
@@ -519,7 +527,26 @@ export async function updateProject(
       statusChanges.archivedBy = null;
     }
   }
+  const previousStatus = project.status;
+  const before = project.toJSON() as Record<string, unknown>;
   await project.update({ ...rest, ...statusChanges, updatedBy: currentUserId });
+
+  const base = { organizationId, userId: currentUserId, projectId: project.id, subject: project.name };
+  if (status !== undefined && status !== previousStatus) {
+    const action =
+      status === ProjectStatusEnum.ARCHIVED
+        ? 'PROJECT_ARCHIVED'
+        : previousStatus === ProjectStatusEnum.ARCHIVED
+          ? 'PROJECT_RESTORED'
+          : 'PROJECT_STATUS_CHANGED';
+    void recordActivity({ ...base, action, details: { from: previousStatus, to: status } });
+  }
+  const changedFields = Object.keys(rest).filter(
+    (key) => String(before[key] ?? '') !== String((rest as Record<string, unknown>)[key] ?? ''),
+  );
+  if (changedFields.length > 0) {
+    void recordActivity({ ...base, action: 'PROJECT_UPDATED', details: { fields: changedFields } });
+  }
   return project;
 }
 
@@ -546,4 +573,11 @@ export async function deleteProject(
   }
 
   await project.destroy();
+  void recordActivity({
+    organizationId,
+    userId: currentUserId,
+    action: 'PROJECT_DELETED',
+    projectId: project.id,
+    subject: project.name,
+  });
 }

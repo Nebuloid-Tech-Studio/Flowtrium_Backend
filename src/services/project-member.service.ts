@@ -4,6 +4,7 @@ import { User } from '../models/user.model';
 import { ProjectMemberRole } from './task-authorization.service';
 import sequelize from '../config/database';
 import { notifyAddedToProject } from './task-notifications.service';
+import { recordActivity } from './activity-event.service';
 import { Role } from '../models/role.model';
 import { Role as RoleEnum } from '../types';
 
@@ -127,6 +128,14 @@ export async function addProjectMember(
   });
 
   void notifyAddedToProject(organizationId, projectId, userId, actor.userId);
+  void recordActivity({
+    organizationId,
+    userId: actor.userId,
+    action: 'PROJECT_MEMBER_ADDED',
+    projectId,
+    subject: user.name,
+    details: { memberId: userId, roleInProject: role },
+  });
 
   const full = await ProjectMember.findByPk(member.id, {
     include: [{ model: User, as: 'user', attributes: MEMBER_USER_ATTRIBUTES }],
@@ -154,5 +163,14 @@ export async function removeProjectMember(
     await membership.destroy({ transaction: t });
   });
 
+  const removed = await User.findByPk(userId, { attributes: ['name'] });
+  void recordActivity({
+    organizationId,
+    userId: actor.userId,
+    action: 'PROJECT_MEMBER_REMOVED',
+    projectId,
+    subject: removed?.name ?? null,
+    details: { memberId: userId },
+  });
   return { removed: true };
 }

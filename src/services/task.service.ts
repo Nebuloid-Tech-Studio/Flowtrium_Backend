@@ -15,6 +15,8 @@ import {
   ProjectMemberRole,
 } from './task-authorization.service';
 import { createActivityLog, ensureTaskMember, resolveTaskStatus } from './task-activity.service';
+import { statusAfterAssignment } from './task-status.service';
+import { recordActivity } from './activity-event.service';
 import * as taskReviewService from './task-review.service';
 import { canAssignTo } from './user.service';
 import { effectiveTaskProgress } from './task-progress.service';
@@ -473,7 +475,11 @@ export async function createTask(
     }
   }
 
-  const statusId = await resolveTaskStatus(organizationId, data.statusId);
+  let statusId = await resolveTaskStatus(organizationId, data.statusId);
+  // A new task that already has an assignee starts as Assigned rather than Pending.
+  if (data.assigneeId && !data.statusId) {
+    statusId = (await statusAfterAssignment(organizationId, statusId, data.assigneeId)) ?? statusId;
+  }
 
   const created = await sequelize.transaction(async (t: Transaction) => {
     const task = await Task.create(
@@ -515,6 +521,9 @@ export async function createTask(
   return created;
 }
 
+export const STATUS_COMPLETE_BLOCKED = 'Only the Owner can mark a task Completed directly. Submit it for review instead.';
+export const STATUS_REVIEW_BLOCKED = 'Use "Submit for review" or "Ask for revision" to move a task into review.';
+
 export async function updateTask(
   userRole: TaskAccessContext['userRole'],
   userId: number,
@@ -549,6 +558,24 @@ export async function updateTask(
     if (!status) {
       throw new Error('Task status not found in your organization');
     }
+    // Review and completion go through Submit / Approve / Ask for revision, so nobody skips
+    // approval by editing the status. The Owner, as the final approver, may close a task directly.
+    if (data.statusId !== task.statusId) {
+      const name = status.name.trim().toLowerCase();
+      if (status.isCompleted && userRole !== Role.OWNER) {
+        throw new Error(STATUS_COMPLETE_BLOCKED);
+      }
+      if (name === 'under review' || name === 'revision required') {
+        throw new Error(STATUS_REVIEW_BLOCKED);
+      }
+    }
+  }
+
+  // Assigning someone moves a Pending task to Assigned (and unassigning moves it back),
+  // unless the same change also sets a status itself.
+  if (data.assigneeId !== undefined && data.assigneeId !== task.assigneeId && data.statusId === undefined) {
+    const autoStatus = await statusAfterAssignment(organizationId, task.statusId, data.assigneeId);
+    if (autoStatus) data = { ...data, statusId: autoStatus };
   }
 
   return sequelize.transaction(async (t: Transaction) => {
@@ -629,7 +656,17 @@ export async function deleteTask(
     throw new Error('Forbidden');
   }
 
-  return sequelize.transaction(async (t: Transaction) => {
-    await ctx.task!.destroy({ transaction: t });
+  const task = ctx.task!;
+  await sequelize.transaction(async (t: Transaction) => {
+    await task.destroy({ transaction: t });
+  });
+  // Deleting removes the task's history with it, so the deletion itself is kept in the activity log.
+  void recordActivity({
+    organizationId,
+    userId,
+    action: 'TASK_DELETED',
+    projectId: task.projectId,
+    subject: task.title,
+    details: { taskId: task.id, assigneeId: task.assigneeId },
   });
 }

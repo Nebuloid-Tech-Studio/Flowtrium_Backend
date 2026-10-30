@@ -196,7 +196,10 @@ export function buildReviewTimeline(
   const createdLog = firstWhere(logs, (l) => l.action === TaskActivityAction.CREATED);
   const assignedLog = firstWhere(logs, (l) => l.action === TaskActivityAction.ASSIGNED);
   const startedLog = firstWhere(logs, (l) => isStartEvent(l, statusNames));
-  const submittedLog = firstWhere(logs, (l) => detailsOf(l).transition === 'SUBMITTED_FOR_REVIEW');
+  const isSubmission = (l: ReviewLog) => detailsOf(l).transition === 'SUBMITTED_FOR_REVIEW';
+  const firstSubmittedLog = firstWhere(logs, isSubmission);
+  // The latest submission, so a resubmitted task shows when it was sent in again.
+  const submittedLog = lastWhere(logs, isSubmission);
   const rejectedLog = lastWhere(logs, (l) => detailsOf(l).transition === 'REJECTED');
   // A rejection, or the Owner reopening a finished task, supersedes any approval recorded before it.
   const sinceLastRejection = rejectedLog ? logs.slice(logs.lastIndexOf(rejectedLog) + 1) : logs;
@@ -247,8 +250,9 @@ export function buildReviewTimeline(
   const started = step(
     'Task Started',
     state !== 'pending',
-    startedLog?.createdAt || null,
-    startedLog?.user || null,
+    // Work that was submitted without being marked "In Progress" first started no later than that.
+    startedLog?.createdAt || firstSubmittedLog?.createdAt || null,
+    startedLog?.user || firstSubmittedLog?.user || null,
   );
   const submitted = step(
     'Submitted For Review',
@@ -340,7 +344,7 @@ function computePendingStage(logs: ReviewLog[], stages: ApprovalStage[]): Approv
 
 function stageLabel(stage: ApprovalStage | null): string | null {
   if (stage === 'owner') {
-    return 'Owner/Admin';
+    return 'Owner';
   }
   if (stage === 'manager') {
     return 'Project Manager';
@@ -394,7 +398,14 @@ export function computeApproval(
     canApprove,
     canReject,
     currentStage: completed ? null : pendingStage,
-    waitingFor: stageLabel(completed ? null : pendingStage),
+    // A manager can't approve their own task, so when they are the assignee the Owner decides.
+    waitingFor: stageLabel(
+      completed
+        ? null
+        : pendingStage === 'manager' && !!task.assigneeId && task.assigneeId === ctx.project?.managerId
+          ? 'owner'
+          : pendingStage,
+    ),
   };
 }
 

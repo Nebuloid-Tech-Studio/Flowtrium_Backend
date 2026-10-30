@@ -1,0 +1,42 @@
+import { ActivityEvent } from '../models/activity-event.model';
+
+export type ActivityEventAction =
+  | 'SIGNED_IN'
+  | 'PROJECT_CREATED'
+  | 'PROJECT_UPDATED'
+  | 'PROJECT_STATUS_CHANGED'
+  | 'PROJECT_ARCHIVED'
+  | 'PROJECT_RESTORED'
+  | 'PROJECT_DELETED'
+  | 'TASK_DELETED'
+  | 'PROJECT_MEMBER_ADDED'
+  | 'PROJECT_MEMBER_REMOVED'
+  | 'MILESTONE_ADDED'
+  | 'MILESTONE_COMPLETED'
+  | 'MILESTONE_REOPENED'
+  | 'MILESTONE_REMOVED';
+
+export interface ActivityEventInput {
+  organizationId: string;
+  userId: number | null;
+  action: ActivityEventAction;
+  projectId?: string | null;
+  subject?: string | null;
+  details?: Record<string, unknown> | null;
+}
+
+/** Best-effort: a failed log line must never break the action it describes. */
+export async function recordActivity(input: ActivityEventInput): Promise<void> {
+  try {
+    await ActivityEvent.create({
+      organizationId: input.organizationId,
+      userId: input.userId,
+      action: input.action,
+      projectId: input.projectId ?? null,
+      subject: input.subject ? input.subject.slice(0, 255) : null,
+      details: input.details ?? null,
+    });
+  } catch (err) {
+    console.error('Failed to record activity:', err);
+  }
+}

@@ -77,6 +77,10 @@ export async function purgeOrganization(organizationId: string, actorEmail: stri
   const statements = [
     'DELETE FROM "deliverable_version_annotations" WHERE "organizationId" = :id',
     'DELETE FROM "task_deliverable_versions" WHERE "organizationId" = :id',
+    'DELETE FROM "activity_events" WHERE "organizationId" = :id',
+    'DELETE FROM "user_capacities" WHERE "organizationId" = :id',
+    'DELETE FROM "user_preferences" WHERE "organizationId" = :id',
+    'DELETE FROM "project_milestones" WHERE "organizationId" = :id',
     'DELETE FROM "projects" WHERE "organizationId" = :id',
     'DELETE FROM "tasks" WHERE "organizationId" = :id',
     'DELETE FROM "user_google_calendar_credentials" WHERE "organizationId" = :id',

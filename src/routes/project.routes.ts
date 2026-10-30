@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import * as projectController from '../controllers/project.controller';
 import * as projectMemberController from '../controllers/project-member.controller';
+import * as milestoneController from '../controllers/project-milestone.controller';
+import { createMilestoneValidation, updateMilestoneValidation, milestoneIdParam } from '../validations/project-milestone.validation';
 import { authenticate } from '../middlewares/auth.middleware';
 import { requirePermission } from '../middlewares/permission.middleware';
 import { validate } from '../middlewares/validation.middleware';
@@ -26,5 +28,9 @@ router.delete('/:id', requirePermission('DELETE_PROJECTS', AccessLevel.FULL), pr
 router.get('/:id/members', requirePermission('VIEW_PROJECTS'), projectIdParam, validate, projectMemberController.list);
 router.post('/:id/members', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...addProjectMemberValidation], validate, projectMemberController.add);
 router.delete('/:id/members/:userId', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...projectMemberUserIdParam], validate, projectMemberController.remove);
+router.get('/:id/milestones', requirePermission('VIEW_PROJECTS'), projectIdParam, validate, milestoneController.list);
+router.post('/:id/milestones', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...createMilestoneValidation], validate, milestoneController.create);
+router.patch('/:id/milestones/:milestoneId', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...milestoneIdParam, ...updateMilestoneValidation], validate, milestoneController.update);
+router.delete('/:id/milestones/:milestoneId', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...milestoneIdParam], validate, milestoneController.remove);
 
 export default router;

@@ -6,7 +6,8 @@ import { Role } from '../models/role.model';
 import { TaskStatus } from '../models/task-status.model';
 import { Notification } from '../models/notification.model';
 import { OrganizationSetting } from '../models/organization.model';
-import { notify } from './notification.service';
+import { ProjectMember } from '../models/project-member.model';
+import { notify, mutedRecipients } from './notification.service';
 
 async function loadTask(organizationId: string, taskId: string) {
   const task = await Task.findOne({
@@ -98,13 +99,78 @@ export function notifyTaskDecision(
   });
 }
 
+/** Everyone who can open the task: the Owners, the project's manager and members, and the assignee. */
+export async function taskAudience(organizationId: string, taskId: string): Promise<{ id: number; name: string }[]> {
+  const task = await loadTask(organizationId, taskId);
+  if (!task) return [];
+  const members = await ProjectMember.findAll({ where: { projectId: task.projectId, organizationId }, attributes: ['userId'] });
+  const ids = new Set<number>([
+    ...(await ownerIds(organizationId)),
+    ...members.map((m) => m.userId),
+    ...[task.project?.managerId, task.assigneeId].filter((id): id is number => typeof id === 'number'),
+  ]);
+  const users = await User.findAll({
+    where: { id: [...ids], organizationId, status: 'ACTIVE' },
+    attributes: ['id', 'name'],
+    order: [['name', 'ASC']],
+  });
+  return users.map((u) => ({ id: u.id, name: u.name }));
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * The people named in a comment as "@Full Name", or "@FirstName" when only one person
+ * who can see the task has that first name.
+ */
+export function findMentions(comment: string, audience: { id: number; name: string }[]): number[] {
+  const found = new Set<number>();
+  const byFirstName = new Map<string, { id: number; name: string }[]>();
+  for (const person of audience) {
+    const first = person.name.trim().split(/\s+/)[0].toLowerCase();
+    byFirstName.set(first, [...(byFirstName.get(first) ?? []), person]);
+  }
+  for (const person of audience) {
+    const full = new RegExp(`@${escapeRegExp(person.name.trim())}(?![\\p{L}\\p{N}])`, 'iu');
+    if (full.test(comment)) {
+      found.add(person.id);
+      continue;
+    }
+    const first = person.name.trim().split(/\s+/)[0];
+    const short = new RegExp(`@${escapeRegExp(first)}(?![\\p{L}\\p{N}])`, 'iu');
+    if (byFirstName.get(first.toLowerCase())?.length === 1 && short.test(comment)) {
+      found.add(person.id);
+    }
+  }
+  return [...found];
+}
+
+/** People @mentioned get a "mentioned you" notice; the assignee and manager get "new comment" otherwise. */
 export function notifyCommentAdded(organizationId: string, taskId: string, actorId: number, comment: string) {
   return safely(async () => {
     const task = await loadTask(organizationId, taskId);
     if (!task) return;
+    const mentioned = comment.includes('@')
+      ? findMentions(comment, await taskAudience(organizationId, taskId)).filter((id) => id !== actorId)
+      : [];
+    if (mentioned.length > 0) {
+      const actor = await User.findByPk(actorId, { attributes: ['name'] });
+      await notify({
+        organizationId,
+        recipients: mentioned,
+        actorId,
+        type: 'MENTION',
+        title: `${actor?.name ?? 'Someone'} mentioned you on "${task.title}"`,
+        message: comment.slice(0, 300),
+        taskId,
+        projectId: task.projectId,
+      });
+    }
     await notify({
       organizationId,
-      recipients: [task.assigneeId, task.project?.managerId],
+      recipients: [task.assigneeId, task.project?.managerId].filter((id) => !mentioned.includes(id as number)),
       actorId,
       type: 'COMMENT_ADDED',
       title: `New comment on "${task.title}"`,
@@ -233,8 +299,11 @@ export async function sendDeadlineReminders(): Promise<number> {
       projectId: task.projectId,
     });
   }
-  if (rows.length > 0) {
-    await Notification.bulkCreate(rows);
+  // People who switched deadline reminders off are skipped.
+  const muted = await mutedRecipients([...new Set(rows.map((r) => r.userId))], 'DEADLINE_REMINDER');
+  const wanted = rows.filter((r) => !muted.has(r.userId));
+  if (wanted.length > 0) {
+    await Notification.bulkCreate(wanted);
   }
-  return rows.length;
+  return wanted.length;
 }

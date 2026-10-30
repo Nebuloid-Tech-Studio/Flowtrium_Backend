@@ -2,6 +2,7 @@ import { Router } from "express";
 import * as googleChatController from "../controllers/google-chat.controller";
 import { authenticate } from "../middlewares/auth.middleware";
 import * as conversationsController from "../controllers/google-chat-conversations.controller";
+import { uploadSingleFile } from "../middlewares/upload.middleware";
 
 const router = Router();
 
@@ -46,7 +47,13 @@ router.get(
 router.post(
   "/conversations/:spaceId/messages",
   authenticate,
+  uploadSingleFile,
   conversationsController.sendMessage,
+);
+router.get(
+  "/conversations/:spaceId/attachments",
+  authenticate,
+  conversationsController.downloadAttachment,
 );
 router.get("/colleagues", authenticate, conversationsController.listColleagues);
 

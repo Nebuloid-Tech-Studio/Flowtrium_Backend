@@ -2,6 +2,7 @@ import { Router } from 'express';
 import * as taskController from '../controllers/task.controller';
 import * as taskReviewController from '../controllers/task-review.controller';
 import * as taskCommentController from '../controllers/task-comment.controller';
+import * as taskMentionController from '../controllers/task-mention.controller';
 import * as taskAttachmentController from '../controllers/task-attachment.controller';
 import * as taskSubtaskController from '../controllers/task-subtask.controller';
 import * as taskDeliverableController from '../controllers/task-deliverable.controller';
@@ -54,6 +55,7 @@ router.post('/tasks/:taskId/reject', [...taskIdParam, ...rejectTaskValidation], 
 router.get('/tasks/:taskId/activity', taskIdParam, validate, taskReviewController.activity);
 
 router.get('/tasks/:taskId/comments', taskIdParam, validate, taskCommentController.list);
+router.get('/tasks/:taskId/mentionable', taskIdParam, validate, taskMentionController.mentionable);
 router.post('/tasks/:taskId/comments', [...taskIdParam, ...createCommentValidation], validate, taskCommentController.create);
 router.patch('/tasks/:taskId/comments/:commentId', [...taskIdParam, ...commentIdParam, ...updateCommentValidation], validate, taskCommentController.update);
 router.delete('/tasks/:taskId/comments/:commentId', [...taskIdParam, ...commentIdParam], validate, taskCommentController.remove);

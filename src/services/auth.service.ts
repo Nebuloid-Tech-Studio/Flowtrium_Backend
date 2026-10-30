@@ -11,6 +11,7 @@ import { ClosureScope, JwtPayload, TokenResponse, Role as RoleEnum } from '../ty
 import { OrganizationSetting } from '../models/organization.model';
 import { getAccessBlock, getClosureScope } from '../utils/account-status';
 import { sendPasswordResetEmail } from './email.service';
+import { recordActivity } from './activity-event.service';
 
 
 const SALT_ROUNDS = 12;
@@ -196,6 +197,7 @@ export async function signin(email: string, password: string): Promise<TokenResp
     return { closure, accessToken };
   }
 
+  void recordActivity({ organizationId: user.organizationId, userId: user.id, action: 'SIGNED_IN', subject: user.name });
   return issueTokens(user, roleName);
 }
 

@@ -1,7 +1,7 @@
 import { Response, NextFunction } from 'express';
 import { AuthRequest } from '../types';
 import { sendSuccess, sendError } from '../utils/response';
-import { getUserCredential } from '../services/google-chat.service';
+import { getUserCredential, missingChatScopes } from '../services/google-chat.service';
 import * as conversations from '../services/google-chat-conversations.service';
 
 type Handler = (req: AuthRequest, orgId: string, userId: number) => Promise<{ data: unknown; message: string; status?: number }>;
@@ -14,6 +14,10 @@ function handle(handler: Handler) {
       const credential = await getUserCredential(orgId, userId);
       if (!credential || credential.status !== 'CONNECTED') {
         sendError(res, 'Google Chat is not connected. Please connect Google Chat first.', 400);
+        return;
+      }
+      if (missingChatScopes(credential.scopes).length > 0) {
+        sendError(res, conversations.CHAT_PERMISSIONS_MISSING, 400);
         return;
       }
       const result = await handler(req, orgId, userId);
@@ -71,16 +75,47 @@ export const listMessages = handle(async (req, orgId, userId) => ({
 }));
 
 export const sendMessage = handle(async (req, orgId, userId) => {
-  const text = req.body?.text;
-  if (typeof text !== 'string') {
+  const text = typeof req.body?.text === 'string' ? req.body.text : '';
+  const file = req.file
+    ? { originalname: req.file.originalname, mimetype: req.file.mimetype, buffer: req.file.buffer }
+    : undefined;
+  if (!text.trim() && !file) {
     throw new Error('Message text is required');
   }
   return {
-    data: await conversations.sendConversationMessage(orgId, userId, req.params.spaceId as string, text),
+    data: await conversations.sendConversationMessage(orgId, userId, req.params.spaceId as string, text, file),
     message: 'Message sent',
     status: 201,
   };
 });
+export async function downloadAttachment(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { orgId, userId } = req.user!;
+    const credential = await getUserCredential(orgId, userId);
+    if (!credential || credential.status !== 'CONNECTED') {
+      sendError(res, 'Google Chat is not connected. Please connect Google Chat first.', 400);
+      return;
+    }
+    const resource = typeof req.query.resource === 'string' ? req.query.resource : '';
+    const fileName = (typeof req.query.name === 'string' ? req.query.name : 'file').replace(/["\\\r\n]/g, '_');
+    const stream = await conversations.downloadAttachment(orgId, userId, req.params.spaceId as string, resource);
+    // Always a download, never shown in the browser.
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    stream.on('error', () => {
+      if (!res.headersSent) sendError(res, 'The file could not be downloaded', 502);
+      else res.destroy();
+    });
+    stream.pipe(res);
+  } catch (err) {
+    if (err instanceof Error) {
+      sendError(res, err.message, 400);
+      return;
+    }
+    next(err);
+  }
+}
+
 export const listColleagues = handle(async (_req, orgId, userId) => ({
   data: { colleagues: await conversations.listColleagues(orgId, userId) },
   message: 'Colleagues fetched successfully',

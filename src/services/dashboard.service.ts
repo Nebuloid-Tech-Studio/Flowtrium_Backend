@@ -177,7 +177,8 @@ export async function getDashboard(
 
   const projectsByProgress = projects.map((p) => {
     const j = p.toJSON() as any;
-    return { ...j, computedProgress: projectProgress.get(p.id) ?? 0 };
+    // Same rule as the project list: a project without a deadline is due on its end date.
+    return { ...j, deadline: j.deadline ?? j.endDate ?? null, computedProgress: projectProgress.get(p.id) ?? 0 };
   });
 
   let delayedProjects = 0;

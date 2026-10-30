@@ -16,6 +16,18 @@ const SCOPES = [
   'email',
 ];
 
+/** The Chat permissions every action needs; the rest of SCOPES only identify the person. */
+export const REQUIRED_CHAT_SCOPES = SCOPES.filter((s) => s.includes('/auth/chat.'));
+
+/**
+ * The Chat permissions a connection lacks. Google's consent screen lets people untick boxes,
+ * and a connection without these looks connected but every Chat action is refused.
+ */
+export function missingChatScopes(scopes: string[] | string | null | undefined): string[] {
+  const granted = new Set(Array.isArray(scopes) ? scopes : (scopes ?? '').split(' ').filter(Boolean));
+  return REQUIRED_CHAT_SCOPES.filter((s) => !granted.has(s));
+}
+
 const TOKEN_SAFETY_BUFFER_MS = 5 * 60 * 1000;
 
 function getOAuth2Client(): OAuth2Client {
@@ -407,6 +419,15 @@ export async function resolveOrganizationSpace(orgId: string): Promise<ChatSpace
   };
 }
 
+/** A file on a Google Chat message: uploaded to Chat (resourceName) or shared from Drive (driveFileId). */
+export interface ChatAttachment {
+  name: string;
+  contentName: string;
+  contentType: string;
+  resourceName?: string;
+  driveFileId?: string;
+}
+
 export interface ChatMessage {
   name: string;
   sender: {
@@ -419,6 +440,7 @@ export interface ChatMessage {
   thread?: {
     name: string;
   };
+  attachments?: ChatAttachment[];
 }
 
 export async function listMessages(

@@ -36,7 +36,8 @@ export async function connect(req: AuthRequest, res: Response, next: NextFunctio
 
 export async function callback(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   const frontendBase = getFrontendUrl();
-  const redirectBase = `${frontendBase}/settings/integrations`;
+  // Back to Messages, which is where people connect Google Chat from.
+  const redirectBase = `${frontendBase}/messages`;
 
   const code = req.query.code as string | undefined;
   const state = req.query.state as string | undefined;
@@ -69,6 +70,13 @@ export async function callback(req: AuthRequest, res: Response, next: NextFuncti
   } catch (err) {
     console.error('[GoogleChat:callback] token_exchange failed:', err instanceof Error ? err.message : err);
     res.redirect(`${redirectBase}?googleChat=error`);
+    return;
+  }
+
+  // Without the Chat permissions the connection would look fine while every action fails.
+  if (googleChatService.missingChatScopes(tokens.scopes).length > 0) {
+    console.error('[GoogleChat:callback] Chat permissions not granted:', tokens.scopes.join(' '));
+    res.redirect(`${redirectBase}?googleChat=missing_permissions`);
     return;
   }
 
@@ -133,6 +141,12 @@ export async function status(req: AuthRequest, res: Response, next: NextFunction
 
     if (!credential) {
       sendSuccess(res, { connected: false, status: null }, 'No Google Chat credential');
+      return;
+    }
+
+    // A connection made without ticking the Chat permissions can't do anything; treat it as not connected.
+    if (credential.status === 'CONNECTED' && googleChatService.missingChatScopes(credential.scopes).length > 0) {
+      sendSuccess(res, { connected: false, status: 'MISSING_PERMISSIONS' }, 'Google Chat permissions missing');
       return;
     }
 

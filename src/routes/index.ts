@@ -23,6 +23,11 @@ import googleCalendarRoutes from './google-calendar.routes';
 import activityLogRoutes from './activity-log.routes';
 import reportRoutes from './report.routes';
 import notificationRoutes from './notification.routes';
+import calendarRoutes from './calendar.routes';
+import searchRoutes from './search.routes';
+import teamCapacityRoutes from './team-capacity.routes';
+import preferencesRoutes from './preferences.routes';
+import taskStatusRoutes from './task-status.routes';
 
 
 
@@ -51,6 +56,11 @@ router.use('/invitations', invitationRoutes);
 router.use('/activity-logs', activityLogRoutes);
 router.use('/reports', reportRoutes);
 router.use('/notifications', notificationRoutes);
+router.use('/calendar', calendarRoutes);
+router.use('/search', searchRoutes);
+router.use('/teams', teamCapacityRoutes);
+router.use('/preferences', preferencesRoutes);
+router.use('/task-statuses', taskStatusRoutes);
 router.use('/', taskRoutes);
 
 export default router;

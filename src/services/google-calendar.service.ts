@@ -4,12 +4,41 @@ import { encrypt, decrypt } from '../utils/crypto';
 import { generateState } from '../utils/oauth-state';
 import { UserGoogleCalendarCredential } from '../models/user-google-calendar-credential.model';
 import { extractGaxiosDetails, logGoogleApiError } from './google-drive.service';
+import { OrganizationSetting } from '../models/organization.model';
+import { User } from '../models/user.model';
+
+/**
+ * Google needs to know which timezone a time is in. A time that carries its own offset
+ * ("...Z" or "+05:30") is sent as is; a bare one is read in the organization's timezone.
+ */
+/** Emails of active colleagues in this organization; anyone else is ignored. */
+async function attendeeEmails(orgId: string, userIds?: number[]): Promise<Array<{ email: string }> | undefined> {
+  const ids = [...new Set((userIds ?? []).filter((id) => Number.isInteger(id) && id > 0))].slice(0, 50);
+  if (ids.length === 0) return undefined;
+  const users = await User.findAll({ where: { id: ids, organizationId: orgId, status: 'ACTIVE' }, attributes: ['email'] });
+  return users.map((u) => ({ email: u.email }));
+}
+
+async function eventTime(orgId: string, dateTime: string): Promise<{ dateTime: string; timeZone?: string }> {
+  if (/(Z|[+-]\d{2}:?\d{2})$/i.test(dateTime)) return { dateTime };
+  const organization = await OrganizationSetting.findByPk(orgId, { attributes: ['timezone'] });
+  return { dateTime, timeZone: organization?.timezone || 'Asia/Kolkata' };
+}
 
 const SCOPES = [
   'https://www.googleapis.com/auth/calendar',
 ];
 
 const TOKEN_SAFETY_BUFFER_MS = 5 * 60 * 1000;
+
+/**
+ * The Calendar permissions a connection lacks. Google's consent screen lets people untick boxes;
+ * a connection without them looks connected while every action is refused.
+ */
+export function missingScopes(scopes: string[] | string | null | undefined): string[] {
+  const granted = new Set(Array.isArray(scopes) ? scopes : (scopes ?? '').split(' ').filter(Boolean));
+  return SCOPES.filter((s) => !granted.has(s));
+}
 
 function getOAuth2Client(): OAuth2Client {
   const clientId = process.env.GOOGLE_CLIENT_ID;
@@ -397,6 +426,8 @@ export interface CreateEventRequest {
   start: string;
   end: string;
   recurrence?: string[];
+  /** Colleagues to invite; Google emails them and puts the event in their calendars. */
+  attendeeUserIds?: number[];
 }
 
 export async function createEvent(
@@ -416,14 +447,13 @@ export async function createEvent(
         summary: eventData.summary,
         description: eventData.description,
         location: eventData.location,
-        start: {
-          dateTime: eventData.start,
-        },
-        end: {
-          dateTime: eventData.end,
-        },
+        start: await eventTime(orgId, eventData.start),
+        end: await eventTime(orgId, eventData.end),
         recurrence: eventData.recurrence,
+        attendees: await attendeeEmails(orgId, eventData.attendeeUserIds),
       },
+      // Invited people get Google's invitation email.
+      sendUpdates: eventData.attendeeUserIds?.length ? 'all' : 'none',
     });
 
     const ev = response.data;
@@ -479,8 +509,8 @@ export async function updateEvent(
     if (eventData.summary !== undefined) requestBody.summary = eventData.summary;
     if (eventData.description !== undefined) requestBody.description = eventData.description;
     if (eventData.location !== undefined) requestBody.location = eventData.location;
-    if (eventData.start !== undefined) requestBody.start = { dateTime: eventData.start };
-    if (eventData.end !== undefined) requestBody.end = { dateTime: eventData.end };
+    if (eventData.start !== undefined) requestBody.start = await eventTime(orgId, eventData.start);
+    if (eventData.end !== undefined) requestBody.end = await eventTime(orgId, eventData.end);
     if (eventData.recurrence !== undefined) requestBody.recurrence = eventData.recurrence;
 
     const response = await calendar.events.patch({
