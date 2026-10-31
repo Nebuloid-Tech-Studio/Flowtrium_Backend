@@ -6,7 +6,7 @@ import { User } from '../models/user.model';
 import { AttachmentType, Role, TaskActivityAction } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
 import { createActivityLog } from './task-activity.service';
-import { getStorageProvider, getOrganizationStorageProvider, generateStorageKey } from './storage.service';
+import { driveIdOf, getStorageProvider, getOrganizationStorageProvider, generateStorageKey } from './storage.service';
 import { GoogleDriveStorageProvider, DriveFileStream } from './google-drive-storage.provider';
 
 const taskAuthorization = new TaskAuthorizationService();
@@ -29,7 +29,7 @@ function withUrl(record: TaskAttachment, taskId?: string): Record<string, unknow
   const json = record.toJSON() as any;
   let url = json.url;
   if (!url) {
-    if (json.driveFileId && taskId) {
+    if (driveIdOf(json) && taskId) {
       url = `/api/tasks/${taskId}/attachments/${json.id}/download`;
     } else {
       const provider = getStorageProvider();
@@ -246,10 +246,11 @@ export async function downloadAttachment(
     throw new Error('Attachment not found');
   }
 
-  if (record.driveFileId) {
+  const driveId = driveIdOf(record);
+  if (driveId) {
     const provider = await getOrganizationStorageProvider(organizationId);
     if (provider instanceof GoogleDriveStorageProvider) {
-      return provider.getFileStream(record.driveFileId);
+      return provider.getFileStream(driveId);
     }
   }
 

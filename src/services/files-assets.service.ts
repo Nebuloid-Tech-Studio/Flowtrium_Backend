@@ -1,3 +1,4 @@
+import { driveIdOf } from './storage.service';
 import { QueryTypes, Op } from 'sequelize';
 import sequelize from '../config/database';
 import { TaskAttachment } from '../models/task-attachment.model';
@@ -320,9 +321,9 @@ export async function listFilesAssets(
   const data = rows.map((row) => {
     let downloadUrl: string | null = null;
     if (row.source === 'attachment') {
-      downloadUrl = row.url || (row.driveFileId ? `/api/tasks/${row.taskId}/attachments/${row.id}/download?preview` : null);
+      downloadUrl = row.url || (driveIdOf(row) ? `/api/tasks/${row.taskId}/attachments/${row.id}/download?preview` : null);
     } else {
-      downloadUrl = row.url || (row.driveFileId ? `/api/tasks/${row.taskId}/deliverables/${row.deliverableId}/versions/${row.id}/download?preview` : null);
+      downloadUrl = row.url || (driveIdOf(row) ? `/api/tasks/${row.taskId}/deliverables/${row.deliverableId}/versions/${row.id}/download?preview` : null);
     }
 
     return {

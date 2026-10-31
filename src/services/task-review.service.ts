@@ -24,7 +24,7 @@ import {
 } from './task-activity.service';
 import { getRequiredDeliverableApprovalState } from './task-deliverable.service';
 import { DeliverableApprovalGateError } from '../utils/task-service-error';
-import { getStorageProvider } from './storage.service';
+import { driveIdOf, getStorageProvider } from './storage.service';
 import { notifyReviewRequested, notifyTaskDecision } from './task-notifications.service';
 
 const taskAuthorization = new TaskAuthorizationService();
@@ -473,7 +473,7 @@ export async function getTaskReviewPage(
     ...a,
     url:
       a.url ||
-      (a.driveFileId
+      (driveIdOf(a)
         ? `/api/tasks/${t.id}/attachments/${a.id}/download`
         : provider.getPublicUrl
           ? provider.getPublicUrl(a.storageKey)

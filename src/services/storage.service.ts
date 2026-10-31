@@ -88,6 +88,16 @@ export function generateStorageKey(originalName: string): string {
   return `${id.slice(0, 2)}/${id.slice(2)}-${base}${ext}`;
 }
 
+/**
+ * The Google Drive file id of a stored file. Older records kept the Drive id only in storageKey;
+ * local keys always contain a folder ("ab/uuid-name.ext") and Drive ids never do.
+ */
+export function driveIdOf(record: { driveFileId?: string | null; storageKey?: string | null }): string | null {
+  if (record.driveFileId) return record.driveFileId;
+  if (record.storageKey && !record.storageKey.includes('/')) return record.storageKey;
+  return null;
+}
+
 export function publicUrlFor(storageKey: string): string | null {
   const p = provider.getPublicUrl;
   return p ? p(storageKey) : null;

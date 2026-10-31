@@ -9,7 +9,7 @@ import { AttachmentType, DeliverableApprovalState, Role, TaskActivityAction } fr
 import { BlockingDeliverableInfo } from '../utils/task-service-error';
 import { TaskAuthorizationService } from './task-authorization.service';
 import { createActivityLog } from './task-activity.service';
-import { StorageProvider, getStorageProvider, getOrganizationStorageProvider, generateStorageKey } from './storage.service';
+import { StorageProvider, driveIdOf, getStorageProvider, getOrganizationStorageProvider, generateStorageKey } from './storage.service';
 import { GoogleDriveStorageProvider, DriveFileStream } from './google-drive-storage.provider';
 
 const taskAuthorization = new TaskAuthorizationService();
@@ -43,7 +43,7 @@ export function toVersionJson(version: TaskDeliverableVersion | Record<string, u
   const j = typeof (version as any).toJSON === 'function' ? (version as any).toJSON() : version;
   let url = j.url;
   if (!url) {
-    if (j.driveFileId && taskId && j.deliverableId) {
+    if (driveIdOf(j) && taskId && j.deliverableId) {
       url = `/api/tasks/${taskId}/deliverables/${j.deliverableId}/versions/${j.id}/download`;
     } else {
       const provider = getStorageProvider();
@@ -889,10 +889,11 @@ export async function downloadVersion(
     throw new Error('Version not found');
   }
 
-  if (record.driveFileId) {
+  const driveId = driveIdOf(record);
+  if (driveId) {
     const provider = await getOrganizationStorageProvider(organizationId);
     if (provider instanceof GoogleDriveStorageProvider) {
-      return provider.getFileStream(record.driveFileId);
+      return provider.getFileStream(driveId);
     }
   }
 
