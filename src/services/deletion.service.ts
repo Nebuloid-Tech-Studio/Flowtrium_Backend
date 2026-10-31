@@ -78,6 +78,8 @@ export async function purgeOrganization(organizationId: string, actorEmail: stri
     'DELETE FROM "deliverable_version_annotations" WHERE "organizationId" = :id',
     'DELETE FROM "task_deliverable_versions" WHERE "organizationId" = :id',
     'DELETE FROM "activity_events" WHERE "organizationId" = :id',
+    'DELETE FROM "chat_space_invites" WHERE "organizationId" = :id',
+    'DELETE FROM "chat_reads" WHERE "organizationId" = :id',
     'DELETE FROM "user_capacities" WHERE "organizationId" = :id',
     'DELETE FROM "user_preferences" WHERE "organizationId" = :id',
     'DELETE FROM "project_milestones" WHERE "organizationId" = :id',

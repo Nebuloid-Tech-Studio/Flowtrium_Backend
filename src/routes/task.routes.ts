@@ -67,6 +67,7 @@ router.get('/tasks/:taskId/attachments/:attachmentId/download', [...taskIdParam,
 router.delete('/tasks/:taskId/attachments/:attachmentId', [...taskIdParam, ...attachmentIdParam], validate, taskAttachmentController.remove);
 
 router.get('/tasks/:taskId/subtasks', taskIdParam, validate, taskSubtaskController.list);
+router.get('/tasks/:taskId/subtask-assignees', taskIdParam, validate, taskSubtaskController.assignees);
 router.post('/tasks/:taskId/subtasks', [...taskIdParam, ...createSubtaskValidation], validate, taskSubtaskController.create);
 router.get('/tasks/:taskId/subtasks/:subtaskId', [...taskIdParam, ...subtaskIdParam], validate, taskSubtaskController.getById);
 router.patch('/tasks/:taskId/subtasks/:subtaskId', [...taskIdParam, ...subtaskIdParam, ...updateSubtaskValidation], validate, taskSubtaskController.update);

@@ -41,6 +41,8 @@ export interface TaskPermissions {
   canManageMembers: boolean;
   canChangeStatus: boolean;
   canUpdateProgress: boolean;
+  /** May split the task into subtasks: whoever manages the task, or the person it is assigned to. */
+  canAddSubtasks: boolean;
 }
 
 export class TaskAuthorizationService {
@@ -254,6 +256,10 @@ export class TaskAuthorizationService {
     return this.managesTask(ctx);
   }
 
+  public canAddSubtasks(ctx: TaskAccessContext): boolean {
+    return this.canManageSubtasks(ctx) || ctx.isAssignee;
+  }
+
   public canUpdateSubtask(ctx: TaskAccessContext): boolean {
     return this.canManageSubtasks(ctx) || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
   }
@@ -268,6 +274,7 @@ export class TaskAuthorizationService {
       canManageMembers: this.canManageMembers(ctx),
       canChangeStatus: this.canChangeStatus(ctx),
       canUpdateProgress: this.canUpdateProgress(ctx),
+      canAddSubtasks: this.canAddSubtasks(ctx),
     };
   }
 

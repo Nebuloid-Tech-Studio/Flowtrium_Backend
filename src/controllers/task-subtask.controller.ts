@@ -4,6 +4,20 @@ import { sendSuccess } from '../utils/response';
 import { handleTaskServiceError } from '../utils/task-service-error';
 import { AuthRequest } from '../types';
 
+export async function assignees(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const people = await taskSubtaskService.listSubtaskAssignees(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+    );
+    sendSuccess(res, people, 'Subtask assignees fetched');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
 export async function list(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const subtasks = await taskSubtaskService.listSubtasks(

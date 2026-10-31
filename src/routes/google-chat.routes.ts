@@ -56,5 +56,11 @@ router.get(
   conversationsController.downloadAttachment,
 );
 router.get("/colleagues", authenticate, conversationsController.listColleagues);
+router.get("/unread", authenticate, conversationsController.unread);
+router.post(
+  "/conversations/:spaceId/read",
+  authenticate,
+  conversationsController.markRead,
+);
 
 export default router;

@@ -6,6 +6,7 @@ import { Op } from 'sequelize';
 import { google } from 'googleapis';
 import { ChatDirectConversation } from '../models/chat-direct-conversation.model';
 import { ChatSpace } from '../models/chat-space.model';
+import { ChatSpaceInvite } from '../models/chat-space-invite.model';
 import { OrganizationChatSpace } from '../models/organization-chat-space.model';
 
 export type ConversationType = 'DIRECT_MESSAGE' | 'GROUP_CHAT' | 'SPACE';
@@ -14,6 +15,8 @@ export interface Conversation {
   spaceId: string;
   type: ConversationType;
   displayName: string;
+  /** Invited but not yet accepted in Google Chat; it can't be opened here until then. */
+  pending?: boolean;
 }
 
 export const CHAT_REQUEST_PENDING =
@@ -162,6 +165,16 @@ export async function listConversations(
       conversations.push({ spaceId, type: 'SPACE', displayName: space.displayName || 'Space' });
     }
   }
+  // Spaces this person was added to in Flowtrium but hasn't accepted in Google Chat yet.
+  const joined = new Set(conversations.map((c) => c.spaceId));
+  const invites = await ChatSpaceInvite.findAll({ where: { organizationId: orgId, userId } });
+  for (const invite of invites) {
+    if (joined.has(invite.spaceId)) {
+      await invite.destroy();
+      continue;
+    }
+    conversations.push({ spaceId: invite.spaceId, type: 'SPACE', displayName: invite.displayName, pending: true });
+  }
   conversations.sort((a, b) => a.displayName.localeCompare(b.displayName));
   return { conversations, self };
 }
@@ -244,6 +257,10 @@ export async function createSpace(
     throw new Error('A space can be created with at most 20 people; add more afterwards');
   }
   const emails = others.length ? await colleagueEmails(orgId, others) : [];
+  // Re-read so the ids kept for invitations match the emails sent to Google.
+  const invitees = others.length
+    ? await User.findAll({ where: { id: others, organizationId: orgId, status: 'ACTIVE' }, attributes: ['id'] })
+    : [];
 
   const chat = await getAuthenticatedChatClient(orgId, userId);
   try {
@@ -260,6 +277,12 @@ export async function createSpace(
       where: { organizationId: orgId, spaceId },
       defaults: { organizationId: orgId, spaceId, createdBy: userId },
     });
+    if (invitees.length) {
+      await ChatSpaceInvite.bulkCreate(
+        invitees.map((u) => ({ organizationId: orgId, spaceId, displayName: name, userId: u.id, invitedBy: userId })),
+        { ignoreDuplicates: true },
+      );
+    }
     return { spaceId, type: 'SPACE', displayName: name };
   } catch (err) {
     if (extractGaxiosDetails(err).httpStatus === 409) {

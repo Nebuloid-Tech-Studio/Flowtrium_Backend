@@ -115,11 +115,22 @@ export async function getDashboard(
   userId: number,
   organizationId: string,
 ): Promise<Record<string, unknown>> {
-  const projectScope = await taskAuthorization.resolveGlobalAccess(
+  const memberScope = await taskAuthorization.resolveGlobalAccess(
     userRole,
     userId,
     organizationId,
   );
+  // Someone given tasks in a project they aren't a member of still sees that project and those tasks.
+  let projectScope = memberScope;
+  if (memberScope !== null) {
+    const assigned = await Task.findAll({
+      where: { organizationId, assigneeId: userId },
+      attributes: ['projectId'],
+      group: ['projectId'],
+      raw: true,
+    });
+    projectScope = [...new Set([...memberScope, ...assigned.map((t) => t.projectId)])];
+  }
 
   const currentUser = await User.findByPk(userId, {
     attributes: ['id', 'name', 'firstName', 'lastName', 'email', 'avatar'],

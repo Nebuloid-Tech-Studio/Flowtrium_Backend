@@ -118,7 +118,7 @@ export async function getAssignableUsers(organizationId: string, viewerId: numbe
 
   const users = await User.findAll({
     where,
-    attributes: ['id', 'name', 'firstName', 'lastName', 'avatar', 'designation'],
+    attributes: ['id', 'name', 'firstName', 'lastName', 'email', 'avatar', 'designation'],
     include: [{ model: Role, attributes: ['name'] }],
     order: [['name', 'ASC']],
   });

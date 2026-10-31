@@ -121,7 +121,8 @@ function toApprovalItem(
     deliveryType: l ? l.deliveryType : null,
     approvalStatus: d.approvalStatus,
     latestVersionNumber: d.latestVersionNumber,
-    latestVersion: latest ? toVersionJson(latest) : null,
+    // The task id lets a Drive-stored file get its signed-in download address.
+    latestVersion: latest ? toVersionJson(latest, d.taskId) : null,
     task: {
       id: t ? t.id : null,
       title: t ? t.title : null,
@@ -271,6 +272,8 @@ export async function listApprovals(
     userId,
     organizationId,
   );
+  // People who approve nothing (employees) see their own submitted work and its decisions instead.
+  const ownWorkOnly = approvalScope !== null && approvalScope.length === 0;
 
   const deliverableWhere: Record<string | symbol, unknown> = {
     organizationId,
@@ -305,7 +308,9 @@ export async function listApprovals(
       model: Task,
       as: 'task',
       required: true,
-      where: buildTaskWhere(organizationId, approvalScope, query),
+      where: ownWorkOnly
+        ? { ...buildTaskWhere(organizationId, null, query), assigneeId: userId }
+        : buildTaskWhere(organizationId, approvalScope, query),
       attributes: [
         'id',
         'title',

@@ -467,9 +467,17 @@ export async function getTaskReviewPage(
   }));
 
   const provider = getStorageProvider();
+  // Files kept in Google Drive are fetched through the signed-in download route; only local
+  // files have a public address (a Drive file id is not a path on this server).
   const attachments: Array<Record<string, unknown>> = (t.attachments || []).map((a: any) => ({
     ...a,
-    url: a.url || (provider.getPublicUrl ? provider.getPublicUrl(a.storageKey) : null),
+    url:
+      a.url ||
+      (a.driveFileId
+        ? `/api/tasks/${t.id}/attachments/${a.id}/download`
+        : provider.getPublicUrl
+          ? provider.getPublicUrl(a.storageKey)
+          : null),
   }));
 
   const comments: Array<Record<string, unknown>> = (t.comments || []).map((c: any) => ({

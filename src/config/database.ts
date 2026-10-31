@@ -34,6 +34,8 @@ import { AdminAuditLog } from '../models/admin-audit-log.model';
 import { Invitation } from '../models/invitation.model';
 import { ChatDirectConversation } from '../models/chat-direct-conversation.model';
 import { ChatSpace } from '../models/chat-space.model';
+import { ChatSpaceInvite } from '../models/chat-space-invite.model';
+import { ChatRead } from '../models/chat-read.model';
 import { ProjectMilestone } from '../models/project-milestone.model';
 import { ActivityEvent } from '../models/activity-event.model';
 import { UserCapacity } from '../models/user-capacity.model';
@@ -49,7 +51,7 @@ const sequelize = new Sequelize({
   password: process.env.DB_PASSWORD || 'postgres',
   models: [User, Project, AccessRequest, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department, ProjectTemplate, ProjectTemplateTask, ProjectStatus, OrganizationApprovalWorkflow,            OrganizationProjectDefault, TaskStatus, Task,
            ProjectMember, TaskMember, TaskComment, TaskAttachment, TaskActivityLog,
-           TaskDeliverable, TaskDeliverableVersion, DeliverableVersionAnnotation, OrganizationIntegration, OrganizationChatSpace, UserGoogleChatCredential, UserGoogleCalendarCredential, AdminAuditLog, Invitation, ChatDirectConversation, ChatSpace, Notification, ProjectMilestone, ActivityEvent, UserCapacity, UserPreference],
+           TaskDeliverable, TaskDeliverableVersion, DeliverableVersionAnnotation, OrganizationIntegration, OrganizationChatSpace, UserGoogleChatCredential, UserGoogleCalendarCredential, AdminAuditLog, Invitation, ChatDirectConversation, ChatSpace, ChatSpaceInvite, ChatRead, Notification, ProjectMilestone, ActivityEvent, UserCapacity, UserPreference],
   logging: process.env.NODE_ENV === 'development' ? console.log : false,
   pool: {
     max: 10,

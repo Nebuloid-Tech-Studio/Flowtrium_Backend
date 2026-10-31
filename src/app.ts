@@ -25,6 +25,11 @@ if (staticDir) {
   app.use('/uploads', express.static(staticDir));
 }
 
+// API answers change all the time; browsers must always ask again rather than reuse a stored copy.
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 app.use('/api', routes);
 
 app.use((_req, res) => {

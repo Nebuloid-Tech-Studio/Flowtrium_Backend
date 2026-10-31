@@ -7,7 +7,9 @@ import { Department } from '../models/department.model';
 import { Role, TaskActivityAction, TaskPriority, TaskType } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
 import * as taskReviewService from './task-review.service';
-import { canAssignTo } from './user.service';
+import { canAssignTo, getAssignableUsers } from './user.service';
+import { Project } from '../models/project.model';
+import { ProjectMember } from '../models/project-member.model';
 import { effectiveSubtaskProgress } from './task-progress.service';
 import {
   createActivityLog,
@@ -78,18 +80,64 @@ async function findSubtask(
   return record;
 }
 
+/** The project's people: its manager and members. */
+async function projectPeopleIds(organizationId: string, projectId: string): Promise<number[]> {
+  const [project, members] = await Promise.all([
+    Project.findOne({ where: { id: projectId, organizationId }, attributes: ['managerId'] }),
+    ProjectMember.findAll({ where: { projectId, organizationId }, attributes: ['userId'] }),
+  ]);
+  return [...new Set([...(project ? [project.managerId] : []), ...members.map((m) => m.userId)])];
+}
+
+/**
+ * Who a subtask may go to. Whoever manages the task uses the normal assignment rule; the task's
+ * assignee may give subtasks to themselves or to people on the same project.
+ */
 async function assertAssigneeEligible(
   organizationId: string,
   assigneeId: number,
   actorId: number,
   actorRole: Role,
+  scope?: { managesTask: boolean; projectId: string },
 ): Promise<void> {
   const assignee = await User.findOne({
     where: { id: assigneeId, organizationId, status: 'ACTIVE' },
   });
-  if (!assignee || !(await canAssignTo(organizationId, actorId, actorRole, assigneeId))) {
+  if (!assignee) {
     throw new Error('Assignee not found in your organization');
   }
+  if (scope && !scope.managesTask) {
+    const people = await projectPeopleIds(organizationId, scope.projectId);
+    if (assigneeId === actorId || people.includes(assigneeId)) return;
+    throw new Error('Assignee not found in your organization');
+  }
+  if (!(await canAssignTo(organizationId, actorId, actorRole, assigneeId))) {
+    throw new Error('Assignee not found in your organization');
+  }
+}
+
+/** People the current person may give a subtask of this task to. */
+export async function listSubtaskAssignees(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  taskId: string,
+): Promise<Array<{ id: number; name: string }>> {
+  const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
+  if (!taskAuthorization.canAddSubtasks(ctx) && !taskAuthorization.canUpdateSubtask(ctx)) {
+    throw new Error('Forbidden');
+  }
+  if (taskAuthorization.canManageSubtasks(ctx)) {
+    const users = await getAssignableUsers(organizationId, userId, userRole);
+    return users.map((u) => ({ id: u.id, name: u.name }));
+  }
+  const ids = [...new Set([userId, ...(await projectPeopleIds(organizationId, ctx.task!.projectId))])];
+  const users = await User.findAll({
+    where: { id: ids, organizationId, status: 'ACTIVE' },
+    attributes: ['id', 'name'],
+    order: [['name', 'ASC']],
+  });
+  return users.map((u) => ({ id: u.id, name: u.name }));
 }
 
 async function validateStatus(organizationId: string, statusId?: string): Promise<string> {
@@ -154,7 +202,8 @@ export async function createSubtask(
 ) {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
-  if (!taskAuthorization.canCreateTask(ctx)) {
+  // Whoever manages the task, or the person it is assigned to, may split it into subtasks.
+  if (!taskAuthorization.canCreateTask(ctx) && !taskAuthorization.canAddSubtasks(ctx)) {
     throw new Error('Forbidden');
   }
 
@@ -164,7 +213,10 @@ export async function createSubtask(
   }
 
   if (data.assigneeId) {
-    await assertAssigneeEligible(organizationId, data.assigneeId, userId, userRole);
+    await assertAssigneeEligible(organizationId, data.assigneeId, userId, userRole, {
+      managesTask: taskAuthorization.canManageSubtasks(ctx),
+      projectId: parent.projectId,
+    });
   }
 
   const statusId = await validateStatus(organizationId, data.statusId);
@@ -282,7 +334,10 @@ export async function updateSubtask(
 
   // Keeping the current assignee is always fine; only a new one is checked against the rule.
   if (data.assigneeId !== undefined && data.assigneeId !== null && data.assigneeId !== record.assigneeId) {
-    await assertAssigneeEligible(organizationId, data.assigneeId, userId, userRole);
+    await assertAssigneeEligible(organizationId, data.assigneeId, userId, userRole, {
+      managesTask: taskAuthorization.canManageSubtasks(ctx),
+      projectId: ctx.task!.projectId,
+    });
   }
 
   if (data.statusId !== undefined) {
@@ -344,11 +399,13 @@ export async function deleteSubtask(
 ): Promise<void> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
-  if (!taskAuthorization.canManageSubtasks(ctx)) {
+  const record = await findSubtask(taskId, subtaskId, organizationId);
+
+  // The task's assignee may remove the subtasks they created themselves.
+  const ownSubtask = taskAuthorization.canAddSubtasks(ctx) && record.createdBy === userId;
+  if (!taskAuthorization.canManageSubtasks(ctx) && !ownSubtask) {
     throw new Error('Forbidden');
   }
-
-  const record = await findSubtask(taskId, subtaskId, organizationId);
 
   await sequelize.transaction(async (tx: Transaction) => {
     await record.destroy({ transaction: tx });

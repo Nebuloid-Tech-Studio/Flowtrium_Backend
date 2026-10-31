@@ -3,6 +3,7 @@ import { AuthRequest } from '../types';
 import { sendSuccess, sendError } from '../utils/response';
 import { getUserCredential, missingChatScopes } from '../services/google-chat.service';
 import * as conversations from '../services/google-chat-conversations.service';
+import { getUnreadSummary, markConversationRead } from '../services/google-chat-unread.service';
 
 type Handler = (req: AuthRequest, orgId: string, userId: number) => Promise<{ data: unknown; message: string; status?: number }>;
 
@@ -115,6 +116,28 @@ export async function downloadAttachment(req: AuthRequest, res: Response, next: 
     next(err);
   }
 }
+
+/** Unread chats for the badge and pop-up. Not connected (or a Google hiccup) simply means nothing unread. */
+export async function unread(req: AuthRequest, res: Response): Promise<void> {
+  const { orgId, userId } = req.user!;
+  try {
+    const credential = await getUserCredential(orgId, userId);
+    if (!credential || credential.status !== 'CONNECTED' || missingChatScopes(credential.scopes).length > 0) {
+      sendSuccess(res, { total: 0, conversations: [] }, 'Google Chat not connected');
+      return;
+    }
+    sendSuccess(res, await getUnreadSummary(orgId, userId), 'Unread chats');
+  } catch {
+    sendSuccess(res, { total: 0, conversations: [] }, 'Unread chats unavailable');
+  }
+}
+
+export const markRead = handle(async (req, orgId, userId) => {
+  const spaceId = req.params.spaceId as string;
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(spaceId)) throw new Error('Invalid conversation');
+  await markConversationRead(orgId, userId, spaceId);
+  return { data: null, message: 'Marked as read' };
+});
 
 export const listColleagues = handle(async (_req, orgId, userId) => ({
   data: { colleagues: await conversations.listColleagues(orgId, userId) },
