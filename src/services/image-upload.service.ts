@@ -38,13 +38,13 @@ export async function saveImage(folder: 'avatars' | 'logos', file: ImageUpload |
     fileSize: file.size,
     buffer: file.buffer,
   });
-  return storage.getPublicUrl(storageKey);
+  return `/api/public-images/${storageKey}`;
 }
 
 /** Deletes an image saved by saveImage. URLs that point anywhere else are left alone. */
 export async function removeImage(url: string | null | undefined): Promise<void> {
   if (!url) return;
-  const match = url.match(/\/uploads\/((?:avatars|logos)\/[0-9a-f-]{36}\.(?:png|jpg|webp))$/i);
+  const match = url.match(/\/(?:uploads|api\/public-images)\/((?:avatars|logos)\/[0-9a-f-]{36}\.(?:png|jpg|webp))$/i);
   if (!match) return;
   await storage.remove(match[1]);
 }

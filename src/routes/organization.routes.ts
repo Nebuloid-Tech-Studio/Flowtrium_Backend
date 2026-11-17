@@ -1,3 +1,4 @@
+import { requireModuleOverride } from '../middlewares/permission.middleware';
 import { Router } from 'express';
 import { uploadSingleImage } from '../middlewares/upload.middleware';
 import * as organizationController from '../controllers/organization.controller';
@@ -16,6 +17,7 @@ import {
 import { Role } from '../types';
 
 const router = Router();
+router.use(authenticate, requireModuleOverride('SETTINGS'));
 
 router.get('/', authenticate, organizationController.get);
 

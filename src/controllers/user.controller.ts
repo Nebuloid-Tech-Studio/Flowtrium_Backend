@@ -46,7 +46,7 @@ export async function getAssignableUsers(req: AuthRequest, res: Response, next: 
 export async function updateUser(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const id = Number(req.params.id);
-    const { name, email, phoneNumber, password, roleId, departmentId, designation, employeeCode, status } = req.body;
+    const { name, email, phoneNumber, password, roleId, departmentId, designation, employeeCode, status, skills } = req.body;
     const user = await userService.updateUser(req.user!.orgId, id, {
       name,
       email,
@@ -55,6 +55,7 @@ export async function updateUser(req: AuthRequest, res: Response, next: NextFunc
       roleId,
       departmentId: departmentId !== undefined ? departmentId : undefined,
       designation,
+      skills,
       employeeCode,
       status,
     }, req.user!.userId);

@@ -1,3 +1,4 @@
+import { requireModuleOverride } from '../middlewares/permission.middleware';
 import { Router } from 'express';
 import * as approvalWorkflowController from '../controllers/approval-workflow.controller';
 import { authenticate } from '../middlewares/auth.middleware';
@@ -7,6 +8,7 @@ import { updateWorkflowValidation } from '../validations/approval-workflow.valid
 import { Role } from '../types';
 
 const router = Router();
+router.use(authenticate, requireModuleOverride('SETTINGS'));
 
 router.get(
   '/',

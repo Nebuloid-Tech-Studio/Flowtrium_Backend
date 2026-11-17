@@ -7,6 +7,8 @@ import { User } from '../models/user.model';
 import { Invitation } from '../models/invitation.model';
 import { Op } from 'sequelize';
 import { AccessLevel } from '../types';
+import { OrganizationRolePermission } from '../models/permission-override.model';
+import { getRoleAccess } from './effective-permissions.service';
 
 interface CreateRoleInput {
   name: string;
@@ -41,8 +43,8 @@ const BUILT_IN_ORDER = ['Owner', 'Manager', 'Employee', 'Freelancer'];
 const LEGACY_COPY_NAMES = ['owner', 'manager', 'employee', 'admin', 'superadmin', 'freelancer'];
 
 /**
- * The roles this organization works with: the shared built-in roles (read-only here, since
- * every organization shares them) followed by the organization's own custom roles.
+ * Shared built-in roles followed by the organization's custom roles. Permission edits
+ * are scoped to the workspace through OrganizationRolePermission.
  */
 export async function getRoles(organizationId: string): Promise<Role[]> {
   const roles = await Role.findAll({
@@ -74,13 +76,7 @@ export async function getRolePermissions(roleId: number, organizationId: string)
     order: [['sortOrder', 'ASC']],
   });
 
-  const rolePermissions = await RolePermission.findAll({
-    where: { roleId },
-  });
-
-  const accessMap = new Map(
-    rolePermissions.map((rp) => [rp.permissionId, rp.accessLevel])
-  );
+  const accessMap = await getRoleAccess(roleId, organizationId);
 
   return {
     role,
@@ -128,11 +124,7 @@ export async function updateRolePermissions(
   organizationId: string,
   permissions: UpdatePermissionInput[],
 ): Promise<void> {
-  const role = await findViewableRole(roleId, organizationId);
-
-  if (role.isSystem) {
-    throw new Error('Cannot modify permissions of a system role');
-  }
+  await findViewableRole(roleId, organizationId);
 
   const validPermissionIds = (await Permission.findAll({ attributes: ['id'] })).map((p) => p.id);
   const incomingIds = permissions.map((p) => p.permissionId);
@@ -142,40 +134,14 @@ export async function updateRolePermissions(
     throw new Error(`Invalid permission IDs: ${invalidIds.join(', ')}`);
   }
 
-  const transaction = await sequelize.transaction();
-
-  try {
-    const deleteIds = permissions
-      .filter((p) => p.accessLevel === AccessLevel.NONE)
-      .map((p) => p.permissionId);
-
-    if (deleteIds.length > 0) {
-      await RolePermission.destroy({
-        where: { roleId, permissionId: deleteIds },
-        transaction,
-      });
-    }
-
-    const upsertRecords = permissions
-      .filter((p) => p.accessLevel !== AccessLevel.NONE)
-      .map((p) => ({
-        roleId,
-        permissionId: p.permissionId,
-        accessLevel: p.accessLevel,
-      }));
-
-    if (upsertRecords.length > 0) {
-      await RolePermission.bulkCreate(upsertRecords, {
-        updateOnDuplicate: ['accessLevel'],
-        transaction,
-      });
-    }
-
-    await transaction.commit();
-  } catch (error) {
-    await transaction.rollback();
-    throw error;
-  }
+  // Each workspace stores its own overlay, including explicit NONE values.
+  // Composite keys make partial module updates atomic and safe to retry.
+  await sequelize.transaction(async (transaction) => {
+    await OrganizationRolePermission.bulkCreate(
+      permissions.map((permission) => ({ ...permission, roleId, organizationId })),
+      { updateOnDuplicate: ['accessLevel', 'updatedAt'], transaction },
+    );
+  });
 }
 
 export async function deleteRole(id: number, organizationId: string): Promise<void> {

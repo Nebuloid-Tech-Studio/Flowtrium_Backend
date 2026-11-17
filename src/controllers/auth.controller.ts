@@ -4,8 +4,7 @@ import * as authService from '../services/auth.service';
 import { sendSuccess, sendError } from '../utils/response';
 import { User } from '../models/user.model';
 import { isAccessBlockedError } from '../utils/account-status';
-import { RolePermission } from '../models/role-permission.model';
-import { Permission } from '../models/permission.model';
+import { getEffectivePermissions } from '../services/effective-permissions.service';
 import { AccessLevel } from '../types';
 import { OrganizationSetting } from '../models/organization.model';
 import { saveImage, removeImage } from '../services/image-upload.service';
@@ -142,8 +141,8 @@ export async function updateProfile(req: AuthRequest, res: Response, next: NextF
 
     const result = await authService.updateProfile(userId, { name, email, phoneNumber });
     // Never send back the password hash or tokens: only what the profile page shows.
-    const { id, name: savedName, email: savedEmail, phoneNumber: savedPhone, avatar, createdAt } = result;
-    sendSuccess(res, { id, name: savedName, email: savedEmail, phoneNumber: savedPhone, avatar, createdAt }, 'Profile updated', 200);
+    const { id, name: savedName, email: savedEmail, phoneNumber: savedPhone, avatar, createdAt, designation, skills } = result;
+    sendSuccess(res, { id, name: savedName, email: savedEmail, phoneNumber: savedPhone, avatar, createdAt, designation, skills }, 'Profile updated', 200);
   } catch (err) {
     if (err instanceof Error && err.message.includes('already registered')) {
       sendError(res, err.message, 409);
@@ -179,15 +178,10 @@ export async function getCurrentUser(req: AuthRequest, res: Response, next: Next
       return;
     }
 
-    // What this person's role may open, so menus can follow the same rules the server enforces.
-    const rolePermissions = await RolePermission.findAll({
-      where: { roleId: user.roleId },
-      include: [{ model: Permission, attributes: ['key'] }],
-      attributes: ['accessLevel'],
-    });
-    const permissions = rolePermissions
-      .filter((rp) => rp.accessLevel !== AccessLevel.NONE)
-      .map((rp) => rp.permission.key);
+    const effective = await getEffectivePermissions(user.id, user.organizationId);
+    const permissions = [...effective]
+      .filter(([, level]) => level !== AccessLevel.NONE)
+      .map(([key]) => key);
 
     sendSuccess(res, { ...user.toJSON(), permissions }, 'User retrieved successfully', 200);
   } catch (err) {

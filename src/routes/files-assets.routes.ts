@@ -3,7 +3,7 @@ import { param } from 'express-validator';
 import * as filesAssetsController from '../controllers/files-assets.controller';
 import * as projectFiles from '../controllers/project-attachment.controller';
 import { authenticate } from '../middlewares/auth.middleware';
-import { requirePermission } from '../middlewares/permission.middleware';
+import { requirePermission, requireModuleOverride } from '../middlewares/permission.middleware';
 import { uploadSingleFile } from '../middlewares/upload.middleware';
 import { validate } from '../middlewares/validation.middleware';
 import { projectIdParam } from '../validations/project.validation';
@@ -12,6 +12,7 @@ const router = Router();
 
 router.use(authenticate);
 router.use(requirePermission('VIEW_FILES'));
+router.use(requireModuleOverride('FILES'));
 
 const fileIdParam = [param('attachmentId').isUUID().withMessage('Invalid file ID')];
 const folderIdParam = [param('folderId').isUUID().withMessage('Invalid folder ID')];

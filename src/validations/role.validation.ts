@@ -22,7 +22,10 @@ export const roleIdParam = [
 
 export const updateRolePermissionsValidation = [
   body('permissions')
-    .isArray({ min: 1 }).withMessage('Permissions array is required'),
+    .isArray({ min: 1 }).withMessage('Permissions array is required')
+    .bail()
+    .custom((items) => new Set(items.map((item: { permissionId?: unknown }) => String(item?.permissionId))).size === items.length)
+    .withMessage('Each permission may appear only once'),
 
   body('permissions.*.permissionId')
     .isInt().withMessage('Permission ID must be an integer')

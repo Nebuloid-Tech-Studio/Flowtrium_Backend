@@ -1,3 +1,4 @@
+import { requirePermissionOverride } from '../middlewares/permission.middleware';
 import { Router } from 'express';
 import * as invitationController from '../controllers/invitation.controller';
 import { authenticate } from '../middlewares/auth.middleware';
@@ -10,7 +11,7 @@ import {
   invitationTokenParam,
   acceptInvitationValidation,
 } from '../validations/invitation.validation';
-import { Role } from '../types';
+import { AccessLevel, Role } from '../types';
 
 const router = Router();
 
@@ -34,7 +35,7 @@ router.use(authenticate, authorize(Role.OWNER, Role.MANAGER));
 
 router.get('/', invitationController.list);
 router.get('/roles', invitationController.roles);
-router.post('/', sendLimit, createInvitationValidation, validate, invitationController.create);
+router.post('/', requirePermissionOverride('CREATE_USERS', AccessLevel.CREATE_UPDATE), sendLimit, createInvitationValidation, validate, invitationController.create);
 router.post('/:id/resend', sendLimit, invitationIdParam, validate, invitationController.resend);
 router.delete('/:id', invitationIdParam, validate, invitationController.cancel);
 

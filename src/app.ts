@@ -3,10 +3,11 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import express from 'express';
+import path from 'path';
 import cors from 'cors';
 import sequelize from './config/database';
 import routes from './routes';
-import { getStaticMountDirectory } from './services/storage.service';
+import { getStaticMountDirectory, LocalStorageProvider } from './services/storage.service';
 import { sendError } from './utils/response';
 
 const app = express();
@@ -21,6 +22,11 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 const staticDir = getStaticMountDirectory();
+// Profile photos and logos always use local storage, including when task files use Drive.
+const imageRoot = new LocalStorageProvider().rootDir;
+for (const folder of ['avatars', 'logos']) {
+  app.use(`/api/public-images/${folder}`, express.static(path.join(imageRoot, folder)));
+}
 if (staticDir) {
   app.use('/uploads', express.static(staticDir));
 }

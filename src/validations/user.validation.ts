@@ -2,6 +2,16 @@ import { body, param, query } from 'express-validator';
 import { UserStatus } from '../types';
 
 export const updateUserValidation = [
+  body('skills')
+    .optional()
+    .isArray().withMessage('Skills must be a list of skill names'),
+
+  body('skills.*')
+    .isString().withMessage('Each skill must be text')
+    .bail()
+    .trim()
+    .notEmpty().withMessage('Skill names cannot be empty'),
+
   body('name')
     .optional()
     .trim()

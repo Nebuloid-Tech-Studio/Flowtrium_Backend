@@ -147,6 +147,7 @@ export async function updateUser(
     roleId?: number;
     departmentId?: number | null;
     designation?: string;
+    skills?: string[];
     employeeCode?: string;
     status?: string;
   },
@@ -224,6 +225,14 @@ export async function updateUser(
   }
 
   const updateData: any = { ...data };
+  if (data.skills !== undefined) {
+    const uniqueSkills = new Map<string, string>();
+    for (const skill of data.skills) {
+      const name = skill.trim().replace(/\s+/g, ' ');
+      if (name) uniqueSkills.set(name.toLowerCase(), name);
+    }
+    updateData.skills = [...uniqueSkills.values()];
+  }
   if (data.password) {
     updateData.password = await bcrypt.hash(data.password, SALT_ROUNDS);
   }

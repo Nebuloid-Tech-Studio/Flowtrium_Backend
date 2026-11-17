@@ -1,3 +1,4 @@
+import { requireModuleOverride } from '../middlewares/permission.middleware';
 import { Router } from 'express';
 import * as projectStatusController from '../controllers/project-status.controller';
 import { authenticate } from '../middlewares/auth.middleware';
@@ -12,6 +13,7 @@ import {
 import { Role } from '../types';
 
 const router = Router();
+router.use(authenticate, requireModuleOverride('SETTINGS'));
 
 router.get(
   '/options',

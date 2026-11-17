@@ -1,4 +1,7 @@
+import { requirePermissionOverride, requirePermission } from '../middlewares/permission.middleware';
 import { Router } from 'express';
+import { body } from 'express-validator';
+import * as userPermissions from '../controllers/user-permissions.controller';
 import * as userController from '../controllers/user.controller';
 import { authenticate } from '../middlewares/auth.middleware';
 import { authorize } from '../middlewares/authorize.middleware';
@@ -8,7 +11,7 @@ import {
   userIdParam,
   listUsersValidation,
 } from '../validations/user.validation';
-import { Role } from '../types';
+import { AccessLevel, Role } from '../types';
 import { rateLimit } from '../middlewares/rate-limit.middleware';
 
 const resetLimit = rateLimit({
@@ -19,12 +22,25 @@ const resetLimit = rateLimit({
 
 const router = Router();
 
+router.get('/:id/permissions', authenticate, authorize(Role.OWNER), userIdParam, validate, userPermissions.get);
+router.patch('/:id/permissions', authenticate, authorize(Role.OWNER), [
+  ...userIdParam,
+  body('roleId').isInt({ min: 1 }).toInt(),
+  body('permissions').isArray().bail().custom((items) => {
+    const ids = items.map((item: { permissionId?: unknown }) => String(item?.permissionId));
+    return new Set(ids).size === ids.length;
+  }).withMessage('Each permission may appear only once'),
+  body('permissions.*.permissionId').isInt({ min: 1 }).toInt(),
+  body('permissions.*.accessLevel').custom((value) => value === null || Object.values(AccessLevel).includes(value)),
+], validate, userPermissions.update);
+
 router.get(
   '/',
   authenticate,
   authorize(Role.OWNER, Role.MANAGER),
   listUsersValidation,
   validate,
+  requirePermission('VIEW_USERS'),
   userController.getUsers,
 );
 router.get('/assignable', authenticate, userController.getAssignableUsers);
@@ -36,6 +52,7 @@ router.get(
   authorize(Role.OWNER, Role.MANAGER),
   userIdParam,
   validate,
+  requirePermission('VIEW_USERS'),
   userController.getUserById,
 );
 
@@ -45,6 +62,7 @@ router.patch(
   authorize(Role.OWNER),
   [...userIdParam, ...updateUserValidation],
   validate,
+  requirePermissionOverride('EDIT_USERS', AccessLevel.CREATE_UPDATE),
   userController.updateUser,
 );
 
@@ -56,6 +74,7 @@ router.delete(
   authorize(Role.OWNER, Role.MANAGER),
   userIdParam,
   validate,
+  requirePermissionOverride('DELETE_USERS', AccessLevel.FULL),
   userController.deleteUser,
 );
 
