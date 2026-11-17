@@ -28,19 +28,25 @@ import searchRoutes from './search.routes';
 import teamCapacityRoutes from './team-capacity.routes';
 import preferencesRoutes from './preferences.routes';
 import taskStatusRoutes from './task-status.routes';
+import attendanceRoutes from './attendance.routes';
+import deviceAgentRoutes from './device-agent.routes';
 
 
 
 const router = Router();
 
 router.use('/auth', authRoutes);
+router.use('/attendance', attendanceRoutes);
+router.use('/device-agents', deviceAgentRoutes);
 router.use('/dashboard', dashboardRoutes);
 router.use('/users', userRoutes);
 router.use('/projects', projectRoutes);
-router.use('/organization', organizationRoutes);
+// Mounted before /organization: its router authenticates every request, which would block Google's
+// browser redirect to the public callback routes.
 router.use('/organization/google-drive', googleDriveRoutes);
 router.use('/organization/google-chat', googleChatRoutes);
 router.use('/organization/google-calendar', googleCalendarRoutes);
+router.use('/organization', organizationRoutes);
 router.use('/roles', roleRoutes);
 router.use('/departments', departmentRoutes);
 router.use('/project-templates', projectTemplateRoutes);

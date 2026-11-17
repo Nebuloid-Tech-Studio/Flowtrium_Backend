@@ -93,6 +93,14 @@ export async function getCompletedStatus(organizationId: string): Promise<TaskSt
   return status;
 }
 
+export async function getAssignedStatus(organizationId: string): Promise<TaskStatus> {
+  const status = await findTaskStatusByName(organizationId, 'Assigned');
+  if (!status) {
+    throw new Error('Assigned status not found. Configure an "Assigned" task status.');
+  }
+  return status;
+}
+
 export async function getRevisionRequiredStatus(organizationId: string): Promise<TaskStatus> {
   let status = await findTaskStatusByName(organizationId, 'Revision Required');
   if (!status) {

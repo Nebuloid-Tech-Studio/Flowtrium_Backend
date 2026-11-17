@@ -147,6 +147,13 @@ export class Task extends Model {
   })
   updatedBy!: number | null;
 
+  @ForeignKey(() => User)
+  @Column({
+    type: DataType.INTEGER,
+    allowNull: true,
+  })
+  assignedBy!: number | null;
+
   @BelongsTo(() => OrganizationSetting, 'organizationId')
   organization!: OrganizationSetting;
 
@@ -167,6 +174,9 @@ export class Task extends Model {
 
   @BelongsTo(() => User, 'updatedBy')
   updater!: User | null;
+
+  @BelongsTo(() => User, 'assignedBy')
+  assigner!: User | null;
 
   @BelongsTo(() => Task, {
     as: 'parent',

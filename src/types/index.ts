@@ -39,6 +39,7 @@ export type ClosureScope = 'organization' | 'user';
 
 export interface AuthRequest extends Request {
   user?: JwtPayload;
+  agent?: { id: string; organizationId: string };
   permissionsMap?: Map<string, AccessLevel>;
   permissionOverridesMap?: Map<string, AccessLevel>;
   closureScope?: ClosureScope;

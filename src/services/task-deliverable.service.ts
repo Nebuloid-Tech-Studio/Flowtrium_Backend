@@ -652,7 +652,9 @@ async function applyDecision(
 ): Promise<Record<string, unknown>> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
-  if (!taskAuthorization.canEditTask(ctx)) {
+  // Designs are decided by whoever may approve the task: the assigner, the project manager, the Owner.
+  const isOwnerDecision = userRole === Role.OWNER;
+  if (!taskAuthorization.canApproveStage(ctx, 'manager') || (ctx.isAssignee && !isOwnerDecision)) {
     throw new Error('Forbidden');
   }
 

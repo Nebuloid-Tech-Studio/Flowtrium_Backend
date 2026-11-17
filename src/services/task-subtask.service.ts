@@ -1,11 +1,13 @@
-import { Transaction } from 'sequelize';
+import { Op, Transaction } from 'sequelize';
 import sequelize from '../config/database';
 import { addAssigneeToTeam } from './project-member.service';
 import { Task } from '../models/task.model';
 import { TaskStatus } from '../models/task-status.model';
 import { User } from '../models/user.model';
+import { Role as RoleModel } from '../models/role.model';
 import { Department } from '../models/department.model';
 import { Role, TaskActivityAction, TaskPriority, TaskType } from '../types';
+import { destroyTasksWithDependents, removeStoredFiles } from './task-deletion.service';
 import { TaskAuthorizationService } from './task-authorization.service';
 import * as taskReviewService from './task-review.service';
 import { canAssignTo, getAssignableUsers } from './user.service';
@@ -81,18 +83,80 @@ async function findSubtask(
   return record;
 }
 
-/** The project's people: its manager and members. */
-async function projectPeopleIds(organizationId: string, projectId: string): Promise<number[]> {
+/** Owner > Manager > Employee > Freelancer. Admins rank with Owners. */
+function rankOf(roleName: string): number {
+  const name = roleName.trim().toLowerCase();
+  if (name === 'owner' || name === 'admin' || name === 'superadmin') return 4;
+  if (name === 'manager') return 3;
+  if (name === 'employee') return 2;
+  return 1;
+}
+
+/** Active people in the organization whose rank is at or below `actorRank`, other than the actor. */
+async function orgPeopleAtOrBelowRank(
+  organizationId: string,
+  actorId: number,
+  actorRank: number,
+): Promise<number[]> {
+  const people = await User.findAll({
+    where: { organizationId, status: 'ACTIVE', id: { [Op.ne]: actorId } },
+    attributes: ['id', 'roleId'],
+  });
+  const roles = await RoleModel.findAll({
+    where: { id: [...new Set(people.map((p) => p.roleId))] },
+    attributes: ['id', 'name'],
+  });
+  const roleNameById = new Map(roles.map((r) => [r.id, r.name]));
+  return people
+    .filter((p) => rankOf(roleNameById.get(p.roleId) ?? '') <= actorRank)
+    .map((p) => p.id);
+}
+
+/**
+ * People the actor may give a subtask to, never the actor themselves. Managers may give to any
+ * employee in the organization, employees to any employee or freelancer in it. Everyone else only
+ * to project people at their own rank or below.
+ */
+async function subtaskPeopleIds(
+  organizationId: string,
+  projectId: string,
+  actorId: number,
+  actorRole: string,
+): Promise<number[]> {
+  const role = actorRole.toUpperCase();
+  if (role === Role.MANAGER) {
+    const users = await getAssignableUsers(organizationId, actorId, Role.MANAGER);
+    return users.filter((u) => u.id !== actorId).map((u) => u.id);
+  }
+  if (role === Role.EMPLOYEE) {
+    return orgPeopleAtOrBelowRank(organizationId, actorId, rankOf(role));
+  }
   const [project, members] = await Promise.all([
     Project.findOne({ where: { id: projectId, organizationId }, attributes: ['managerId'] }),
     ProjectMember.findAll({ where: { projectId, organizationId }, attributes: ['userId'] }),
   ]);
-  return [...new Set([...(project ? [project.managerId] : []), ...members.map((m) => m.userId)])];
+  const ids = [...new Set([...(project ? [project.managerId] : []), ...members.map((m) => m.userId)])]
+    .filter((id) => id !== actorId);
+  if (ids.length === 0) return [];
+
+  const people = await User.findAll({
+    where: { id: ids, organizationId, status: 'ACTIVE' },
+    attributes: ['id', 'roleId'],
+  });
+  const roles = await RoleModel.findAll({
+    where: { id: [...new Set(people.map((p) => p.roleId))] },
+    attributes: ['id', 'name'],
+  });
+  const roleNameById = new Map(roles.map((r) => [r.id, r.name]));
+  const actorRank = rankOf(actorRole);
+  return people
+    .filter((p) => rankOf(roleNameById.get(p.roleId) ?? '') <= actorRank)
+    .map((p) => p.id);
 }
 
 /**
  * Who a subtask may go to. Whoever manages the task uses the normal assignment rule; the task's
- * assignee may give subtasks to themselves or to people on the same project.
+ * assignee may give subtasks to people on the same project at their own rank or below.
  */
 async function assertAssigneeEligible(
   organizationId: string,
@@ -108,8 +172,8 @@ async function assertAssigneeEligible(
     throw new Error('Assignee not found in your organization');
   }
   if (scope && !scope.managesTask) {
-    const people = await projectPeopleIds(organizationId, scope.projectId);
-    if (assigneeId === actorId || people.includes(assigneeId)) return;
+    const people = await subtaskPeopleIds(organizationId, scope.projectId, actorId, actorRole);
+    if (people.includes(assigneeId)) return;
     throw new Error('Assignee not found in your organization');
   }
   if (!(await canAssignTo(organizationId, actorId, actorRole, assigneeId))) {
@@ -132,7 +196,8 @@ export async function listSubtaskAssignees(
     const users = await getAssignableUsers(organizationId, userId, userRole);
     return users.map((u) => ({ id: u.id, name: u.name }));
   }
-  const ids = [...new Set([userId, ...(await projectPeopleIds(organizationId, ctx.task!.projectId))])];
+  const ids = await subtaskPeopleIds(organizationId, ctx.task!.projectId, userId, userRole);
+  if (ids.length === 0) return [];
   const users = await User.findAll({
     where: { id: ids, organizationId, status: 'ACTIVE' },
     attributes: ['id', 'name'],
@@ -247,6 +312,7 @@ export async function createSubtask(
         progress: 0,
         sortOrder,
         assigneeId: data.assigneeId ?? null,
+        assignedBy: data.assigneeId ? userId : null,
         createdBy: userId,
       },
       { transaction: tx },
@@ -360,7 +426,12 @@ export async function updateSubtask(
     if (data.description !== undefined) updates.description = data.description;
     if (data.priority !== undefined) updates.priority = data.priority;
     if (data.deadline !== undefined) updates.deadline = data.deadline;
-    if (data.assigneeId !== undefined) updates.assigneeId = data.assigneeId;
+    if (data.assigneeId !== undefined) {
+      updates.assigneeId = data.assigneeId;
+      if (data.assigneeId !== record.assigneeId) {
+        updates.assignedBy = data.assigneeId ? userId : null;
+      }
+    }
     if (data.progress !== undefined) updates.progress = data.progress;
     if (data.estimatedHours !== undefined) updates.estimatedHours = data.estimatedHours;
     if (data.actualHours !== undefined) updates.actualHours = data.actualHours;
@@ -417,7 +488,8 @@ export async function deleteSubtask(
     throw new Error('Forbidden');
   }
 
-  await sequelize.transaction(async (tx: Transaction) => {
-    await record.destroy({ transaction: tx });
-  });
+  const storageKeys = await sequelize.transaction(async (tx: Transaction) =>
+    destroyTasksWithDependents(tx, organizationId, [record.id]),
+  );
+  await removeStoredFiles(organizationId, storageKeys);
 }

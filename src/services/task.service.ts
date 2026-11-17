@@ -7,7 +7,7 @@ import { User } from '../models/user.model';
 import { Project } from '../models/project.model';
 import { ProjectMember } from '../models/project-member.model';
 import { TaskMember } from '../models/task-member.model';
-import { Role, TaskActivityAction, TaskPriority } from '../types';
+import { ProjectStatus as ProjectStatusEnum, Role, TaskActivityAction, TaskPriority } from '../types';
 import {
   TaskAuthorizationService,
   TaskAccessContext,
@@ -22,7 +22,7 @@ import { canAssignTo } from './user.service';
 import { effectiveTaskProgress } from './task-progress.service';
 import { notifyTaskAssigned } from './task-notifications.service';
 import { addAssigneeToTeam } from './project-member.service';
-
+import { destroyTasksWithDependents, removeStoredFiles } from './task-deletion.service';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -87,9 +87,12 @@ const TASK_LIST_INCLUDE = [
   { model: TaskStatus, as: 'taskStatus', attributes: ['id', 'name', 'color', 'isCompleted'] },
 ];
 
+// Tasks of a deleted project are not listed: the required join drops them (Project is paranoid).
+const ACTIVE_PROJECT_JOIN = [{ model: Project, as: 'project', required: true, attributes: [] }];
+
 const GLOBAL_TASK_LIST_INCLUDE = [
   ...TASK_LIST_INCLUDE,
-  { model: Project, as: 'project', attributes: ['id', 'name', 'managerId'] },
+  { model: Project, as: 'project', required: true, attributes: ['id', 'name', 'managerId', 'status'] },
 ];
 
 const TASK_LIST_COUNTS: ProjectionAlias[] = [
@@ -317,6 +320,7 @@ async function resolveListPermissions(
       isProjectMember,
       isTaskMember: memberTaskSet.has(task.id),
       isAssignee: task.assigneeId === userId,
+      projectCompleted: project?.status === ProjectStatusEnum.COMPLETED,
     };
     permissions.set(task.id, taskAuthorization.getPermissions(ctx));
   }
@@ -419,7 +423,7 @@ export async function getGlobalTasks(
     subQuery: false,
   });
 
-  const count = await Task.count({ where });
+  const count = await Task.count({ where, include: ACTIVE_PROJECT_JOIN });
 
   const permissionsByTask = await resolveListPermissions(
     rows,
@@ -495,6 +499,7 @@ export async function createTask(
         deadline: data.deadline || null,
         departmentId,
         assigneeId: data.assigneeId || null,
+        assignedBy: data.assigneeId ? userId : null,
         estimatedHours: data.estimatedHours || null,
         createdBy: userId,
       },
@@ -647,7 +652,11 @@ export async function updateTask(
       await ensureTaskMember(organizationId, task.id, data.assigneeId, t);
     }
 
-    await task.update({ ...data, updatedBy: userId }, { transaction: t });
+    const assignerChange =
+      data.assigneeId !== undefined && data.assigneeId !== task.assigneeId
+        ? { assignedBy: data.assigneeId ? userId : null }
+        : {};
+    await task.update({ ...data, ...assignerChange, updatedBy: userId }, { transaction: t });
 
     return task;
   });
@@ -666,9 +675,10 @@ export async function deleteTask(
   }
 
   const task = ctx.task!;
-  await sequelize.transaction(async (t: Transaction) => {
-    await task.destroy({ transaction: t });
-  });
+  const storageKeys = await sequelize.transaction(async (t: Transaction) =>
+    destroyTasksWithDependents(t, organizationId, [task.id]),
+  );
+  await removeStoredFiles(organizationId, storageKeys);
   // Deleting removes the task's history with it, so the deletion itself is kept in the activity log.
   void recordActivity({
     organizationId,

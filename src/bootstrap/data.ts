@@ -22,6 +22,7 @@ export interface RolePermissionDef {
 }
 
 export const MODULES: ModuleDef[] = [
+  { key: 'ATTENDANCE', displayName: 'Attendance', sortOrder: 9 },
   { key: 'USERS', displayName: 'Users', sortOrder: 1 },
   { key: 'PROJECTS', displayName: 'Projects', sortOrder: 2 },
   { key: 'TASKS', displayName: 'Tasks', sortOrder: 3 },
@@ -33,6 +34,9 @@ export const MODULES: ModuleDef[] = [
 ];
 
 export const PERMISSIONS: PermissionDef[] = [
+  { key: 'VIEW_ATTENDANCE', displayName: 'View Attendance', moduleKey: 'ATTENDANCE' },
+  { key: 'MANAGE_ATTENDANCE', displayName: 'View Team Attendance', moduleKey: 'ATTENDANCE' },
+  { key: 'MANAGE_DEVICES', displayName: 'Manage Attendance Devices', moduleKey: 'ATTENDANCE' },
   { key: 'VIEW_USERS', displayName: 'View Users', moduleKey: 'USERS' },
   { key: 'CREATE_USERS', displayName: 'Create Users', moduleKey: 'USERS' },
   { key: 'EDIT_USERS', displayName: 'Edit Users', moduleKey: 'USERS' },
@@ -85,6 +89,9 @@ export const SYSTEM_ROLES: SystemRoleDef[] = [
 ];
 
 export const ROLE_PERMISSIONS: RolePermissionDef[] = [
+  ...['Manager', 'Employee', 'Freelancer'].map((roleName) => ({ roleName, permissionKey: 'VIEW_ATTENDANCE', accessLevel: 'VIEW' as const })),
+  { roleName: 'Manager', permissionKey: 'MANAGE_ATTENDANCE', accessLevel: 'VIEW' },
+  { roleName: 'Manager', permissionKey: 'MANAGE_DEVICES', accessLevel: 'CREATE_UPDATE' },
     ...['Owner'].flatMap((roleName) =>
     ALL_PERMISSION_KEYS.map((key) => ({
       roleName,

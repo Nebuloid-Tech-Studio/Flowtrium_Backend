@@ -77,6 +77,9 @@ export async function streamOrganizationExport(organizationId: string, organizat
     p,
   );
   const sections: Array<[string, Row[]]> = [
+    ['attendance-sessions.json', await select('SELECT * FROM "attendance_sessions" WHERE "organizationId" = :id ORDER BY "startedAt"', p)],
+    ['attendance-breaks.json', await select('SELECT b.* FROM "attendance_breaks" b JOIN "attendance_sessions" s ON s."id" = b."sessionId" WHERE s."organizationId" = :id', p)],
+    ['attendance-devices.json', await select('SELECT "id", "name", "deviceType", "isActive", "revokedAt", "createdAt" FROM "device_agents" WHERE "organizationId" = :id', p)],
     ['users.json', await select(`SELECT ${USER_COLUMNS} FROM "users" WHERE "organizationId" = :id ORDER BY "id"`, p)],
     ['departments.json', await select('SELECT * FROM "departments" WHERE "organizationId" = :id ORDER BY "id"', p)],
     ['projects.json', await select('SELECT * FROM "projects" WHERE "organizationId" = :id ORDER BY "createdAt"', p)],
@@ -109,6 +112,8 @@ export async function streamUserExport(userId: number, userEmail: string, res: R
 
   const [profile] = await select(`SELECT ${USER_COLUMNS} FROM "users" WHERE "id" = :id`, p);
   const sections: Array<[string, Row[]]> = [
+    ['attendance-sessions.json', await select('SELECT * FROM "attendance_sessions" WHERE "employeeId" = :id ORDER BY "startedAt"', p)],
+    ['attendance-breaks.json', await select('SELECT b.* FROM "attendance_breaks" b JOIN "attendance_sessions" s ON s."id" = b."sessionId" WHERE s."employeeId" = :id', p)],
     ['tasks.json', await select('SELECT * FROM "tasks" WHERE "assigneeId" = :id OR "createdBy" = :id ORDER BY "createdAt"', p)],
     ['task-comments.json', await select('SELECT * FROM "task_comments" WHERE "userId" = :id ORDER BY "createdAt"', p)],
     ['task-attachments.json', await select(`SELECT ${ATTACHMENT_COLUMNS} FROM "task_attachments" WHERE "uploadedBy" = :id`, p)],

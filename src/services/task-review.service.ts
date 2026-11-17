@@ -19,8 +19,8 @@ import {
 import {
   createActivityLog,
   getUnderReviewStatus,
+  getAssignedStatus,
   getCompletedStatus,
-  getRevisionRequiredStatus,
 } from './task-activity.service';
 import { getRequiredDeliverableApprovalState } from './task-deliverable.service';
 import { DeliverableApprovalGateError } from '../utils/task-service-error';
@@ -116,7 +116,7 @@ export interface ReviewLog {
 
 export interface TimelineStep {
   title: string;
-  completed: boolean;
+  state: 'done' | 'current' | 'sent_back';
   completedAt: Date | string | null;
   user: ReviewActor | null;
 }
@@ -155,150 +155,65 @@ function firstWhere(logs: ReviewLog[], predicate: (log: ReviewLog) => boolean): 
   return logs.find(predicate) || null;
 }
 
-function lastWhere(logs: ReviewLog[], predicate: (log: ReviewLog) => boolean): ReviewLog | null {
-  for (let i = logs.length - 1; i >= 0; i -= 1) {
-    if (predicate(logs[i])) {
-      return logs[i];
-    }
-  }
-  return null;
-}
-
-function statusNameOf(statusId: unknown, map: Map<string, string>): string | null {
-  if (typeof statusId !== 'string') {
-    return null;
-  }
-  return map.get(statusId) || null;
-}
-
-function isStartEvent(log: ReviewLog, statusNames: Map<string, string>): boolean {
-  const d = detailsOf(log);
-  if (log.action === TaskActivityAction.STATUS_CHANGED) {
-    const toName =
-      (d.toName as string | undefined) ||
-      statusNameOf(d.toStatusId, statusNames) ||
-      statusNameOf(d.new, statusNames);
-    if (toName && toName.toLowerCase() === 'in progress') {
-      return true;
-    }
-  }
-  if (log.action === TaskActivityAction.UPDATED) {
-    const changes: Array<{ field: string; old: unknown; new: unknown }> = Array.isArray(d.changes)
-      ? d.changes
-      : [];
-    const progressChange = changes.find((c) => c.field === 'progress');
-    if (progressChange && Number(progressChange.old) === 0 && Number(progressChange.new) > 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function buildReviewTimeline(
-  task: Record<string, any>,
-  logs: ReviewLog[],
-  statusNames: Map<string, string>,
-): TimelineStep[] {
-  const createdLog = firstWhere(logs, (l) => l.action === TaskActivityAction.CREATED);
-  const assignedLog = firstWhere(logs, (l) => l.action === TaskActivityAction.ASSIGNED);
-  const startedLog = firstWhere(logs, (l) => isStartEvent(l, statusNames));
-  const isSubmission = (l: ReviewLog) => detailsOf(l).transition === 'SUBMITTED_FOR_REVIEW';
-  const firstSubmittedLog = firstWhere(logs, isSubmission);
-  // The latest submission, so a resubmitted task shows when it was sent in again.
-  const submittedLog = lastWhere(logs, isSubmission);
-  const rejectedLog = lastWhere(logs, (l) => detailsOf(l).transition === 'REJECTED');
-  // A rejection, or the Owner reopening a finished task, supersedes any approval recorded before it.
-  const sinceLastRejection = rejectedLog ? logs.slice(logs.lastIndexOf(rejectedLog) + 1) : logs;
-  const finalApprovalLog = lastWhere(
-    sinceLastRejection,
-    (l) => detailsOf(l).transition === 'APPROVED' && detailsOf(l).completed === true,
-  );
-  const completedLog = lastWhere(sinceLastRejection, (l) => l.action === TaskActivityAction.COMPLETED);
-
-  const isCompleted =
-    task.taskStatus?.isCompleted === true || !!finalApprovalLog || !!completedLog;
-  const isUnderReview = isUnderReviewStatus(task);
-  const phase = reviewPhaseOf(logs);
-
-  let state: 'pending' | 'in_progress' | 'in_review' | 'revision' | 'completed';
-  if (isCompleted) {
-    state = 'completed';
-  } else if (phase === 'revision') {
-    state = 'revision';
-  } else if (phase === 'in_review' || isUnderReview) {
-    state = 'in_review';
-  } else if (!!startedLog || Number(task.progress) > 0) {
-    state = 'in_progress';
-  } else {
-    state = 'pending';
-  }
-
-  const hasAssignee = !!task.assigneeId || !!assignedLog;
-  const step = (
+/**
+ * The cycles that have happened, oldest first: created, assigned, then one block per review round.
+ * Submitting opens a Review; a rejection marks it sent back and returns the task to Assigned;
+ * an approval completes the task (Approved and Completed together).
+ */
+export function buildReviewTimeline(task: Record<string, any>, logs: ReviewLog[]): TimelineStep[] {
+  const steps: TimelineStep[] = [];
+  const add = (
     title: string,
-    completed: boolean,
-    completedAt: Date | string | null,
+    state: TimelineStep['state'],
+    at: Date | string | null,
     user: ReviewActor | null,
-  ): TimelineStep => ({ title, completed, completedAt, user });
+  ) => {
+    steps.push({ title, state, completedAt: at, user });
+  };
+  const lastNamed = (title: string): TimelineStep | null =>
+    [...steps].reverse().find((s) => s.title === title) ?? null;
+  const settle = () => steps.forEach((s) => {
+    if (s.state === 'current') s.state = 'done';
+  });
 
-  const created = step(
+  const createdLog = firstWhere(logs, (l) => l.action === TaskActivityAction.CREATED);
+  add(
     'Task Created',
-    true,
+    'done',
     createdLog?.createdAt || task.createdAt || null,
     createdLog?.user || task.creator || null,
   );
-  const assigned = step(
-    'Assigned',
-    hasAssignee,
-    assignedLog?.createdAt || null,
-    assignedLog?.user || null,
-  );
-  const started = step(
-    'Task Started',
-    state !== 'pending',
-    // Work that was submitted without being marked "In Progress" first started no later than that.
-    startedLog?.createdAt || firstSubmittedLog?.createdAt || null,
-    startedLog?.user || firstSubmittedLog?.user || null,
-  );
-  const submitted = step(
-    'Submitted For Review',
-    state === 'in_review' || state === 'revision' || state === 'completed',
-    submittedLog?.createdAt || null,
-    submittedLog?.user || null,
-  );
-  const revision = step(
-    'Revision Required',
-    state === 'revision',
-    rejectedLog?.createdAt || null,
-    rejectedLog?.user || null,
-  );
-  const review = step(
-    'Review',
-    state === 'completed',
-    finalApprovalLog?.createdAt || null,
-    finalApprovalLog?.user || null,
-  );
-  const completed = step(
-    'Completed',
-    state === 'completed',
-    isCompleted
-      ? finalApprovalLog?.createdAt || completedLog?.createdAt || task.updatedAt || null
-      : null,
-    completedLog?.user || finalApprovalLog?.user || null,
-  );
 
-  switch (state) {
-    case 'completed':
-      return [created, assigned, started, submitted, review, completed];
-    case 'revision':
-      return [created, assigned, started, submitted, revision];
-    case 'in_review':
-      return [created, assigned, started, submitted];
-    case 'in_progress':
-      return [created, assigned, started];
-    default:
-      return [created, assigned];
+  const assignedLog = firstWhere(logs, (l) => l.action === TaskActivityAction.ASSIGNED);
+  if (task.assigneeId || assignedLog) {
+    add('Task Assigned', 'done', assignedLog?.createdAt || null, assignedLog?.user || null);
   }
+
+  for (const log of logs) {
+    const d = detailsOf(log);
+    if (d.transition === 'SUBMITTED_FOR_REVIEW') {
+      settle();
+      add('Review', 'current', log.createdAt, log.user ?? null);
+    } else if (d.transition === 'REJECTED') {
+      const review = lastNamed('Review');
+      if (review && review.state === 'current') review.state = 'sent_back';
+      if (d.reopened === true) {
+        const completed = lastNamed('Completed');
+        if (completed) completed.state = 'sent_back';
+      }
+      settle();
+      add('Task Assigned', 'current', log.createdAt, log.user ?? null);
+    } else if (d.transition === 'APPROVED' && d.completed === true) {
+      settle();
+      add('Approved', 'done', log.createdAt, log.user ?? null);
+      add('Completed', 'done', log.createdAt, log.user ?? null);
+    }
+  }
+
+  if (task.taskStatus?.isCompleted === true && !lastNamed('Completed')) {
+    add('Completed', 'done', task.updatedAt || null, null);
+  }
+  return steps;
 }
 
 export function buildApprovalStages(_workflow: OrganizationApprovalWorkflow | null): ApprovalStage[] {
@@ -448,12 +363,8 @@ export async function getTaskReviewPage(
     throw new Error('Task not found');
   }
 
-  const [workflow, statuses] = await Promise.all([
-    OrganizationApprovalWorkflow.findOne({ where: { organizationId } }),
-    TaskStatus.findAll({ where: { organizationId } }),
-  ]);
+  const workflow = await OrganizationApprovalWorkflow.findOne({ where: { organizationId } });
 
-  const statusNames = new Map(statuses.map((s) => [s.id, s.name]));
   const t = fullTask.toJSON() as any;
   const logs = toReviewLogs(t.activityLogs || []);
 
@@ -496,7 +407,7 @@ export async function getTaskReviewPage(
   }));
 
   const approval = computeApproval(workflow, t, logs, ctx);
-  const reviewTimeline = buildReviewTimeline(t, logs, statusNames);
+  const reviewTimeline = buildReviewTimeline(t, logs);
   const activityTimeline: Array<Record<string, unknown>> = logs
     .slice()
     .reverse()
@@ -834,8 +745,8 @@ export async function rejectTask(
   const oldStatusName = currentStatus?.name || null;
 
   await sequelize.transaction(async (tx: Transaction) => {
-    const revision = await getRevisionRequiredStatus(organizationId);
-    await task.update({ statusId: revision.id, updatedBy: userId }, { transaction: tx });
+    const assigned = await getAssignedStatus(organizationId);
+    await task.update({ statusId: assigned.id, updatedBy: userId }, { transaction: tx });
     await createActivityLog(
       organizationId,
       task.id,
@@ -847,9 +758,9 @@ export async function rejectTask(
         reason,
         reopened,
         fromStatusId: oldStatusId,
-        toStatusId: revision.id,
+        toStatusId: assigned.id,
         fromName: oldStatusName,
-        toName: revision.name,
+        toName: assigned.name,
       },
       tx,
     );

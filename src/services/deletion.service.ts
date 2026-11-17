@@ -78,6 +78,8 @@ export async function purgeOrganization(organizationId: string, actorEmail: stri
 
   // Order matters: rows that block deletion (no cascade) are removed before what they point to.
   const statements = [
+    'DELETE FROM "attendance_sessions" WHERE "organizationId" = :id',
+    'DELETE FROM "device_agents" WHERE "organizationId" = :id',
     'DELETE FROM "deliverable_version_annotations" WHERE "organizationId" = :id',
     'DELETE FROM "task_deliverable_versions" WHERE "organizationId" = :id',
     'DELETE FROM "project_attachments" WHERE "organizationId" = :id',

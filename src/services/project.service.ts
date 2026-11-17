@@ -1,8 +1,9 @@
 import crypto from 'crypto';
-import { Op, QueryTypes, literal, type ProjectionAlias } from 'sequelize';
+import { Op, QueryTypes, Transaction, literal, type ProjectionAlias } from 'sequelize';
 import sequelize from '../config/database';
 import { recordActivity } from './activity-event.service';
 import { notifyProjectUpdated } from './task-notifications.service';
+import { destroyTasksWithDependents, removeStoredFiles } from './task-deletion.service';
 import { Project } from '../models/project.model';
 import { Task } from '../models/task.model';
 import { TaskStatus } from '../models/task-status.model';
@@ -636,7 +637,22 @@ export async function deleteProject(
     throw new Error('Forbidden');
   }
 
-  await project.destroy();
+  const storageKeys = await sequelize.transaction(async (tx: Transaction) => {
+    const tasks = await Task.findAll({
+      where: { organizationId, projectId: project.id },
+      attributes: ['id'],
+      transaction: tx,
+    });
+    const keys = await destroyTasksWithDependents(
+      tx,
+      organizationId,
+      tasks.map((t) => t.id),
+    );
+    await project.destroy({ transaction: tx });
+    return keys;
+  });
+  await removeStoredFiles(organizationId, storageKeys);
+
   void recordActivity({
     organizationId,
     userId: currentUserId,

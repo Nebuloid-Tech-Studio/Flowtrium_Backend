@@ -12,7 +12,7 @@ import { notify, mutedRecipients } from './notification.service';
 async function loadTask(organizationId: string, taskId: string) {
   const task = await Task.findOne({
     where: { id: taskId, organizationId },
-    attributes: ['id', 'title', 'assigneeId', 'projectId'],
+    attributes: ['id', 'title', 'assigneeId', 'assignedBy', 'projectId'],
     include: [{ model: Project, as: 'project', attributes: ['id', 'name', 'managerId'] }],
   });
   return task ? (task.toJSON() as any) : null;
@@ -53,14 +53,14 @@ export function notifyTaskAssigned(organizationId: string, taskId: string, assig
   });
 }
 
-/** Tells the people who can approve: the project's manager and the organization's Owners. */
+/** Tells the people who can approve: the task's assigner, the project's manager, and the organization's Owners. */
 export function notifyReviewRequested(organizationId: string, taskId: string, actorId: number) {
   return safely(async () => {
     const task = await loadTask(organizationId, taskId);
     if (!task) return;
     await notify({
       organizationId,
-      recipients: [task.project?.managerId, ...(await ownerIds(organizationId))],
+      recipients: [task.assignedBy, task.project?.managerId, ...(await ownerIds(organizationId))],
       actorId,
       type: 'REVIEW_REQUESTED',
       title: `"${task.title}" is waiting for your review`,
@@ -88,7 +88,7 @@ export function notifyTaskDecision(
     }[decision];
     await notify({
       organizationId,
-      recipients: [task.assigneeId],
+      recipients: [task.assigneeId, task.assignedBy],
       actorId,
       type: wording.type,
       title: wording.title,
@@ -107,7 +107,7 @@ export async function taskAudience(organizationId: string, taskId: string): Prom
   const ids = new Set<number>([
     ...(await ownerIds(organizationId)),
     ...members.map((m) => m.userId),
-    ...[task.project?.managerId, task.assigneeId].filter((id): id is number => typeof id === 'number'),
+    ...[task.project?.managerId, task.assigneeId, task.assignedBy].filter((id): id is number => typeof id === 'number'),
   ]);
   const users = await User.findAll({
     where: { id: [...ids], organizationId, status: 'ACTIVE' },

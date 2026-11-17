@@ -55,26 +55,19 @@ const VALID_APPROVAL_STATES = new Set<string>(Object.values(DeliverableApprovalS
 
 function buildTaskWhere(
   organizationId: string,
-  approvalScope: string[] | null,
+  approvalScope: Record<string | symbol, unknown> | null,
   query: ApprovalsQuery,
 ): Record<string, unknown> {
-  const where: Record<string, unknown> = { organizationId };
+  const where: Record<string | symbol, unknown> = { organizationId };
 
-  const projectIdClauses: Array<unknown> = [];
-  if (approvalScope !== null) {
-    projectIdClauses.push({ [Op.in]: approvalScope });
-  }
   if (query.projectId) {
-    projectIdClauses.push(query.projectId);
+    where.projectId = query.projectId;
   }
-  if (projectIdClauses.length === 1) {
-    where.projectId = projectIdClauses[0];
-  } else if (projectIdClauses.length > 1) {
-    where.projectId = { [Op.and]: projectIdClauses };
-  }
-
   if (query.priority) {
     where.priority = query.priority;
+  }
+  if (approvalScope !== null) {
+    where[Op.and] = [approvalScope];
   }
 
   return where;
@@ -152,16 +145,12 @@ function toApprovalItem(
  */
 async function computeInboxStats(
   organizationId: string,
-  approvalScope: string[] | null,
+  approvalScope: Record<string | symbol, unknown> | null,
   deliveryType?: AttachmentType,
-  ownWorkOf?: number,
 ): Promise<{ summary: ApprovalSummary; statusCounts: Record<string, number> }> {
-  const scopeTaskWhere: Record<string, unknown> = { organizationId };
-  // Counts cover the same items as the list: someone who approves nothing sees their own work.
-  if (ownWorkOf !== undefined) {
-    scopeTaskWhere.assigneeId = ownWorkOf;
-  } else if (approvalScope !== null) {
-    scopeTaskWhere.projectId = { [Op.in]: approvalScope };
+  const scopeTaskWhere: Record<string | symbol, unknown> = { organizationId };
+  if (approvalScope !== null) {
+    scopeTaskWhere[Op.and] = [approvalScope];
   }
 
   const deliverables = await TaskDeliverable.findAll({
@@ -271,13 +260,7 @@ export async function listApprovals(
   organizationId: string,
   query: ApprovalsQuery = {},
 ): Promise<ApprovalsPageResult> {
-  const approvalScope = await taskAuthorization.resolveApprovalScope(
-    userRole,
-    userId,
-    organizationId,
-  );
-  // People who approve nothing (employees) see their own submitted work and its decisions instead.
-  const ownWorkOnly = approvalScope !== null && approvalScope.length === 0;
+  const approvalScope = await taskAuthorization.approvalTaskScope(userRole, userId, organizationId);
 
   const deliverableWhere: Record<string | symbol, unknown> = {
     organizationId,
@@ -312,9 +295,7 @@ export async function listApprovals(
       model: Task,
       as: 'task',
       required: true,
-      where: ownWorkOnly
-        ? { ...buildTaskWhere(organizationId, null, query), assigneeId: userId }
-        : buildTaskWhere(organizationId, approvalScope, query),
+      where: buildTaskWhere(organizationId, approvalScope, query),
       attributes: [
         'id',
         'title',
@@ -380,7 +361,6 @@ export async function listApprovals(
     organizationId,
     approvalScope,
     query.deliveryType,
-    ownWorkOnly ? userId : undefined,
   );
 
   return {

@@ -3,7 +3,27 @@ import { Project } from '../models/project.model';
 import { ProjectMember } from '../models/project-member.model';
 import { Task } from '../models/task.model';
 import { TaskMember } from '../models/task-member.model';
-import { Role as RoleEnum } from '../types';
+import { User } from '../models/user.model';
+import { Role as RoleModel } from '../models/role.model';
+import { Role as RoleEnum, ProjectStatus as ProjectStatusEnum } from '../types';
+
+async function ownerUserIds(organizationId: string): Promise<number[]> {
+  const owners = await User.findAll({
+    where: { organizationId, status: 'ACTIVE' },
+    attributes: ['id'],
+    include: [{ model: RoleModel, attributes: [], where: { name: 'Owner', isSystem: true } }],
+  });
+  return owners.map((u) => u.id);
+}
+
+async function isOwnerUser(organizationId: string, userId: number): Promise<boolean> {
+  const owner = await User.findOne({
+    where: { id: userId, organizationId, status: 'ACTIVE' },
+    attributes: ['id'],
+    include: [{ model: RoleModel, attributes: [], where: { name: 'Owner', isSystem: true } }],
+  });
+  return owner !== null;
+}
 
 export enum ProjectMemberRole {
   OWNER = 'OWNER',
@@ -30,6 +50,9 @@ export interface TaskAccessContext {
   isProjectMember: boolean;
   isTaskMember: boolean;
   isAssignee: boolean;
+  assignedById?: number | null;
+  assignerIsOwner?: boolean;
+  projectCompleted?: boolean;
 }
 
 export interface TaskPermissions {
@@ -64,7 +87,7 @@ export class TaskAuthorizationService {
     if (resolvedProjectId) {
       project = await Project.findOne({ where: { id: resolvedProjectId, organizationId } });
       if (!project) {
-        throw new Error('Project not found');
+        throw new Error(taskId ? 'Task not found' : 'Project not found');
       }
     }
 
@@ -85,6 +108,8 @@ export class TaskAuthorizationService {
     const isTaskMember = !!taskId
       ? !!(await TaskMember.findOne({ where: { taskId, userId } }))
       : false;
+    const assignedById = task?.assignedBy ?? null;
+    const assignerIsOwner = assignedById !== null && (await isOwnerUser(organizationId, assignedById));
 
     return {
       userRole,
@@ -96,6 +121,9 @@ export class TaskAuthorizationService {
       isProjectMember,
       isTaskMember,
       isAssignee,
+      assignedById,
+      assignerIsOwner,
+      projectCompleted: project?.status === ProjectStatusEnum.COMPLETED,
     };
   }
 
@@ -150,20 +178,17 @@ export class TaskAuthorizationService {
   }
 
   /**
-   * Resolves the set of project IDs in which the user holds approval-decision
-   * authority (equivalent to `canEditTask`). Returns `null` for org-wide
-   * approval authority (organization OWNER/ADMIN only).
+   * The tasks whose submitted work this user may approve or reject, as a Sequelize where clause
+   * for the Approvals inbox. Returns `null` for organization-wide approval authority (Owner/Admin).
    *
-   * Derivation mirrors `isManager`: projects managed by the user (`managerId`)
-   * or where they hold an OWNER/MANAGER project role. Used by the Approvals
-   * inbox endpoint to scope deliverables down to the ones the user is actually
-   * authorized to approve/reject.
+   * Approvers for a task: its assigner; the project manager, unless the Owner assigned it; the Owner.
+   * A task without a recorded assigner falls back to the project manager and the Owner.
    */
-  public async resolveApprovalScope(
+  public async approvalTaskScope(
     userRole: RoleEnum,
     userId: number,
     organizationId: string,
-  ): Promise<string[] | null> {
+  ): Promise<Record<string | symbol, unknown> | null> {
     if (userRole === RoleEnum.OWNER || userRole === RoleEnum.ADMIN) {
       return null;
     }
@@ -186,20 +211,47 @@ export class TaskAuthorizationService {
     const projectIds = new Set<string>();
     managedProjects.forEach((project) => projectIds.add(project.id));
     memberManagedProjects.forEach((member) => projectIds.add(member.projectId));
-    return Array.from(projectIds);
+
+    const clauses: Record<string | symbol, unknown>[] = [{ assignedBy: userId }];
+    if (projectIds.size > 0) {
+      const ownerIds = await ownerUserIds(organizationId);
+      clauses.push({
+        projectId: { [Op.in]: Array.from(projectIds) },
+        [Op.or]: [
+          { assignedBy: null },
+          { assignedBy: userId },
+          ...(ownerIds.length > 0 ? [{ assignedBy: { [Op.notIn]: ownerIds } }] : []),
+        ],
+      });
+    } else {
+      // Someone who approves nothing sees their own submitted work as well.
+      clauses.push({ assigneeId: userId });
+    }
+    return { [Op.or]: clauses };
   }
 
   public canViewTask(ctx: TaskAccessContext): boolean {
+    if (ctx.task?.parentTaskId) {
+      return (
+        this.isOrgAdmin(ctx) ||
+        this.isManager(ctx) ||
+        ctx.isAssignee ||
+        ctx.isTaskMember ||
+        ctx.assignedById === ctx.userId
+      );
+    }
     return (
       this.isOrgAdmin(ctx) ||
       this.isManager(ctx) ||
       ctx.isProjectMember ||
       ctx.isTaskMember ||
-      ctx.isAssignee
+      ctx.isAssignee ||
+      ctx.assignedById === ctx.userId
     );
   }
 
   public canCreateTask(ctx: TaskAccessContext): boolean {
+    if (ctx.projectCompleted) return false;
     return this.isOrgAdmin(ctx) || this.isManager(ctx);
   }
 
@@ -220,36 +272,43 @@ export class TaskAuthorizationService {
   }
 
   public canChangeStatus(ctx: TaskAccessContext): boolean {
+    if (ctx.projectCompleted) return false;
     return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
   }
 
   public canUpdateProgress(ctx: TaskAccessContext): boolean {
+    if (ctx.projectCompleted) return false;
     return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
   }
 
   public canComment(ctx: TaskAccessContext): boolean {
-    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
+    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee || ctx.assignedById === ctx.userId || ctx.projectRole === ProjectMemberRole.MEMBER;
   }
 
   public canUpload(ctx: TaskAccessContext): boolean {
-    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
+    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee;
   }
 
   public canSubmitReview(ctx: TaskAccessContext): boolean {
-    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
+    if (ctx.projectCompleted) return false;
+    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee;
   }
 
   /**
    * Whether the user may act at a given approval stage.
-   * - `manager` stage: the project manager, plus org Owner/Admin (override).
    * - `owner` stage: only org Owner/Admin.
-   * Employees can never approve.
+   * - `manager` stage: the org Owner/Admin, the task's assigner, and the project manager
+   *   (except when the Owner assigned the task, which only the Owner may approve).
    */
   public canApproveStage(ctx: TaskAccessContext, stage: 'manager' | 'owner'): boolean {
+    if (ctx.projectCompleted) return false;
     if (stage === 'owner') {
       return this.isOrgAdmin(ctx);
     }
-    return this.isOrgAdmin(ctx) || this.isManager(ctx);
+    if (this.isOrgAdmin(ctx) || ctx.assignedById === ctx.userId) {
+      return true;
+    }
+    return this.isManager(ctx) && !ctx.assignerIsOwner;
   }
 
   public canManageSubtasks(ctx: TaskAccessContext): boolean {
@@ -257,10 +316,12 @@ export class TaskAuthorizationService {
   }
 
   public canAddSubtasks(ctx: TaskAccessContext): boolean {
+    if (ctx.projectCompleted) return false;
     return this.canManageSubtasks(ctx) || ctx.isAssignee;
   }
 
   public canUpdateSubtask(ctx: TaskAccessContext): boolean {
+    if (ctx.projectCompleted) return false;
     return this.canManageSubtasks(ctx) || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
   }
 
@@ -284,6 +345,7 @@ export class TaskAuthorizationService {
    * is given a task works on it like any assignee, so nobody changes the terms of their own work.
    */
   private managesTask(ctx: TaskAccessContext): boolean {
+    if (ctx.projectCompleted) return false;
     if (this.isOrgAdmin(ctx)) {
       return true;
     }

@@ -1,6 +1,14 @@
 import { ActivityEvent } from '../models/activity-event.model';
 
 export type ActivityEventAction =
+  | 'ATTENDANCE_CHECKED_IN'
+  | 'ATTENDANCE_CHECKED_OUT'
+  | 'ATTENDANCE_AUTO_CLOSED'
+  | 'ATTENDANCE_BREAK_STARTED'
+  | 'ATTENDANCE_BREAK_ENDED'
+  | 'DEVICE_REGISTERED'
+  | 'DEVICE_UPDATED'
+  | 'DEVICE_REVOKED'
   | 'SIGNED_IN'
   | 'PROJECT_CREATED'
   | 'PROJECT_UPDATED'
