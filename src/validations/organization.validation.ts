@@ -10,25 +10,29 @@ export const createOrganizationValidation = [
     .withMessage("Company name must be 2-255 characters"),
 
   body("legalCompanyName")
-    .optional()
+    // Left blank is fine: "" or null means "not set", not an invalid value.
+    .optional({ values: "falsy" })
     .trim()
     .isLength({ max: 255 })
     .withMessage("Legal company name must be at most 255 characters"),
 
   body("websiteUrl")
-    .optional()
+    // Left blank is fine: "" or null means "not set", not an invalid value.
+    .optional({ values: "falsy" })
     .trim()
     .isURL()
     .withMessage("Website URL must be a valid URL"),
 
   body("gstNumber")
-    .optional()
+    // Left blank is fine: "" or null means "not set", not an invalid value.
+    .optional({ values: "falsy" })
     .trim()
     .isLength({ max: 50 })
     .withMessage("GST number must be at most 50 characters"),
 
   body("vatNumber")
-    .optional()
+    // Left blank is fine: "" or null means "not set", not an invalid value.
+    .optional({ values: "falsy" })
     .trim()
     .isLength({ max: 50 })
     .withMessage("VAT number must be at most 50 characters"),
@@ -51,25 +55,29 @@ export const updateOrganizationValidation = [
     .withMessage("Company name must be 2-255 characters"),
 
   body("legalCompanyName")
-    .optional()
+    // Left blank is fine: "" or null means "not set", not an invalid value.
+    .optional({ values: "falsy" })
     .trim()
     .isLength({ max: 255 })
     .withMessage("Legal company name must be at most 255 characters"),
 
   body("websiteUrl")
-    .optional()
+    // Left blank is fine: "" or null means "not set", not an invalid value.
+    .optional({ values: "falsy" })
     .trim()
     .isURL()
     .withMessage("Website URL must be a valid URL"),
 
   body("gstNumber")
-    .optional()
+    // Left blank is fine: "" or null means "not set", not an invalid value.
+    .optional({ values: "falsy" })
     .trim()
     .isLength({ max: 50 })
     .withMessage("GST number must be at most 50 characters"),
 
   body("vatNumber")
-    .optional()
+    // Left blank is fine: "" or null means "not set", not an invalid value.
+    .optional({ values: "falsy" })
     .trim()
     .isLength({ max: 50 })
     .withMessage("VAT number must be at most 50 characters"),
