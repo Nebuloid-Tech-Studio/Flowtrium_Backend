@@ -22,6 +22,8 @@ import { ProjectMember } from '../models/project-member.model';
 import { TaskMember } from '../models/task-member.model';
 import { TaskComment } from '../models/task-comment.model';
 import { TaskAttachment } from '../models/task-attachment.model';
+import { ProjectAttachment } from '../models/project-attachment.model';
+import { ProjectFileFolder } from '../models/project-file-folder.model';
 import { TaskActivityLog } from '../models/task-activity-log.model';
 import { TaskDeliverable } from '../models/task-deliverable.model';
 import { TaskDeliverableVersion } from '../models/task-deliverable-version.model';
@@ -51,7 +53,7 @@ const sequelize = new Sequelize({
   password: process.env.DB_PASSWORD || 'postgres',
   models: [User, Project, AccessRequest, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department, ProjectTemplate, ProjectTemplateTask, ProjectStatus, OrganizationApprovalWorkflow,            OrganizationProjectDefault, TaskStatus, Task,
            ProjectMember, TaskMember, TaskComment, TaskAttachment, TaskActivityLog,
-           TaskDeliverable, TaskDeliverableVersion, DeliverableVersionAnnotation, OrganizationIntegration, OrganizationChatSpace, UserGoogleChatCredential, UserGoogleCalendarCredential, AdminAuditLog, Invitation, ChatDirectConversation, ChatSpace, ChatSpaceInvite, ChatRead, Notification, ProjectMilestone, ActivityEvent, UserCapacity, UserPreference],
+           TaskDeliverable, TaskDeliverableVersion, DeliverableVersionAnnotation, OrganizationIntegration, OrganizationChatSpace, UserGoogleChatCredential, UserGoogleCalendarCredential, AdminAuditLog, Invitation, ChatDirectConversation, ChatSpace, ChatSpaceInvite, ChatRead, Notification, ProjectMilestone, ActivityEvent, UserCapacity, UserPreference, ProjectAttachment, ProjectFileFolder],
   logging: process.env.NODE_ENV === 'development' ? console.log : false,
   pool: {
     max: 10,

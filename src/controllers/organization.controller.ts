@@ -2,11 +2,18 @@ import { Response, NextFunction } from 'express';
 import * as organizationService from '../services/organization.service';
 import * as organizationScheduleService from '../services/organization-schedule.service';
 import { sendSuccess, sendError } from '../utils/response';
-import { AuthRequest } from '../types';
+import { AuthRequest, Role } from '../types';
 
 export async function get(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const org = await organizationService.getOrganization(req.user!.orgId);
+    // Company records (legal name, website, tax numbers, address) are the Owner's to see,
+    // like the Organization settings page. Everyone else gets the name and regional settings.
+    if (org && req.user!.role !== Role.OWNER) {
+      const { id, companyName, timezone, dateFormat, timeFormat, currency, status } = org;
+      sendSuccess(res, { id, companyName, timezone, dateFormat, timeFormat, currency, status }, 'Organization settings fetched successfully');
+      return;
+    }
     sendSuccess(res, org, 'Organization settings fetched successfully');
   } catch (err) {
     next(err);

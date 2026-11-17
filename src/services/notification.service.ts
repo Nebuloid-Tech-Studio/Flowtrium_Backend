@@ -13,7 +13,9 @@ export type NotificationType =
   | 'DESIGN_DECISION'
   | 'ADDED_TO_PROJECT'
   | 'DEADLINE_REMINDER'
-  | 'MENTION';
+  | 'MENTION'
+  | 'PROJECT_UPDATED'
+  | 'FILE_SHARED';
 
 export const NOTIFICATION_TYPES: NotificationType[] = [
   'TASK_ASSIGNED',
@@ -26,6 +28,8 @@ export const NOTIFICATION_TYPES: NotificationType[] = [
   'ADDED_TO_PROJECT',
   'DEADLINE_REMINDER',
   'MENTION',
+  'PROJECT_UPDATED',
+  'FILE_SHARED',
 ];
 
 /** The subset of user ids who have muted this notification type. */

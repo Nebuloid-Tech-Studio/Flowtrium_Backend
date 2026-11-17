@@ -1,5 +1,6 @@
 import { Transaction } from 'sequelize';
 import sequelize from '../config/database';
+import { addAssigneeToTeam } from './project-member.service';
 import { Task } from '../models/task.model';
 import { TaskStatus } from '../models/task-status.model';
 import { User } from '../models/user.model';
@@ -262,6 +263,7 @@ export async function createSubtask(
 
     if (data.assigneeId) {
       await ensureTaskMember(organizationId, record.id, data.assigneeId, tx);
+      void addAssigneeToTeam(organizationId, parent.projectId, data.assigneeId, userId);
       await createActivityLog(
         organizationId,
         record.id,
@@ -344,6 +346,11 @@ export async function updateSubtask(
     data.statusId = await validateStatus(organizationId, data.statusId);
   }
 
+  // A subtask's due date can be changed but not removed. Older subtasks that never had one still save.
+  if (data.deadline !== undefined && !data.deadline && record.deadline) {
+    throw new Error('Deadline is required');
+  }
+
   const wasCompleted = record.taskStatus?.isCompleted === true;
   const willComplete = data.completed === true;
 
@@ -383,6 +390,9 @@ export async function updateSubtask(
 
     if (data.assigneeId !== undefined && data.assigneeId !== null) {
       await ensureTaskMember(organizationId, record.id, data.assigneeId, tx);
+      if (data.assigneeId !== record.assigneeId) {
+        void addAssigneeToTeam(organizationId, ctx.task!.projectId, data.assigneeId, userId);
+      }
     }
 
     const saved = await getSubtaskWithIncludes(record.id, organizationId, tx);

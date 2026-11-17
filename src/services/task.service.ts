@@ -21,6 +21,7 @@ import * as taskReviewService from './task-review.service';
 import { canAssignTo } from './user.service';
 import { effectiveTaskProgress } from './task-progress.service';
 import { notifyTaskAssigned } from './task-notifications.service';
+import { addAssigneeToTeam } from './project-member.service';
 
 
 const taskAuthorization = new TaskAuthorizationService();
@@ -517,10 +518,12 @@ export async function createTask(
   // Sent once the task is saved, so the notification can find it.
   if (data.assigneeId) {
     void notifyTaskAssigned(organizationId, created.id, data.assigneeId, userId);
+    void addAssigneeToTeam(organizationId, projectId, data.assigneeId, userId);
   }
   return created;
 }
 
+export const DEADLINE_REQUIRED = 'Deadline is required';
 export const STATUS_COMPLETE_BLOCKED = 'Only the Owner can mark a task Completed directly. Submit it for review instead.';
 export const STATUS_REVIEW_BLOCKED = 'Use "Submit for review" or "Ask for revision" to move a task into review.';
 
@@ -578,6 +581,11 @@ export async function updateTask(
     if (autoStatus) data = { ...data, statusId: autoStatus };
   }
 
+  // A task's due date can be changed but not removed. Older tasks that never had one still save.
+  if (data.deadline !== undefined && !data.deadline && task.deadline) {
+    throw new Error(DEADLINE_REQUIRED);
+  }
+
   return sequelize.transaction(async (t: Transaction) => {
     const fieldChanges: FieldChange[] = [];
 
@@ -621,6 +629,7 @@ export async function updateTask(
       );
       if (data.assigneeId !== null) {
         void notifyTaskAssigned(organizationId, task.id, data.assigneeId, userId);
+        void addAssigneeToTeam(organizationId, task.projectId, data.assigneeId, userId);
       }
     }
     if (data.estimatedHours !== undefined && data.estimatedHours !== task.estimatedHours) {

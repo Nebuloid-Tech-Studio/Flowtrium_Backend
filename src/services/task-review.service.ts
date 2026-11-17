@@ -137,8 +137,14 @@ export interface TaskReviewPermissions extends TaskPermissions {
 
 type ApprovalStage = 'manager' | 'owner';
 
+/**
+ * Oldest first. The review timeline and approval state look for "the last approval after the
+ * last rejection", so the order matters; an included association comes back in no fixed order.
+ */
 function toReviewLogs(logs: unknown[]): ReviewLog[] {
-  return (logs || []).map((log) => log as ReviewLog);
+  return (logs || [])
+    .map((log) => log as ReviewLog)
+    .sort((a, b) => new Date(a.createdAt as any).getTime() - new Date(b.createdAt as any).getTime());
 }
 
 function detailsOf(log: ReviewLog): Record<string, any> {

@@ -40,6 +40,7 @@ const NOT_FOUND = new Set([
   'File not available for download',
   'Drive file not found',
   'Drive folder not found',
+  'Folder not found',
 ]);
 
 const BAD_REQUEST = new Set([
@@ -67,6 +68,14 @@ const BAD_REQUEST = new Set([
   'Unable to download file from Google Drive',
   'Unable to upload file to Google Drive',
   'Unable to create Drive folder structure',
+  'Google refresh token is invalid or revoked. Please reconnect.',
+  'Google Drive integration is disconnected. Please reconnect.',
+  'Google Drive integration has an error. Please reconnect.',
+  'Deadline is required',
+  'Folder name is required',
+  'Folder name must be at most 100 characters',
+  'A folder with this name already exists',
+  'Search needs at least 2 characters',
 ]);
 
 export function handleTaskServiceError(err: unknown, res: Response, next: NextFunction): void {

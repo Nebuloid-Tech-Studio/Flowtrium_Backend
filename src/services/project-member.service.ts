@@ -174,3 +174,41 @@ export async function removeProjectMember(
   });
   return { removed: true };
 }
+/**
+ * Someone given a task joins the project's team as a Member, so the Team tab shows everyone
+ * working on it. The project's manager, Owners (who see every project) and existing members are
+ * left as they are. Best-effort: a failure here never undoes the assignment.
+ */
+export async function addAssigneeToTeam(
+  organizationId: string,
+  projectId: string,
+  userId: number,
+  actorId: number,
+): Promise<void> {
+  try {
+    const [project, user, existing] = await Promise.all([
+      Project.findOne({ where: { id: projectId, organizationId }, attributes: ['id', 'managerId'] }),
+      User.findOne({
+        where: { id: userId, organizationId },
+        attributes: ['id', 'name'],
+        include: [{ model: Role, attributes: ['name'] }],
+      }),
+      ProjectMember.findOne({ where: { projectId, userId, organizationId }, attributes: ['id'] }),
+    ]);
+    if (!project || !user || existing || project.managerId === userId) return;
+    if ((user.role?.name ?? '').toLowerCase() === 'owner') return;
+
+    await ProjectMember.create({ organizationId, projectId, userId, roleInProject: ProjectMemberRole.MEMBER });
+    void notifyAddedToProject(organizationId, projectId, userId, actorId);
+    void recordActivity({
+      organizationId,
+      userId: actorId,
+      action: 'PROJECT_MEMBER_ADDED',
+      projectId,
+      subject: user.name,
+      details: { memberId: userId, roleInProject: ProjectMemberRole.MEMBER, reason: 'assigned a task' },
+    });
+  } catch (err) {
+    console.error('Failed to add the assignee to the project team:', err);
+  }
+}

@@ -134,7 +134,7 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
     }
     if (
       err instanceof Error &&
-      (err.message === taskService.STATUS_COMPLETE_BLOCKED || err.message === taskService.STATUS_REVIEW_BLOCKED)
+      (err.message === taskService.STATUS_COMPLETE_BLOCKED || err.message === taskService.STATUS_REVIEW_BLOCKED || err.message === taskService.DEADLINE_REQUIRED)
     ) {
       sendError(res, err.message, 400);
       return;

@@ -6,6 +6,7 @@ import { User } from '../models/user.model';
 import { AttachmentType, Role, TaskActivityAction } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
 import { createActivityLog } from './task-activity.service';
+import { notifyFileShared } from './task-notifications.service';
 import { driveIdOf, getStorageProvider, getOrganizationStorageProvider, generateStorageKey } from './storage.service';
 import { GoogleDriveStorageProvider, DriveFileStream } from './google-drive-storage.provider';
 
@@ -115,7 +116,7 @@ export async function addAttachment(
   }
 
   try {
-    return await sequelize.transaction(async (tx: Transaction) => {
+    const saved = await sequelize.transaction(async (tx: Transaction) => {
       const record = await TaskAttachment.create(
         {
           organizationId,
@@ -143,6 +144,8 @@ export async function addAttachment(
 
       return withUrl(record, taskId);
     });
+    void notifyFileShared(organizationId, userId, file.originalname, { taskId });
+    return saved;
   } catch (dbError) {
     if (driveFileId) {
       try {
@@ -168,7 +171,7 @@ export async function addLinkAttachment(
     throw new Error('Forbidden');
   }
 
-  return sequelize.transaction(async (tx: Transaction) => {
+  const saved = await sequelize.transaction(async (tx: Transaction) => {
     const record = await TaskAttachment.create(
       {
         organizationId,
@@ -196,6 +199,8 @@ export async function addLinkAttachment(
 
     return withUrl(record, taskId);
   });
+  void notifyFileShared(organizationId, userId, input.title.trim(), { taskId });
+  return saved;
 }
 
 export async function deleteAttachment(

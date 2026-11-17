@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { Op, QueryTypes, literal, type ProjectionAlias } from 'sequelize';
 import sequelize from '../config/database';
 import { recordActivity } from './activity-event.service';
+import { notifyProjectUpdated } from './task-notifications.service';
 import { Project } from '../models/project.model';
 import { Task } from '../models/task.model';
 import { TaskStatus } from '../models/task-status.model';
@@ -318,7 +319,7 @@ export async function createProject(
  * The projects a staff member (anyone who is not an Owner or Manager) may see: those they are
  * a member of, and those holding a task assigned to them.
  */
-async function staffProjectIds(organizationId: string, userId: number): Promise<string[]> {
+export async function staffProjectIds(organizationId: string, userId: number): Promise<string[]> {
   const rows = await sequelize.query<{ projectId: string }>(
     `SELECT "projectId" FROM "project_members" WHERE "organizationId" = :organizationId AND "userId" = :userId
      UNION
@@ -326,6 +327,19 @@ async function staffProjectIds(organizationId: string, userId: number): Promise<
     { replacements: { organizationId, userId }, type: QueryTypes.SELECT },
   );
   return rows.map((row) => row.projectId);
+}
+
+/** Whether this person may open this project: Owner sees every project; a Manager only the ones they run; everyone else only where they are a member or assignee. */
+export async function canViewProject(
+  currentUserRole: RoleEnum,
+  currentUserId: number,
+  organizationId: string,
+  project: { id: string; managerId: number | null },
+): Promise<boolean> {
+  if (currentUserRole === RoleEnum.OWNER) return true;
+  if (currentUserRole === RoleEnum.MANAGER) return project.managerId === currentUserId;
+  const visible = await staffProjectIds(organizationId, currentUserId);
+  return visible.includes(project.id);
 }
 
 export async function getProjects(
@@ -477,6 +491,14 @@ export async function getProjectById(
     }
   }
 
+  // Progress is worked out the same way as on the projects list, not read from the stored column.
+  const projectTasks = await Task.findAll({
+    where: { organizationId, projectId: project.id },
+    attributes: { include: TASK_PROGRESS_ATTRIBUTES },
+    include: [{ model: TaskStatus, as: 'taskStatus', attributes: ['id', 'isCompleted'] }],
+  });
+  project.setDataValue('progress', progressFromUnits(unitsForProjectRows(projectTasks)));
+
   return project;
 }
 
@@ -547,7 +569,49 @@ export async function updateProject(
   if (changedFields.length > 0) {
     void recordActivity({ ...base, action: 'PROJECT_UPDATED', details: { fields: changedFields } });
   }
+
+  // The team hears about it; a manager who was replaced is told as well.
+  const changes: string[] = [];
+  if (status !== undefined && status !== previousStatus) {
+    changes.push(
+      status === ProjectStatusEnum.ARCHIVED
+        ? 'The project was archived'
+        : previousStatus === ProjectStatusEnum.ARCHIVED
+          ? 'The project was restored'
+          : `Status changed from ${statusLabel(previousStatus)} to ${statusLabel(status)}`,
+    );
+  }
+  const visibleFields = changedFields.filter((key) => !HIDDEN_FIELDS.has(key)).map(fieldLabel);
+  if (visibleFields.length > 0) changes.push(`Changed: ${visibleFields.join(', ')}`);
+  if (changes.length > 0) {
+    const previousManager = before.managerId as number | null;
+    void notifyProjectUpdated(
+      organizationId,
+      project.id,
+      currentUserId,
+      changes.join('. '),
+      previousManager !== project.managerId ? [previousManager] : [],
+    );
+  }
   return project;
+}
+
+const HIDDEN_FIELDS = new Set(['updatedBy', 'archivedAt', 'archivedBy']);
+
+function statusLabel(status: unknown): string {
+  return String(status ?? '')
+    .toLowerCase()
+    .split('_')
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+/** "endDate" -> "end date", "managerId" -> "manager". */
+function fieldLabel(key: string): string {
+  return key
+    .replace(/Id$/, '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase();
 }
 
 export async function deleteProject(

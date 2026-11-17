@@ -282,7 +282,7 @@ export const createTaskValidation = [
     .optional()
     .isIn(Object.values(TaskPriority)).withMessage(`Priority must be one of: ${Object.values(TaskPriority).join(', ')}`),
   body('deadline')
-    .optional({ values: 'null' })
+    .notEmpty().withMessage('Deadline is required').bail()
     .isISO8601().withMessage('Deadline must be a valid date'),
   body('departmentId')
     .optional({ values: 'null' })
@@ -403,7 +403,7 @@ export const createSubtaskValidation = [
     .optional()
     .isIn(Object.values(TaskPriority)).withMessage(`Priority must be one of: ${Object.values(TaskPriority).join(', ')}`),
   body('deadline')
-    .optional({ values: 'null' })
+    .notEmpty().withMessage('Deadline is required').bail()
     .isISO8601().withMessage('Deadline must be a valid date'),
   body('assigneeId')
     .optional({ values: 'null' })

@@ -3,6 +3,7 @@ import * as filesAssetsService from '../services/files-assets.service';
 import { sendSuccess, sendError } from '../utils/response';
 import { AuthRequest } from '../types';
 import { TaskAuthorizationService } from '../services/task-authorization.service';
+import { viewableProjectIds } from '../services/project-attachment.service';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -33,6 +34,26 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction):
     );
 
     sendSuccess(res, result, 'Files & assets fetched successfully');
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** Finds files by name across every task and project file this person may see. */
+export async function search(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { role, userId, orgId } = req.user!;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (q.length < 2) {
+      sendError(res, 'Search needs at least 2 characters', 400);
+      return;
+    }
+    const [scope, projectIds] = await Promise.all([
+      projectScope(req),
+      viewableProjectIds(role, userId, orgId),
+    ]);
+    const files = await filesAssetsService.searchFiles(orgId, q, scope, projectIds);
+    sendSuccess(res, { files, query: q }, 'Search results fetched successfully');
   } catch (err) {
     next(err);
   }

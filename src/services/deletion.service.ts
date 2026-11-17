@@ -69,6 +69,9 @@ export async function purgeOrganization(organizationId: string, actorEmail: stri
        WHERE "organizationId" = :id AND "storageKey" IS NOT NULL AND "driveFileId" IS NULL
      UNION
      SELECT "storageKey" FROM "task_deliverable_versions"
+       WHERE "organizationId" = :id AND "storageKey" IS NOT NULL AND "driveFileId" IS NULL
+     UNION
+     SELECT "storageKey" FROM "project_attachments"
        WHERE "organizationId" = :id AND "storageKey" IS NOT NULL AND "driveFileId" IS NULL`,
     { replacements: { id: organizationId }, type: QueryTypes.SELECT },
   );
@@ -77,6 +80,8 @@ export async function purgeOrganization(organizationId: string, actorEmail: stri
   const statements = [
     'DELETE FROM "deliverable_version_annotations" WHERE "organizationId" = :id',
     'DELETE FROM "task_deliverable_versions" WHERE "organizationId" = :id',
+    'DELETE FROM "project_attachments" WHERE "organizationId" = :id',
+    'DELETE FROM "project_file_folders" WHERE "organizationId" = :id',
     'DELETE FROM "activity_events" WHERE "organizationId" = :id',
     'DELETE FROM "chat_space_invites" WHERE "organizationId" = :id',
     'DELETE FROM "chat_reads" WHERE "organizationId" = :id',
@@ -124,6 +129,8 @@ const REASSIGNED_COLUMNS: Array<[string, string]> = [
   ['task_attachments', 'uploadedBy'],
   ['task_deliverables', 'createdBy'],
   ['task_deliverable_versions', 'uploadedBy'],
+  ['project_attachments', 'uploadedBy'],
+  ['project_file_folders', 'createdBy'],
 ];
 
 /** Hands a user's work to `heirId`, then removes the user. Must run inside the caller's transaction. */

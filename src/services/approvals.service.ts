@@ -154,9 +154,13 @@ async function computeInboxStats(
   organizationId: string,
   approvalScope: string[] | null,
   deliveryType?: AttachmentType,
+  ownWorkOf?: number,
 ): Promise<{ summary: ApprovalSummary; statusCounts: Record<string, number> }> {
   const scopeTaskWhere: Record<string, unknown> = { organizationId };
-  if (approvalScope !== null) {
+  // Counts cover the same items as the list: someone who approves nothing sees their own work.
+  if (ownWorkOf !== undefined) {
+    scopeTaskWhere.assigneeId = ownWorkOf;
+  } else if (approvalScope !== null) {
     scopeTaskWhere.projectId = { [Op.in]: approvalScope };
   }
 
@@ -372,7 +376,12 @@ export async function listApprovals(
     paginatedItems = items.slice(start, start + limit);
   }
 
-  const { summary, statusCounts } = await computeInboxStats(organizationId, approvalScope, query.deliveryType);
+  const { summary, statusCounts } = await computeInboxStats(
+    organizationId,
+    approvalScope,
+    query.deliveryType,
+    ownWorkOnly ? userId : undefined,
+  );
 
   return {
     items: needsDeliveryTypeFilter ? paginatedItems : items,

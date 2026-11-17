@@ -2,9 +2,11 @@ import { Router } from 'express';
 import * as projectController from '../controllers/project.controller';
 import * as projectMemberController from '../controllers/project-member.controller';
 import * as milestoneController from '../controllers/project-milestone.controller';
+import * as projectAttachmentController from '../controllers/project-attachment.controller';
 import { createMilestoneValidation, updateMilestoneValidation, milestoneIdParam } from '../validations/project-milestone.validation';
 import { authenticate } from '../middlewares/auth.middleware';
 import { requirePermission } from '../middlewares/permission.middleware';
+import { uploadSingleFile } from '../middlewares/upload.middleware';
 import { validate } from '../middlewares/validation.middleware';
 import {
   createProjectValidation,
@@ -32,5 +34,9 @@ router.get('/:id/milestones', requirePermission('VIEW_PROJECTS'), projectIdParam
 router.post('/:id/milestones', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...createMilestoneValidation], validate, milestoneController.create);
 router.patch('/:id/milestones/:milestoneId', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...milestoneIdParam, ...updateMilestoneValidation], validate, milestoneController.update);
 router.delete('/:id/milestones/:milestoneId', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...milestoneIdParam], validate, milestoneController.remove);
+router.get('/:id/attachments', requirePermission('VIEW_PROJECTS'), projectIdParam, validate, projectAttachmentController.list);
+router.post('/:id/attachments', requirePermission('VIEW_PROJECTS'), projectIdParam, validate, uploadSingleFile, projectAttachmentController.create);
+router.get('/:id/attachments/:attachmentId/download', requirePermission('VIEW_PROJECTS'), projectIdParam, validate, projectAttachmentController.download);
+router.delete('/:id/attachments/:attachmentId', requirePermission('VIEW_PROJECTS'), projectIdParam, validate, projectAttachmentController.remove);
 
 export default router;

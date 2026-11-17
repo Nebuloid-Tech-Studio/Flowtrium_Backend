@@ -307,3 +307,72 @@ export async function sendDeadlineReminders(): Promise<number> {
   }
   return wanted.length;
 }
+
+/** The people working on a project: its manager and its members. */
+async function projectTeam(organizationId: string, projectId: string) {
+  const project = await Project.findOne({ where: { id: projectId, organizationId }, attributes: ['id', 'name', 'managerId'] });
+  if (!project) return null;
+  const members = await ProjectMember.findAll({ where: { projectId, organizationId }, attributes: ['userId'] });
+  return { project, ids: [project.managerId, ...members.map((m) => m.userId)] };
+}
+
+/** Tells the project's team that the project changed. `change` reads as a sentence, e.g. "Status changed to On Hold". */
+export function notifyProjectUpdated(
+  organizationId: string,
+  projectId: string,
+  actorId: number,
+  change: string,
+  alsoNotify: (number | null | undefined)[] = [],
+) {
+  return safely(async () => {
+    const team = await projectTeam(organizationId, projectId);
+    if (!team) return;
+    await notify({
+      organizationId,
+      recipients: [...team.ids, ...alsoNotify],
+      actorId,
+      type: 'PROJECT_UPDATED',
+      title: `The project "${team.project.name}" was updated`,
+      message: change,
+      projectId,
+    });
+  });
+}
+
+/** A file added to a task reaches its assignee and the project's manager; one added to a project reaches the project's team. */
+export function notifyFileShared(
+  organizationId: string,
+  actorId: number,
+  fileName: string,
+  where: { taskId: string } | { projectId: string },
+) {
+  return safely(async () => {
+    const actor = await User.findByPk(actorId, { attributes: ['name'] });
+    const who = actor?.name ?? 'Someone';
+    if ('taskId' in where) {
+      const task = await loadTask(organizationId, where.taskId);
+      if (!task) return;
+      await notify({
+        organizationId,
+        recipients: [task.assigneeId, task.project?.managerId],
+        actorId,
+        type: 'FILE_SHARED',
+        title: `${who} shared "${fileName}" on "${task.title}"`,
+        message: task.project?.name ? `Project: ${task.project.name}` : null,
+        taskId: where.taskId,
+        projectId: task.projectId,
+      });
+      return;
+    }
+    const team = await projectTeam(organizationId, where.projectId);
+    if (!team) return;
+    await notify({
+      organizationId,
+      recipients: team.ids,
+      actorId,
+      type: 'FILE_SHARED',
+      title: `${who} shared "${fileName}" in the project "${team.project.name}"`,
+      projectId: where.projectId,
+    });
+  });
+}

@@ -158,7 +158,13 @@ export async function listPendingInvitations(organizationId: string, viewerRole:
     ],
     order: [['createdAt', 'DESC']],
   });
-  return invitations.map(toPublic);
+  // An invitation for someone who already joined (for example by another invite) is no longer pending.
+  const members = await User.findAll({
+    where: { organizationId, email: { [Op.in]: invitations.map((i) => i.email) } },
+    attributes: ['email'],
+  });
+  const memberEmails = new Set(members.map((u) => u.email.trim().toLowerCase()));
+  return invitations.filter((i) => !memberEmails.has(i.email.trim().toLowerCase())).map(toPublic);
 }
 
 

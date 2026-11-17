@@ -243,6 +243,7 @@ export async function getDashboard(
   let tasksOverdue = 0;
   let highPriorityOverdue = 0;
   let tasksInReview = 0;
+  const reviewTasks: any[] = [];
   let highPriorityDeadlineSoon = 0;
 
   const overdueTaskAlerts: any[] = [];
@@ -331,6 +332,7 @@ export async function getDashboard(
 
     if (inLiveProject && (t.taskStatus?.name || '').toLowerCase() === 'under review') {
       tasksInReview += 1;
+      reviewTasks.push(t);
     }
   }
 
@@ -430,11 +432,33 @@ export async function getDashboard(
   // ---- Pending approvals (reuse the exact authorized approvals query) ----
   const approvalsResult = await listApprovals(userRole, userId, organizationId, {
     status: DeliverableApprovalState.PENDING_APPROVAL,
-    limit: 5,
+    limit: 50,
     deliveryType: AttachmentType.DESIGN,
   });
 
-  const pendingApprovals = (approvalsResult.items || []).map((raw: any) => ({
+  // Tasks waiting for review come first (the same thing Reports and "tasks under review" count);
+  // a design waiting on a task that is not itself under review is listed after them.
+  const reviewTaskIds = new Set(reviewTasks.map((t) => t.id));
+  const taskReviewItems = [...reviewTasks]
+    .sort((a, b) => new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime())
+    .map((t) => ({
+      id: `task-${t.id}`,
+      deliverableId: null,
+      taskId: t.id,
+      name: t.title,
+      deliveryType: null,
+      approvalStatus: null,
+      projectId: t.projectId,
+      projectName: t.project?.name || null,
+      taskTitle: t.title,
+      requester: null,
+      submittedAt: t.updatedAt,
+      href: `/tasks/${t.id}`,
+    }));
+  const designItems = (approvalsResult.items || []).filter((raw: any) => !reviewTaskIds.has(raw.taskId));
+  const pendingApprovalCount = taskReviewItems.length + designItems.length;
+
+  const designApprovalItems = designItems.map((raw: any) => ({
     id: raw.id,
     deliverableId: raw.deliverableId,
     taskId: raw.taskId,
@@ -449,6 +473,7 @@ export async function getDashboard(
     submittedAt: raw.latestVersion?.submittedAt || raw.latestVersion?.createdAt || raw.createdAt,
     href: `/approvals/${raw.taskId}/${raw.deliverableId}`,
   }));
+  const pendingApprovals = [...taskReviewItems, ...designApprovalItems].slice(0, 5);
 
   // ---- Upcoming deadlines list (mixed projects + tasks) ----
   const upcomingDeadlines: Array<Record<string, unknown>> = [];
@@ -536,12 +561,19 @@ export async function getDashboard(
   // ---- Health metrics ----
   const productivity = progressFromUnits(taskUnitRows);
 
-  const healthProjects = projectsByProgress.filter(
-    (p) => !isCompletedProject(p) && p.status !== ProjectStatusEnum.DELAYED,
+  // Out of the projects still running, the share that is on schedule. "Delayed" follows the
+  // Delayed Projects tile: marked Delayed, or past its deadline without being finished.
+  const runningProjects = projectsByProgress.filter(
+    (p) => !isCompletedProject(p) && p.status !== ProjectStatusEnum.ARCHIVED,
+  );
+  const healthProjects = runningProjects.filter(
+    (p) =>
+      p.status !== ProjectStatusEnum.DELAYED &&
+      !(p.deadline && daysUntil(p.deadline, today) < 0),
   );
   const projectHealth =
-    projectsByProgress.length > 0
-      ? Math.round((healthProjects.length / projectsByProgress.length) * 100)
+    runningProjects.length > 0
+      ? Math.round((healthProjects.length / runningProjects.length) * 100)
       : null;
 
   const onTimeDelivery =
@@ -564,7 +596,7 @@ export async function getDashboard(
     summary: {
       activeProjects: totalActiveProjects,
       delayedProjects,
-      pendingApprovals: approvalsResult.summary.pendingReview,
+      pendingApprovals: pendingApprovalCount,
       upcomingDeadlines: upcomingDeadlines.length,
     },
     operationalSummary: {

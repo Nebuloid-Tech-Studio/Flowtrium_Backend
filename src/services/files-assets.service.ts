@@ -499,6 +499,9 @@ export async function listProjectsForAssets(
           JOIN "task_deliverables" td ON td."id" = tdv."deliverableId"
           JOIN "tasks" t ON t."id" = td."taskId"
           WHERE t."projectId" = "Project"."id"
+        ) + (
+          SELECT COUNT(*)::int FROM "project_attachments" pa
+          WHERE pa."projectId" = "Project"."id" AND pa."versionGroupId" IS NULL
         )`),
         'fileCount',
       ],
@@ -512,6 +515,9 @@ export async function listProjectsForAssets(
           JOIN "task_deliverables" td ON td."id" = tdv."deliverableId"
           JOIN "tasks" t ON t."id" = td."taskId"
           WHERE t."projectId" = "Project"."id" AND tdv."mimeType" LIKE 'image/%'
+        ) + (
+          SELECT COUNT(*)::int FROM "project_attachments" pa
+          WHERE pa."projectId" = "Project"."id" AND pa."versionGroupId" IS NULL AND pa."mimeType" LIKE 'image/%'
         )`),
         'imageCount',
       ],
@@ -527,6 +533,10 @@ export async function listProjectsForAssets(
           JOIN "tasks" t ON t."id" = td."taskId"
           WHERE t."projectId" = "Project"."id"
           AND tdv."mimeType" IN ('application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'text/markdown')
+        ) + (
+          SELECT COUNT(*)::int FROM "project_attachments" pa
+          WHERE pa."projectId" = "Project"."id" AND pa."versionGroupId" IS NULL
+          AND pa."mimeType" IN ('application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'text/markdown')
         )`),
         'documentCount',
       ],
@@ -793,4 +803,164 @@ export async function listFilesForTask(
   files.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
   return { files, taskTitle, projectName };
+}
+
+export interface FileSearchResult {
+  id: string;
+  source: 'attachment' | 'deliverable_version' | 'project_file';
+  originalName: string;
+  mimeType: string | null;
+  fileSize: number | null;
+  category: FileCategory;
+  downloadUrl: string | null;
+  projectId: string;
+  projectName: string;
+  taskId: string | null;
+  taskTitle: string | null;
+  folderName: string | null;
+  versionNumber: number | null;
+  uploaderName: string | null;
+  createdAt: Date;
+}
+
+const SEARCH_LIMIT = 50;
+
+/** Escapes LIKE wildcards so a search for "50%" means the text "50%". */
+function likePattern(text: string): string {
+  return `%${text.replace(/[\%_]/g, '\$&')}%`;
+}
+
+/**
+ * Files whose name contains the text, across task attachments, design versions and the
+ * project's own files (newest version only). Task files follow the task-list rule
+ * (`scope`); project files follow who may open the project (`projectIds`, null = all).
+ */
+export async function searchFiles(
+  organizationId: string,
+  text: string,
+  scope: ProjectScope,
+  projectIds: string[] | null,
+): Promise<FileSearchResult[]> {
+  const replacements: Record<string, unknown> = { orgId: organizationId, pattern: likePattern(text), limit: SEARCH_LIMIT };
+
+  let taskVisible = 'TRUE';
+  if (scope !== null) {
+    replacements.scopeUserId = scope.userId;
+    taskVisible = `t."assigneeId" = :scopeUserId`;
+    if (scope.projectIds.length > 0) {
+      taskVisible = `(t."projectId" IN (:scopeProjectIds) OR ${taskVisible})`;
+      replacements.scopeProjectIds = scope.projectIds;
+    }
+  }
+
+  let projectVisible = 'TRUE';
+  if (projectIds !== null) {
+    if (projectIds.length === 0) projectVisible = 'FALSE';
+    else {
+      projectVisible = `pa."projectId" IN (:fileProjectIds)`;
+      replacements.fileProjectIds = projectIds;
+    }
+  }
+
+  const rows = await sequelize.query<{
+    id: string;
+    source: FileSearchResult['source'];
+    originalName: string;
+    mimeType: string | null;
+    fileSize: number | null;
+    url: string | null;
+    driveFileId: string | null;
+    storageKey: string | null;
+    projectId: string;
+    projectName: string;
+    taskId: string | null;
+    taskTitle: string | null;
+    deliverableId: string | null;
+    folderName: string | null;
+    versionNumber: number | null;
+    uploaderName: string | null;
+    createdAt: Date;
+  }>(
+    `SELECT * FROM (
+      (
+        SELECT ta."id", 'attachment'::text AS "source", ta."originalName", ta."mimeType", ta."fileSize",
+               ta."url", ta."driveFileId", ta."storageKey",
+               t."projectId", p."name" AS "projectName", ta."taskId", t."title" AS "taskTitle",
+               NULL::uuid AS "deliverableId", NULL::text AS "folderName", NULL::int AS "versionNumber",
+               u."name" AS "uploaderName", ta."createdAt"
+        FROM "task_attachments" ta
+        JOIN "tasks" t ON t."id" = ta."taskId"
+        JOIN "projects" p ON p."id" = t."projectId"
+        LEFT JOIN "users" u ON u."id" = ta."uploadedBy"
+        WHERE ta."organizationId" = :orgId AND p."deletedAt" IS NULL
+          AND ta."originalName" ILIKE :pattern AND ${taskVisible}
+      )
+      UNION ALL
+      (
+        SELECT tdv."id", 'deliverable_version'::text, tdv."originalName", tdv."mimeType", tdv."fileSize",
+               tdv."url", tdv."driveFileId", tdv."storageKey",
+               t."projectId", p."name", td."taskId", t."title",
+               tdv."deliverableId", NULL::text, tdv."versionNumber",
+               u."name", tdv."createdAt"
+        FROM "task_deliverable_versions" tdv
+        JOIN "task_deliverables" td ON td."id" = tdv."deliverableId"
+        JOIN "tasks" t ON t."id" = td."taskId"
+        JOIN "projects" p ON p."id" = t."projectId"
+        LEFT JOIN "users" u ON u."id" = tdv."uploadedBy"
+        WHERE tdv."organizationId" = :orgId AND p."deletedAt" IS NULL
+          AND tdv."originalName" ILIKE :pattern AND ${taskVisible}
+      )
+      UNION ALL
+      (
+        SELECT pa."id", 'project_file'::text, pa."originalName", pa."mimeType", pa."fileSize",
+               NULL::text, pa."driveFileId", pa."storageKey",
+               pa."projectId", p."name", NULL::uuid, NULL::text,
+               NULL::uuid, f."name", pa."versionNumber",
+               u."name", pa."createdAt"
+        FROM "project_attachments" pa
+        JOIN "projects" p ON p."id" = pa."projectId"
+        LEFT JOIN "project_file_folders" f ON f."id" = pa."folderId"
+        LEFT JOIN "users" u ON u."id" = pa."uploadedBy"
+        WHERE pa."organizationId" = :orgId AND p."deletedAt" IS NULL
+          AND pa."originalName" ILIKE :pattern AND ${projectVisible}
+          AND NOT EXISTS (
+            SELECT 1 FROM "project_attachments" newer
+            WHERE COALESCE(newer."versionGroupId", newer."id") = COALESCE(pa."versionGroupId", pa."id")
+              AND newer."versionNumber" > pa."versionNumber"
+          )
+      )
+    ) AS "found"
+    ORDER BY "createdAt" DESC
+    LIMIT :limit`,
+    { replacements, type: QueryTypes.SELECT },
+  );
+
+  return rows.map((row) => {
+    let downloadUrl: string | null = row.url;
+    if (row.source === 'project_file') {
+      downloadUrl = `/api/files-assets/projects/${row.projectId}/files/${row.id}/download`;
+    } else if (!downloadUrl && (row.driveFileId || row.storageKey)) {
+      downloadUrl =
+        row.source === 'attachment'
+          ? `/api/tasks/${row.taskId}/attachments/${row.id}/download`
+          : `/api/tasks/${row.taskId}/deliverables/${row.deliverableId}/versions/${row.id}/download`;
+    }
+    return {
+      id: row.id,
+      source: row.source,
+      originalName: row.originalName,
+      mimeType: row.mimeType,
+      fileSize: row.fileSize,
+      category: classifyMime(row.mimeType),
+      downloadUrl,
+      projectId: row.projectId,
+      projectName: row.projectName,
+      taskId: row.taskId,
+      taskTitle: row.taskTitle,
+      folderName: row.folderName,
+      versionNumber: row.versionNumber,
+      uploaderName: row.uploaderName,
+      createdAt: row.createdAt,
+    };
+  });
 }
