@@ -7,6 +7,8 @@ import { isAccessBlockedError } from '../utils/account-status';
 import { RolePermission } from '../models/role-permission.model';
 import { Permission } from '../models/permission.model';
 import { AccessLevel } from '../types';
+import { OrganizationSetting } from '../models/organization.model';
+import { saveImage, removeImage } from '../services/image-upload.service';
 
 export async function signin(req: Request, res: Response, next: NextFunction): Promise<void> {
   
@@ -139,7 +141,9 @@ export async function updateProfile(req: AuthRequest, res: Response, next: NextF
     }
 
     const result = await authService.updateProfile(userId, { name, email, phoneNumber });
-    sendSuccess(res, result, 'Profile updated', 200);
+    // Never send back the password hash or tokens: only what the profile page shows.
+    const { id, name: savedName, email: savedEmail, phoneNumber: savedPhone, avatar, createdAt } = result;
+    sendSuccess(res, { id, name: savedName, email: savedEmail, phoneNumber: savedPhone, avatar, createdAt }, 'Profile updated', 200);
   } catch (err) {
     if (err instanceof Error && err.message.includes('already registered')) {
       sendError(res, err.message, 409);
@@ -160,7 +164,14 @@ export async function getCurrentUser(req: AuthRequest, res: Response, next: Next
 
     const user = await User.findByPk(userId, {
       attributes: { exclude: ['password', 'refreshToken', 'passwordResetToken', 'tokenExpiresAt'] },
-      include: ['role', 'organization'],
+      // Company records (tax numbers, address) are the Owner's to see; everyone gets the basics.
+      include: [
+        'role',
+        {
+          model: OrganizationSetting,
+          attributes: ['id', 'companyName', 'logoUrl', 'status', 'timezone', 'dateFormat', 'timeFormat', 'currency'],
+        },
+      ],
     });
 
     if (!user) {
@@ -222,6 +233,47 @@ export async function changePassword(req: AuthRequest, res: Response, next: Next
       sendError(res, message, 404);
       return;
     }
+    next(err);
+  }
+}
+
+const IMAGE_ERRORS = new Set(['Choose an image to upload', 'The image must be a PNG, JPG or WebP file']);
+
+/** Sets the signed-in person's profile picture; the previous one is deleted. */
+export async function uploadAvatar(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const user = await User.findByPk(req.user!.userId, { attributes: ['id', 'avatar'] });
+    if (!user) {
+      sendError(res, 'User not found', 404);
+      return;
+    }
+    const url = await saveImage('avatars', req.file);
+    const previous = user.avatar;
+    await user.update({ avatar: url });
+    await removeImage(previous);
+    sendSuccess(res, { avatar: url }, 'Profile picture updated');
+  } catch (err) {
+    if (err instanceof Error && IMAGE_ERRORS.has(err.message)) {
+      sendError(res, err.message, 422);
+      return;
+    }
+    next(err);
+  }
+}
+
+/** Removes the signed-in person's profile picture. */
+export async function removeAvatar(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const user = await User.findByPk(req.user!.userId, { attributes: ['id', 'avatar'] });
+    if (!user) {
+      sendError(res, 'User not found', 404);
+      return;
+    }
+    const previous = user.avatar;
+    await user.update({ avatar: null });
+    await removeImage(previous);
+    sendSuccess(res, { avatar: null }, 'Profile picture removed');
+  } catch (err) {
     next(err);
   }
 }

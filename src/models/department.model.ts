@@ -82,6 +82,10 @@ export class Department extends Model {
   })
   status!: string;
 
+  /** Job titles used in this department (e.g. "Senior Designer"); people can also have a custom one. */
+  @Column({ type: DataType.JSONB, allowNull: false, defaultValue: [] })
+  designations!: string[];
+
   @ForeignKey(() => User)
   @Column({
     type: DataType.INTEGER,

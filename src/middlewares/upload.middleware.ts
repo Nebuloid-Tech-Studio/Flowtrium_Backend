@@ -20,3 +20,23 @@ export function uploadSingleFile(req: Request, res: Response, next: NextFunction
     next();
   });
 }
+
+const imageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024 },
+});
+
+/** One image in the "file" field, at most 2MB (profile pictures, the organization logo). */
+export function uploadSingleImage(req: Request, res: Response, next: NextFunction): void {
+  imageUpload.single('file')(req, res, (err: unknown) => {
+    if (err) {
+      if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+        sendError(res, 'The image must be 2MB or smaller', 413);
+        return;
+      }
+      sendError(res, err instanceof Error ? err.message : 'Image upload failed', 400);
+      return;
+    }
+    next();
+  });
+}

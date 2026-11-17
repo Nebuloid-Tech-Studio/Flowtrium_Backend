@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { uploadSingleImage } from '../middlewares/upload.middleware';
 import * as authController from '../controllers/auth.controller';
 import { authenticate } from '../middlewares/auth.middleware';
 import { rateLimit } from '../middlewares/rate-limit.middleware';
@@ -30,6 +31,8 @@ router.post('/logout', authenticate, authController.logout);
 router.post('/set-password', credentialLimit, authController.setPassword);
 router.get('/me', authenticate, authController.getCurrentUser);
 router.put('/profile', authenticate, authController.updateProfile);
+router.post('/profile/avatar', authenticate, uploadSingleImage, authController.uploadAvatar);
+router.delete('/profile/avatar', authenticate, authController.removeAvatar);
 router.post('/forgot-password', resetRequestLimit, authController.forgotPassword);
 router.post('/change-password', authenticate, credentialLimit, authController.changePassword);
 

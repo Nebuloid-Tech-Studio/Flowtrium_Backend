@@ -3,6 +3,8 @@ import * as organizationService from '../services/organization.service';
 import * as organizationScheduleService from '../services/organization-schedule.service';
 import { sendSuccess, sendError } from '../utils/response';
 import { AuthRequest, Role } from '../types';
+import { OrganizationSetting } from '../models/organization.model';
+import { saveImage, removeImage } from '../services/image-upload.service';
 
 export async function get(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -10,8 +12,8 @@ export async function get(req: AuthRequest, res: Response, next: NextFunction): 
     // Company records (legal name, website, tax numbers, address) are the Owner's to see,
     // like the Organization settings page. Everyone else gets the name and regional settings.
     if (org && req.user!.role !== Role.OWNER) {
-      const { id, companyName, timezone, dateFormat, timeFormat, currency, status } = org;
-      sendSuccess(res, { id, companyName, timezone, dateFormat, timeFormat, currency, status }, 'Organization settings fetched successfully');
+      const { id, companyName, logoUrl, timezone, dateFormat, timeFormat, currency, status } = org;
+      sendSuccess(res, { id, companyName, logoUrl, timezone, dateFormat, timeFormat, currency, status }, 'Organization settings fetched successfully');
       return;
     }
     sendSuccess(res, org, 'Organization settings fetched successfully');
@@ -168,6 +170,45 @@ export async function deleteHoliday(req: AuthRequest, res: Response, next: NextF
       sendError(res, err.message, 404);
       return;
     }
+    next(err);
+  }
+}
+
+/** Sets the organization's logo (Owner only); the previous one is deleted. */
+export async function uploadLogo(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const org = await OrganizationSetting.findByPk(req.user!.orgId, { attributes: ['id', 'logoUrl'] });
+    if (!org) {
+      sendError(res, 'Organization not found', 404);
+      return;
+    }
+    const url = await saveImage('logos', req.file);
+    const previous = org.logoUrl;
+    await org.update({ logoUrl: url });
+    await removeImage(previous);
+    sendSuccess(res, { logoUrl: url }, 'Logo updated');
+  } catch (err) {
+    if (err instanceof Error && ['Choose an image to upload', 'The image must be a PNG, JPG or WebP file'].includes(err.message)) {
+      sendError(res, err.message, 422);
+      return;
+    }
+    next(err);
+  }
+}
+
+/** Removes the organization's logo (Owner only). */
+export async function removeLogo(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const org = await OrganizationSetting.findByPk(req.user!.orgId, { attributes: ['id', 'logoUrl'] });
+    if (!org) {
+      sendError(res, 'Organization not found', 404);
+      return;
+    }
+    const previous = org.logoUrl;
+    await org.update({ logoUrl: null });
+    await removeImage(previous);
+    sendSuccess(res, { logoUrl: null }, 'Logo removed');
+  } catch (err) {
     next(err);
   }
 }

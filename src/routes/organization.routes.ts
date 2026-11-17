@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { uploadSingleImage } from '../middlewares/upload.middleware';
 import * as organizationController from '../controllers/organization.controller';
 import { authenticate } from '../middlewares/auth.middleware';
 import { authorize } from '../middlewares/authorize.middleware';
@@ -35,6 +36,9 @@ router.patch(
   validate,
   organizationController.update,
 );
+
+router.post('/logo', authenticate, authorize(Role.OWNER), uploadSingleImage, organizationController.uploadLogo);
+router.delete('/logo', authenticate, authorize(Role.OWNER), organizationController.removeLogo);
 
 router.get('/working-schedule', authenticate, organizationController.getSchedule);
 

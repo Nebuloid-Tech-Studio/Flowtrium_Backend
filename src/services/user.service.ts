@@ -150,6 +150,7 @@ export async function updateUser(
     employeeCode?: string;
     status?: string;
   },
+  actorId?: number,
 ) {
   const user = await User.findOne({
     where: { id: targetId, ...buildOrgWhere(organizationId) },
@@ -173,6 +174,17 @@ export async function updateUser(
     }
   }
 
+  if (data.roleId && data.roleId !== user.roleId) {
+    // Changing roles: nobody changes their own, the Owner's stays, and nobody is made Owner.
+    if (actorId !== undefined && actorId === targetId) {
+      throw new Error('You cannot change your own role');
+    }
+    const current = await Role.findByPk(user.roleId, { attributes: ['name'] });
+    if ((current?.name ?? '').toLowerCase() === 'owner') {
+      throw new Error("The Owner's role cannot be changed");
+    }
+  }
+
   if (data.roleId) {
     const role = await Role.findOne({
       where: {
@@ -183,6 +195,9 @@ export async function updateUser(
     });
     if (!role) {
       throw new Error('Role not found');
+    }
+    if (data.roleId !== user.roleId && ['owner', 'superadmin'].includes(role.name.toLowerCase())) {
+      throw new Error('Nobody can be made Owner from this screen');
     }
   }
 

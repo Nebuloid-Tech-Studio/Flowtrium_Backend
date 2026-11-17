@@ -52,7 +52,7 @@ export async function getAvailableUsers(req: AuthRequest, res: Response, next: N
 
 export async function createDepartment(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { name, code, description, headOfDepartmentId, parentDepartmentId, status } = req.body;
+    const { name, code, description, headOfDepartmentId, parentDepartmentId, status, designations } = req.body;
     const department = await departmentService.createDepartment(req.user!.orgId, req.user!.userId, {
       name,
       code,
@@ -60,6 +60,7 @@ export async function createDepartment(req: AuthRequest, res: Response, next: Ne
       headOfDepartmentId: headOfDepartmentId ?? null,
       parentDepartmentId: parentDepartmentId ?? null,
       status,
+      designations,
     });
     sendSuccess(res, department, 'Department created successfully', 201);
   } catch (err) {
@@ -82,7 +83,7 @@ export async function createDepartment(req: AuthRequest, res: Response, next: Ne
 export async function updateDepartment(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const id = Number(req.params.id);
-    const { name, code, description, headOfDepartmentId, parentDepartmentId, status } = req.body;
+    const { name, code, description, headOfDepartmentId, parentDepartmentId, status, designations } = req.body;
     const department = await departmentService.updateDepartment(req.user!.orgId, id, {
       name,
       code,
@@ -90,6 +91,7 @@ export async function updateDepartment(req: AuthRequest, res: Response, next: Ne
       headOfDepartmentId: headOfDepartmentId !== undefined ? headOfDepartmentId : undefined,
       parentDepartmentId: parentDepartmentId !== undefined ? parentDepartmentId : undefined,
       status,
+      designations,
     });
     sendSuccess(res, department, 'Department updated successfully');
   } catch (err) {

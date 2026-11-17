@@ -5,6 +5,7 @@ import { Permission } from '../models/permission.model';
 import { Module } from '../models/module.model';
 import { User } from '../models/user.model';
 import { Invitation } from '../models/invitation.model';
+import { Op } from 'sequelize';
 import { AccessLevel } from '../types';
 
 interface CreateRoleInput {
@@ -34,11 +35,31 @@ async function findViewableRole(id: number, organizationId: string): Promise<Rol
   return role;
 }
 
+// The shared built-in roles every organization uses, in order of rank.
+const BUILT_IN_ORDER = ['Owner', 'Manager', 'Employee', 'Freelancer'];
+// Copies of the built-in roles that older versions created inside each organization.
+const LEGACY_COPY_NAMES = ['owner', 'manager', 'employee', 'admin', 'superadmin', 'freelancer'];
+
+/**
+ * The roles this organization works with: the shared built-in roles (read-only here, since
+ * every organization shares them) followed by the organization's own custom roles.
+ */
 export async function getRoles(organizationId: string): Promise<Role[]> {
-  return Role.findAll({
-    where: { organizationId },
-    order: [['name', 'ASC']],
+  const roles = await Role.findAll({
+    where: {
+      [Op.or]: [
+        { isSystem: true, organizationId: null, name: { [Op.in]: BUILT_IN_ORDER } },
+        { organizationId },
+      ],
+    },
   });
+  const builtIn = roles
+    .filter((r) => r.isSystem && r.organizationId === null)
+    .sort((a, b) => BUILT_IN_ORDER.indexOf(a.name) - BUILT_IN_ORDER.indexOf(b.name));
+  const custom = roles
+    .filter((r) => r.organizationId === organizationId && !LEGACY_COPY_NAMES.includes(r.name.toLowerCase()))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return [...builtIn, ...custom];
 }
 
 export async function getRoleById(id: number, organizationId: string): Promise<Role> {

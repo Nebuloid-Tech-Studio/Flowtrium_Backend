@@ -95,6 +95,10 @@ export class OrganizationSetting extends Model {
   @Column({ type: DataType.STRING(3), allowNull: false, defaultValue: "INR" })
   currency!: string;
 
+  /** The company's logo (a public URL on this server), set by the Owner; null shows the default. */
+  @Column({ type: DataType.STRING(500), allowNull: true })
+  logoUrl!: string | null;
+
   @Column({
     type: DataType.STRING(10),
     allowNull: false,

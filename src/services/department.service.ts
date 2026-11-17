@@ -162,6 +162,22 @@ export async function getDepartmentOptions(organizationId: string) {
   return departments;
 }
 
+/** Trimmed, de-duplicated (ignoring case) job titles, at most 50 of up to 100 characters each. */
+function cleanDesignations(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of list) {
+    if (typeof item !== 'string') continue;
+    const title = item.trim().replace(/\s+/g, ' ').slice(0, 100);
+    if (!title || seen.has(title.toLowerCase())) continue;
+    seen.add(title.toLowerCase());
+    out.push(title);
+    if (out.length === 50) break;
+  }
+  return out;
+}
+
 export async function createDepartment(
   organizationId: string,
   currentUserId: number,
@@ -172,6 +188,7 @@ export async function createDepartment(
     headOfDepartmentId?: number | null;
     parentDepartmentId?: number | null;
     status?: string;
+    designations?: string[];
   },
 ) {
   const existing = await Department.findOne({
@@ -221,6 +238,7 @@ export async function createDepartment(
     organizationId,
     createdBy: currentUserId,
     status: data.status || 'ACTIVE',
+    designations: cleanDesignations(data.designations),
   });
 
   const result = await Department.findByPk(department.id, {
@@ -240,6 +258,7 @@ export async function updateDepartment(
     headOfDepartmentId?: number | null;
     parentDepartmentId?: number | null;
     status?: string;
+    designations?: string[];
   },
 ) {
   const department = await Department.findOne({
@@ -290,6 +309,7 @@ export async function updateDepartment(
   if (data.headOfDepartmentId !== undefined) updateData.headOfDepartmentId = data.headOfDepartmentId;
   if (data.parentDepartmentId !== undefined) updateData.parentDepartmentId = data.parentDepartmentId;
   if (data.status !== undefined) updateData.status = data.status;
+  if (data.designations !== undefined) updateData.designations = cleanDesignations(data.designations);
 
   await department.update(updateData);
 

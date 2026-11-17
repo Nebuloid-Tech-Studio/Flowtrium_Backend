@@ -28,6 +28,13 @@ export const createDepartmentValidation = [
     .isInt().withMessage('Parent department ID must be an integer')
     .toInt(),
 
+  body('designations')
+    .optional()
+    .isArray({ max: 50 }).withMessage('Designations must be a list of at most 50 titles'),
+  body('designations.*')
+    .isString().withMessage('Each designation must be text')
+    .trim()
+    .isLength({ max: 100 }).withMessage('A designation must be at most 100 characters'),
   body('status')
     .optional()
     .isIn(Object.values(DepartmentStatus)).withMessage(`Status must be one of: ${Object.values(DepartmentStatus).join(', ')}`),
@@ -62,6 +69,13 @@ export const updateDepartmentValidation = [
     .isInt().withMessage('Parent department ID must be an integer')
     .toInt(),
 
+  body('designations')
+    .optional()
+    .isArray({ max: 50 }).withMessage('Designations must be a list of at most 50 titles'),
+  body('designations.*')
+    .isString().withMessage('Each designation must be text')
+    .trim()
+    .isLength({ max: 100 }).withMessage('A designation must be at most 100 characters'),
   body('status')
     .optional()
     .isIn(Object.values(DepartmentStatus)).withMessage(`Status must be one of: ${Object.values(DepartmentStatus).join(', ')}`),

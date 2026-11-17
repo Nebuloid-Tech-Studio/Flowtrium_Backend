@@ -6,6 +6,7 @@ import { User } from '../models/user.model';
 import { Role } from '../models/role.model';
 import { OrganizationSetting } from '../models/organization.model';
 import { getAccessBlock, getClosureScope } from '../utils/account-status';
+import { getRoleName } from '../services/auth.service';
 
 function readToken(req: AuthRequest, res: Response): JwtPayload | null {
   const header = req.headers.authorization;
@@ -35,13 +36,20 @@ export async function authenticate(req: AuthRequest, res: Response, next: NextFu
   try {
     // Checked on every request so deactivation applies immediately, not when the token expires.
     const user = await User.findByPk(payload.userId, {
-      attributes: ['id', 'status', 'deletionScheduledFor'],
+      attributes: ['id', 'email', 'roleId', 'status', 'deletionScheduledFor'],
       include: [{ model: OrganizationSetting, attributes: ['status', 'deletionScheduledFor'] }],
     });
     const blocked = getAccessBlock(user);
     if (blocked) {
       sendError(res, blocked, 401);
       return;
+    }
+    // A role changed by the Owner applies from the next request, not from the next sign-in.
+    try {
+      const current = await getRoleName(user!);
+      if (current !== payload.role) req.user = { ...payload, role: current as JwtPayload['role'] };
+    } catch {
+      // Role could not be read: keep the role from the token.
     }
     next();
   } catch (err) {

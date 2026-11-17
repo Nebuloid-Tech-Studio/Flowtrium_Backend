@@ -57,7 +57,7 @@ export async function updateUser(req: AuthRequest, res: Response, next: NextFunc
       designation,
       employeeCode,
       status,
-    });
+    }, req.user!.userId);
     sendSuccess(res, user, 'User updated successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'User not found') {
@@ -68,7 +68,7 @@ export async function updateUser(req: AuthRequest, res: Response, next: NextFunc
       sendError(res, err.message, 409);
       return;
     }
-    if (err instanceof Error && (err.message === 'Role not found' || err.message === 'Department not found in your organization' || err.message === 'Employee code already exists in your organization')) {
+    if (err instanceof Error && (err.message === 'Role not found' || err.message === 'Department not found in your organization' || err.message === 'Employee code already exists in your organization' || err.message === 'You cannot change your own role' || err.message === "The Owner's role cannot be changed" || err.message === 'Nobody can be made Owner from this screen')) {
       sendError(res, err.message, 422);
       return;
     }
