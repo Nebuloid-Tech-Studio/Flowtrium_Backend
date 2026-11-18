@@ -5,6 +5,11 @@ import { recordActivity } from './activity-event.service';
 import { notifyProjectUpdated } from './task-notifications.service';
 import { destroyTasksWithDependents, removeStoredFiles } from './task-deletion.service';
 import { Project } from '../models/project.model';
+import { ProjectCoManager } from '../models/project-co-manager.model';
+import {
+  coManagedProjectIds,
+  managedOrCoManagedProjectIds,
+} from './project-co-manager.service';
 import { Task } from '../models/task.model';
 import { TaskStatus } from '../models/task-status.model';
 import { User } from '../models/user.model';
@@ -338,7 +343,11 @@ export async function canViewProject(
   project: { id: string; managerId: number | null },
 ): Promise<boolean> {
   if (currentUserRole === RoleEnum.OWNER) return true;
-  if (currentUserRole === RoleEnum.MANAGER) return project.managerId === currentUserId;
+  if (currentUserRole === RoleEnum.MANAGER) {
+    if (project.managerId === currentUserId) return true;
+    const coProjects = await coManagedProjectIds(organizationId, currentUserId);
+    return coProjects.includes(project.id);
+  }
   const visible = await staffProjectIds(organizationId, currentUserId);
   return visible.includes(project.id);
 }
@@ -356,7 +365,7 @@ export async function getProjects(
   const where: any = { organizationId };
 
   if (currentUserRole === RoleEnum.MANAGER) {
-    where.managerId = currentUserId;
+    where.id = { [Op.in]: await managedOrCoManagedProjectIds(organizationId, currentUserId) };
   } else if (currentUserRole !== RoleEnum.OWNER) {
     where.id = { [Op.in]: await staffProjectIds(organizationId, currentUserId) };
   }
@@ -482,7 +491,7 @@ export async function getProjectById(
     throw new Error('Project not found');
   }
 
-  if (currentUserRole === RoleEnum.MANAGER && project.managerId !== currentUserId) {
+  if (currentUserRole === RoleEnum.MANAGER && !(await canViewProject(currentUserRole, currentUserId, organizationId, project))) {
     throw new Error('Forbidden');
   }
   if (currentUserRole !== RoleEnum.OWNER && currentUserRole !== RoleEnum.MANAGER) {
@@ -621,7 +630,8 @@ export async function deleteProject(
   organizationId: string,
   projectId: string,
 ) {
-  if (currentUserRole !== RoleEnum.OWNER && currentUserRole !== RoleEnum.MANAGER) {
+  // Deletion is the Owner's decision. A project manager asks for it (deletion request) instead.
+  if (currentUserRole !== RoleEnum.OWNER) {
     throw new Error('Forbidden');
   }
 
@@ -631,10 +641,6 @@ export async function deleteProject(
 
   if (!project) {
     throw new Error('Project not found');
-  }
-
-  if (currentUserRole === RoleEnum.MANAGER && project.managerId !== currentUserId) {
-    throw new Error('Forbidden');
   }
 
   const storageKeys = await sequelize.transaction(async (tx: Transaction) => {
@@ -648,6 +654,7 @@ export async function deleteProject(
       organizationId,
       tasks.map((t) => t.id),
     );
+    await ProjectCoManager.destroy({ where: { organizationId, projectId: project.id }, transaction: tx });
     await project.destroy({ transaction: tx });
     return keys;
   });

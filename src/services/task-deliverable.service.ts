@@ -372,9 +372,22 @@ export async function deleteDeliverable(
     await record.destroy({ transaction: tx });
   }).then(async () => {
     const provider = await getOrganizationStorageProvider(organizationId);
-    for (const version of (record as any).versions || []) {
-      const key = version.driveFileId || version.storageKey;
-      if (key) {
+    const keys: string[] = (record as any).versions
+      ?.map((v: any) => v.driveFileId || v.storageKey)
+      .filter((k: unknown): k is string => typeof k === 'string' && k.length > 0) ?? [];
+    if (keys.length === 0) return;
+    // An integrated design shares its file with the subtask it came from: keep any file still in use.
+    const stillUsed = await TaskDeliverableVersion.findAll({
+      where: {
+        organizationId,
+        deliverableId: { [Op.ne]: record.id },
+        [Op.or]: [{ storageKey: { [Op.in]: keys } }, { driveFileId: { [Op.in]: keys } }],
+      },
+      attributes: ['storageKey', 'driveFileId'],
+    });
+    const inUse = new Set(stillUsed.flatMap((v) => [v.storageKey, v.driveFileId]));
+    for (const key of keys) {
+      if (!inUse.has(key)) {
         await provider.remove(key);
       }
     }

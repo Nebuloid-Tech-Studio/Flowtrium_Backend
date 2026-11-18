@@ -88,7 +88,8 @@ router.post('/tasks/:taskId/deliverables/:deliverableId/versions', requirePermis
 router.get('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId', [...taskIdParam, ...deliverableIdParam, ...versionIdParam], validate, taskDeliverableController.getVersion);
 router.get('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/download', [...taskIdParam, ...deliverableIdParam, ...versionIdParam], validate, taskDeliverableController.downloadVersion);
 
-router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/approve', requirePermissionOverride('EDIT_APPROVALS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...approveVersionValidation], validate, taskDeliverableController.approve);
+router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/integrate', [...taskIdParam, ...deliverableIdParam, ...versionIdParam], validate, taskDeliverableController.integrate);
+router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/approve',requirePermissionOverride('EDIT_APPROVALS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...approveVersionValidation], validate, taskDeliverableController.approve);
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/request-changes', requirePermissionOverride('EDIT_APPROVALS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...requestChangesVersionValidation], validate, taskDeliverableController.requestChanges);
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/reject', requirePermissionOverride('EDIT_APPROVALS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...rejectVersionValidation], validate, taskDeliverableController.reject);
 

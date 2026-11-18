@@ -6,6 +6,12 @@ import { TaskMember } from '../models/task-member.model';
 import { User } from '../models/user.model';
 import { Role as RoleModel } from '../models/role.model';
 import { Role as RoleEnum, ProjectStatus as ProjectStatusEnum } from '../types';
+import {
+  coManagedProjectIds,
+  coManagerPermissionsFor,
+  CoManagerPermissionKey,
+  CoManagerPermissions,
+} from './project-co-manager.service';
 
 async function ownerUserIds(organizationId: string): Promise<number[]> {
   const owners = await User.findAll({
@@ -53,6 +59,8 @@ export interface TaskAccessContext {
   assignedById?: number | null;
   assignerIsOwner?: boolean;
   projectCompleted?: boolean;
+  /** Set when this person is a co-manager of the project: each permission is granted separately. */
+  coManager?: CoManagerPermissions | null;
 }
 
 export interface TaskPermissions {
@@ -110,8 +118,12 @@ export class TaskAuthorizationService {
       : false;
     const assignedById = task?.assignedBy ?? null;
     const assignerIsOwner = assignedById !== null && (await isOwnerUser(organizationId, assignedById));
+    const coManager = resolvedProjectId
+      ? await coManagerPermissionsFor(organizationId, resolvedProjectId, userId)
+      : null;
 
     return {
+      coManager,
       userRole,
       userId,
       organizationId,
@@ -148,7 +160,7 @@ export class TaskAuthorizationService {
     if (userRole === RoleEnum.MANAGER) {
       // Projects managed by the manager: assigned as manager or holding an
       // OWNER/MANAGER project role.
-      const [managedProjects, memberManagedProjects] = await Promise.all([
+      const [managedProjects, memberManagedProjects, coProjectIds] = await Promise.all([
         Project.findAll({
           where: { organizationId, managerId: userId },
           attributes: ['id'],
@@ -161,11 +173,13 @@ export class TaskAuthorizationService {
           },
           attributes: ['projectId'],
         }),
+        coManagedProjectIds(organizationId, userId),
       ]);
 
       const projectIds = new Set<string>();
       managedProjects.forEach((project) => projectIds.add(project.id));
       memberManagedProjects.forEach((member) => projectIds.add(member.projectId));
+      coProjectIds.forEach((id) => projectIds.add(id));
       return Array.from(projectIds);
     }
 
@@ -193,7 +207,7 @@ export class TaskAuthorizationService {
       return null;
     }
 
-    const [managedProjects, memberManagedProjects] = await Promise.all([
+    const [managedProjects, memberManagedProjects, coProjectIds] = await Promise.all([
       Project.findAll({
         where: { organizationId, managerId: userId },
         attributes: ['id'],
@@ -206,11 +220,13 @@ export class TaskAuthorizationService {
         },
         attributes: ['projectId'],
       }),
+      coManagedProjectIds(organizationId, userId, 'canApproveWork'),
     ]);
 
     const projectIds = new Set<string>();
     managedProjects.forEach((project) => projectIds.add(project.id));
     memberManagedProjects.forEach((member) => projectIds.add(member.projectId));
+    coProjectIds.forEach((id) => projectIds.add(id));
 
     const clauses: Record<string | symbol, unknown>[] = [{ assignedBy: userId }];
     if (projectIds.size > 0) {
@@ -235,6 +251,7 @@ export class TaskAuthorizationService {
       return (
         this.isOrgAdmin(ctx) ||
         this.isManager(ctx) ||
+        !!ctx.coManager ||
         ctx.isAssignee ||
         ctx.isTaskMember ||
         ctx.assignedById === ctx.userId
@@ -243,6 +260,7 @@ export class TaskAuthorizationService {
     return (
       this.isOrgAdmin(ctx) ||
       this.isManager(ctx) ||
+      !!ctx.coManager ||
       ctx.isProjectMember ||
       ctx.isTaskMember ||
       ctx.isAssignee ||
@@ -252,46 +270,46 @@ export class TaskAuthorizationService {
 
   public canCreateTask(ctx: TaskAccessContext): boolean {
     if (ctx.projectCompleted) return false;
-    return this.isOrgAdmin(ctx) || this.isManager(ctx);
+    return this.isOrgAdmin(ctx) || this.isManager(ctx) || this.hasCoPermission(ctx, 'canCreateTasks');
   }
 
   public canEditTask(ctx: TaskAccessContext): boolean {
-    return this.managesTask(ctx);
+    return this.managesTask(ctx, 'canEditTasks');
   }
 
   public canDeleteTask(ctx: TaskAccessContext): boolean {
-    return this.managesTask(ctx);
+    return this.managesTask(ctx, 'canEditTasks');
   }
 
   public canAssignTask(ctx: TaskAccessContext): boolean {
-    return this.managesTask(ctx);
+    return this.managesTask(ctx, 'canEditTasks');
   }
 
   public canManageMembers(ctx: TaskAccessContext): boolean {
-    return this.managesTask(ctx);
+    return this.managesTask(ctx, 'canEditTasks');
   }
 
   public canChangeStatus(ctx: TaskAccessContext): boolean {
     if (ctx.projectCompleted) return false;
-    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
+    return this.isOrgAdmin(ctx) || this.isManager(ctx) || !!ctx.coManager || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
   }
 
   public canUpdateProgress(ctx: TaskAccessContext): boolean {
     if (ctx.projectCompleted) return false;
-    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
+    return this.isOrgAdmin(ctx) || this.isManager(ctx) || !!ctx.coManager || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
   }
 
   public canComment(ctx: TaskAccessContext): boolean {
-    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee || ctx.assignedById === ctx.userId || ctx.projectRole === ProjectMemberRole.MEMBER;
+    return this.isOrgAdmin(ctx) || this.isManager(ctx) || !!ctx.coManager || ctx.isAssignee || ctx.assignedById === ctx.userId || ctx.projectRole === ProjectMemberRole.MEMBER;
   }
 
   public canUpload(ctx: TaskAccessContext): boolean {
-    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee;
+    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee || this.hasCoPermission(ctx, 'canSubmitWork');
   }
 
   public canSubmitReview(ctx: TaskAccessContext): boolean {
     if (ctx.projectCompleted) return false;
-    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee;
+    return this.isOrgAdmin(ctx) || this.isManager(ctx) || ctx.isAssignee || this.hasCoPermission(ctx, 'canSubmitWork');
   }
 
   /**
@@ -308,11 +326,12 @@ export class TaskAuthorizationService {
     if (this.isOrgAdmin(ctx) || ctx.assignedById === ctx.userId) {
       return true;
     }
-    return this.isManager(ctx) && !ctx.assignerIsOwner;
+    if (ctx.assignerIsOwner) return false;
+    return this.isManager(ctx) || this.hasCoPermission(ctx, 'canApproveWork');
   }
 
   public canManageSubtasks(ctx: TaskAccessContext): boolean {
-    return this.managesTask(ctx);
+    return this.managesTask(ctx, 'canManageSubtasks');
   }
 
   public canAddSubtasks(ctx: TaskAccessContext): boolean {
@@ -344,12 +363,17 @@ export class TaskAuthorizationService {
    * the Owner always; a project manager only when the task is not assigned to them. A manager who
    * is given a task works on it like any assignee, so nobody changes the terms of their own work.
    */
-  private managesTask(ctx: TaskAccessContext): boolean {
+  private managesTask(ctx: TaskAccessContext, permission: CoManagerPermissionKey): boolean {
     if (ctx.projectCompleted) return false;
     if (this.isOrgAdmin(ctx)) {
       return true;
     }
-    return this.isManager(ctx) && !ctx.isAssignee;
+    return (this.isManager(ctx) || this.hasCoPermission(ctx, permission)) && !ctx.isAssignee;
+  }
+
+  /** A co-manager holds this permission on the project (the Owner and project manager hold all of them). */
+  private hasCoPermission(ctx: TaskAccessContext, permission: CoManagerPermissionKey): boolean {
+    return ctx.coManager?.[permission] === true;
   }
 
   private isOrgAdmin(ctx: TaskAccessContext): boolean {

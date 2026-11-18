@@ -7,6 +7,7 @@ import { notifyAddedToProject } from './task-notifications.service';
 import { recordActivity } from './activity-event.service';
 import { Role } from '../models/role.model';
 import { Role as RoleEnum } from '../types';
+import { coManagerPermissionsFor } from './project-co-manager.service';
 
 export interface MemberActor {
   userId: number;
@@ -21,7 +22,12 @@ const MANAGING_PROJECT_ROLES: string[] = [ProjectMemberRole.OWNER, ProjectMember
  * The Owner manages the members of every project; a Manager only of the projects they run.
  * Having the general "edit projects" permission is not enough on its own.
  */
-async function assertCanManageMembers(organizationId: string, projectId: string, actor: MemberActor): Promise<void> {
+async function assertCanManageMembers(
+  organizationId: string,
+  projectId: string,
+  actor: MemberActor,
+  options: { coManagerCanAdd?: boolean } = {},
+): Promise<void> {
   const project = await Project.findOne({
     where: { id: projectId, organizationId },
     attributes: ['id', 'managerId'],
@@ -30,9 +36,13 @@ async function assertCanManageMembers(organizationId: string, projectId: string,
     throw new Error('Project not found');
   }
   const runsProject = actor.role === RoleEnum.MANAGER && project.managerId === actor.userId;
-  if (actor.role !== RoleEnum.OWNER && !runsProject) {
-    throw new Error('Forbidden');
+  if (actor.role === RoleEnum.OWNER || runsProject) return;
+  // A co-manager may add people only when the project manager granted "add employees".
+  if (options.coManagerCanAdd && actor.role === RoleEnum.MANAGER) {
+    const perms = await coManagerPermissionsFor(organizationId, projectId, actor.userId);
+    if (perms?.canAddEmployees) return;
   }
+  throw new Error('Forbidden');
 }
 
 const MEMBER_USER_ATTRIBUTES = ['id', 'name', 'email', 'avatar'];
@@ -87,7 +97,7 @@ export async function addProjectMember(
   roleInProject: string | null | undefined,
   actor: MemberActor,
 ) {
-  await assertCanManageMembers(organizationId, projectId, actor);
+  await assertCanManageMembers(organizationId, projectId, actor, { coManagerCanAdd: true });
 
   const user = await User.findOne({
     where: { id: userId, organizationId, status: 'ACTIVE' },

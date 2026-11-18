@@ -26,6 +26,7 @@ import { getRequiredDeliverableApprovalState } from './task-deliverable.service'
 import { DeliverableApprovalGateError } from '../utils/task-service-error';
 import { driveIdOf, getStorageProvider } from './storage.service';
 import { notifyReviewRequested, notifyTaskDecision } from './task-notifications.service';
+import { canIntegrateSubtask } from './task-integration.service';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -133,6 +134,8 @@ export interface TaskReviewPermissions extends TaskPermissions {
   canSubmitReview: boolean;
   canApprove: boolean;
   canReject: boolean;
+  /** Subtasks only: may copy an approved design into the parent task. */
+  canIntegrate?: boolean;
 }
 
 type ApprovalStage = 'manager' | 'owner';
@@ -480,7 +483,13 @@ export async function getTaskReviewPage(
     members,
     status: t.taskStatus || null,
     summary,
-    permissions: buildReviewPagePermissions(ctx, approval),
+    permissions: {
+      ...buildReviewPagePermissions(ctx, approval),
+      // Only on subtasks: the parent's assignee, the project manager and the Owner may integrate.
+      canIntegrate: t.parentTaskId
+        ? await canIntegrateSubtask(userRole, userId, organizationId, taskId)
+        : false,
+    },
     subtasks,
     attachments,
     comments,

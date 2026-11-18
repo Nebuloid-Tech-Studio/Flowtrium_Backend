@@ -8,6 +8,7 @@ import { Notification } from '../models/notification.model';
 import { OrganizationSetting } from '../models/organization.model';
 import { ProjectMember } from '../models/project-member.model';
 import { notify, mutedRecipients } from './notification.service';
+import { coManagerUserIds } from './project-co-manager.service';
 
 async function loadTask(organizationId: string, taskId: string) {
   const task = await Task.findOne({
@@ -60,7 +61,12 @@ export function notifyReviewRequested(organizationId: string, taskId: string, ac
     if (!task) return;
     await notify({
       organizationId,
-      recipients: [task.assignedBy, task.project?.managerId, ...(await ownerIds(organizationId))],
+      recipients: [
+        task.assignedBy,
+        task.project?.managerId,
+        ...(await ownerIds(organizationId)),
+        ...(await coManagerUserIds(organizationId, task.projectId)),
+      ],
       actorId,
       type: 'REVIEW_REQUESTED',
       title: `"${task.title}" is waiting for your review`,

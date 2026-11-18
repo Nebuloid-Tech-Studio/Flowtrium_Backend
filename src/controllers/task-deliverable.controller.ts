@@ -1,5 +1,6 @@
 import { Response, NextFunction } from 'express';
 import * as taskDeliverableService from '../services/task-deliverable.service';
+import { integrateSubtaskDesign } from '../services/task-integration.service';
 import { sendSuccess, sendError } from '../utils/response';
 import { handleTaskServiceError } from '../utils/task-service-error';
 import { sanitizeDownloadFilename } from '../utils/sanitize-filename';
@@ -235,6 +236,23 @@ export async function downloadVersion(req: AuthRequest, res: Response, next: Nex
     }
   } catch (err) {
     console.error('[DeliverableDownload] error:', (err as Error).message);
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+/** A subtask's approved design, copied into its parent task. The :taskId here is the subtask. */
+export async function integrate(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const result = await integrateSubtaskDesign(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+      req.params.versionId as string,
+    );
+    sendSuccess(res, result, 'Design integrated into the parent task', 201);
+  } catch (err) {
     handleTaskServiceError(err, res, next);
   }
 }
