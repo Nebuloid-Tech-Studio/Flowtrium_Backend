@@ -25,8 +25,9 @@ export class AttendanceSession extends Model {
   employeeId!: number;
 
   @ForeignKey(() => DeviceAgent)
-  @Column({ type: DataType.UUID, allowNull: false })
-  agentId!: string;
+  // Nullable: approved manual sessions from before the feature was removed have no device.
+  @Column({ type: DataType.UUID, allowNull: true })
+  agentId!: string | null;
 
   @Column({ type: DataType.ENUM('WFO', 'WFH', 'ON_SITE'), allowNull: false, defaultValue: 'WFO' })
   workMode!: WorkMode;
