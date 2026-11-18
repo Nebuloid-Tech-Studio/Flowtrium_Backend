@@ -5,6 +5,7 @@ import { AttendanceSession, WorkMode } from '../models/attendance-session.model'
 import { AttendanceEntryRequest, EntryRequestStatus } from '../models/attendance-entry-request.model';
 import { User } from '../models/user.model';
 import { Role } from '../models/role.model';
+import { Role as RoleEnum } from '../types';
 import { AttendanceError } from '../utils/attendance';
 import { recordActivity } from './activity-event.service';
 import { notify } from './notification.service';
@@ -13,7 +14,7 @@ import { notify } from './notification.service';
  * Manual entries: time a person worked but no device recorded (a forgotten or missed day).
  * A request never opens a live session. Only an approved request becomes an attendance session,
  * so the browser still cannot clock anyone in. Approvers are the Owner and managers with
- * attendance management permission; nobody decides their own request.
+ * is the Owner only; nobody decides their own request.
  */
 
 const MAX_BACKDATE_DAYS = 60;
@@ -97,12 +98,11 @@ async function assertNoOverlap(
   if (pending) throw new AttendanceError('This overlaps a manual entry that is already waiting for approval', 409);
 }
 
-async function approverIds(orgId: string): Promise<number[]> {
-  // Owners and Managers are the people who can decide; the employee is excluded by the caller.
+async function ownerIds(orgId: string): Promise<number[]> {
   const people = await User.findAll({
     where: { organizationId: orgId, status: 'ACTIVE' },
     attributes: ['id'],
-    include: [{ model: Role, attributes: [], where: { name: ['Owner', 'Manager'] } }],
+    include: [{ model: Role, attributes: [], where: { name: 'Owner', isSystem: true } }],
   });
   return people.map((p) => p.id);
 }
@@ -127,7 +127,7 @@ export async function submitEntryRequest(orgId: string, employeeId: number, inpu
   const requester = await namesFor([employeeId]);
   void notify({
     organizationId: orgId,
-    recipients: await approverIds(orgId),
+    recipients: await ownerIds(orgId),
     actorId: employeeId,
     type: 'ATTENDANCE_ENTRY',
     title: `${requester.get(employeeId) ?? 'Someone'} asked to add a manual attendance entry`,
@@ -151,8 +151,9 @@ export async function myEntryRequests(orgId: string, employeeId: number) {
   return rows.map((row) => serialize(row));
 }
 
-/** Requests waiting for a decision, excluding the approver's own. */
-export async function pendingEntryRequests(orgId: string, approverId: number) {
+/** Requests waiting for the Owner's decision. */
+export async function pendingEntryRequests(orgId: string, approverId: number, approverRole: RoleEnum) {
+  if (approverRole !== RoleEnum.OWNER) throw new AttendanceError('Only the Owner can approve manual entries', 403);
   const rows = await AttendanceEntryRequest.findAll({
     where: { organizationId: orgId, status: 'PENDING', employeeId: { [Op.ne]: approverId } },
     order: [['createdAt', 'ASC']],
@@ -165,10 +166,12 @@ export async function pendingEntryRequests(orgId: string, approverId: number) {
 export async function decideEntryRequest(
   orgId: string,
   approverId: number,
+  approverRole: RoleEnum,
   requestId: string,
   decision: 'APPROVE' | 'REJECT',
   note?: string | null,
 ) {
+  if (approverRole !== RoleEnum.OWNER) throw new AttendanceError('Only the Owner can approve manual entries', 403);
   const existing = await AttendanceEntryRequest.findOne({ where: { id: requestId, organizationId: orgId } });
   if (!existing) throw new AttendanceError('Manual entry request not found', 404);
   if (existing.employeeId === approverId) {

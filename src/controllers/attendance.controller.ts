@@ -45,6 +45,6 @@ export const revokeAgent = attendanceHandler((req) => devices.changeAgent(req.us
 export const submitEntry = attendanceHandler((req) => attendanceEntry.submitEntryRequest(req.user!.orgId, req.user!.userId,
   { startedAt: req.body.startedAt, endedAt: req.body.endedAt, workMode: req.body.workMode ?? 'WFO', reason: req.body.reason }), 'Manual entry requested', 201);
 export const myEntries = attendanceHandler((req) => attendanceEntry.myEntryRequests(req.user!.orgId, req.user!.userId), 'Manual entry requests fetched');
-export const pendingEntries = attendanceHandler((req) => attendanceEntry.pendingEntryRequests(req.user!.orgId, req.user!.userId), 'Pending manual entries fetched');
-export const decideEntry = attendanceHandler((req) => attendanceEntry.decideEntryRequest(req.user!.orgId, req.user!.userId,
+export const pendingEntries = attendanceHandler((req) => attendanceEntry.pendingEntryRequests(req.user!.orgId, req.user!.userId, req.user!.role), 'Pending manual entries fetched');
+export const decideEntry = attendanceHandler((req) => attendanceEntry.decideEntryRequest(req.user!.orgId, req.user!.userId, req.user!.role,
   req.params.id as string, req.body.decision, req.body.note ?? null), 'Manual entry decided');
