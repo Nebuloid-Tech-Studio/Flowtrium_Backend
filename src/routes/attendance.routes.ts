@@ -24,6 +24,6 @@ router.get('/entry-requests/mine', controller.myEntries);
 router.use(authorize(Role.OWNER, Role.MANAGER), requirePermission('MANAGE_ATTENDANCE'));
 router.get('/sessions', validation.listAttendanceValidation, validate, controller.sessions);
 router.get('/summary', validation.listAttendanceValidation, validate, controller.summary);
-router.get('/entry-requests/pending', authorize(Role.OWNER), controller.pendingEntries);
-router.post('/entry-requests/:id/decision', authorize(Role.OWNER), validation.entryDecisionValidation, validate, controller.decideEntry);
+router.get('/entry-requests/pending', controller.pendingEntries);
+router.post('/entry-requests/:id/decision', validation.entryDecisionValidation, validate, controller.decideEntry);
 export default router;
