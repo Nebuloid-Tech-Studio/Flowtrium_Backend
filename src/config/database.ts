@@ -50,7 +50,6 @@ import { AttendanceBreak } from '../models/attendance-break.model';
 import { ProjectCoManager } from '../models/project-co-manager.model';
 import { ProjectDeletionRequest } from '../models/project-deletion-request.model';
 import { TaskIntegration } from '../models/task-integration.model';
-import { AttendanceEntryRequest } from '../models/attendance-entry-request.model';
 
 const sequelize = new Sequelize({
   dialect: 'postgres',
@@ -59,7 +58,7 @@ const sequelize = new Sequelize({
   database: process.env.DB_NAME || 'flowtrium',
   username: process.env.DB_USER || 'postgres',
   password: process.env.DB_PASSWORD || 'postgres',
-  models: [DeviceAgent, AttendanceSession, AttendanceBreak, ProjectCoManager, ProjectDeletionRequest, TaskIntegration, AttendanceEntryRequest, OrganizationRolePermission, UserPermissionOverride, User, Project, AccessRequest, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department, ProjectTemplate, ProjectTemplateTask, ProjectStatus, OrganizationApprovalWorkflow,            OrganizationProjectDefault, TaskStatus, Task,
+  models: [DeviceAgent, AttendanceSession, AttendanceBreak, ProjectCoManager, ProjectDeletionRequest, TaskIntegration, OrganizationRolePermission, UserPermissionOverride, User, Project, AccessRequest, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department, ProjectTemplate, ProjectTemplateTask, ProjectStatus, OrganizationApprovalWorkflow,            OrganizationProjectDefault, TaskStatus, Task,
            ProjectMember, TaskMember, TaskComment, TaskAttachment, TaskActivityLog,
            TaskDeliverable, TaskDeliverableVersion, DeliverableVersionAnnotation, OrganizationIntegration, OrganizationChatSpace, UserGoogleChatCredential, UserGoogleCalendarCredential, AdminAuditLog, Invitation, ChatDirectConversation, ChatSpace, ChatSpaceInvite, ChatRead, Notification, ProjectMilestone, ActivityEvent, UserCapacity, UserPreference, ProjectAttachment, ProjectFileFolder],
   logging: process.env.NODE_ENV === 'development' ? console.log : false,

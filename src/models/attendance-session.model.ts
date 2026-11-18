@@ -24,17 +24,9 @@ export class AttendanceSession extends Model {
   @Column({ type: DataType.INTEGER, allowNull: false })
   employeeId!: number;
 
-  /** Null for approved manual entries, which have no device. */
   @ForeignKey(() => DeviceAgent)
-  @Column({ type: DataType.UUID, allowNull: true })
-  agentId!: string | null;
-
-  /** DEVICE for sessions from a registered device; MANUAL for approved manual entries. */
-  @Column({ type: DataType.STRING(10), allowNull: false, defaultValue: 'DEVICE' })
-  source!: 'DEVICE' | 'MANUAL';
-
-  @Column({ type: DataType.UUID, allowNull: true })
-  manualEntryId!: string | null;
+  @Column({ type: DataType.UUID, allowNull: false })
+  agentId!: string;
 
   @Column({ type: DataType.ENUM('WFO', 'WFH', 'ON_SITE'), allowNull: false, defaultValue: 'WFO' })
   workMode!: WorkMode;

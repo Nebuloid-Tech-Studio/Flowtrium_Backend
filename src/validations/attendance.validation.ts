@@ -26,15 +26,3 @@ export const updateAgentValidation = [
   body('isActive').optional().isBoolean({ strict: true }),
   body().custom((value) => value && (value.name !== undefined || value.isActive !== undefined)).withMessage('Provide a name or active status'),
 ];
-
-export const entryRequestValidation = [
-  body('startedAt').isISO8601().withMessage('A start date and time with timezone is required'),
-  body('endedAt').isISO8601().withMessage('An end date and time with timezone is required'),
-  body('workMode').optional().isIn(['WFO', 'WFH', 'ON_SITE']),
-  body('reason').isString().bail().trim().isLength({ min: 3, max: 500 }).withMessage('A reason of 3 to 500 characters is required'),
-];
-export const entryDecisionValidation = [
-  param('id').isUUID().withMessage('Request ID is required'),
-  body('decision').isIn(['APPROVE', 'REJECT']).withMessage('Decision must be APPROVE or REJECT'),
-  body('note').optional({ values: 'null' }).isString().bail().trim().isLength({ max: 500 }),
-];

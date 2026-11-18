@@ -1,7 +1,6 @@
 import { Response, NextFunction } from 'express';
 import { AuthRequest } from '../types';
 import * as attendance from '../services/attendance.service';
-import * as attendanceEntry from '../services/attendance-entry.service';
 import * as devices from '../services/device-agent.service';
 import { AttendanceError } from '../utils/attendance';
 import { sendSuccess, sendError } from '../utils/response';
@@ -41,10 +40,3 @@ export const registerAgent = attendanceHandler((req) => devices.registerAgent(re
 export const updateAgent = attendanceHandler((req) => devices.changeAgent(req.user!.orgId, req.user!.userId, req.params.id as string,
   { ...(req.body.name !== undefined ? { name: req.body.name } : {}), ...(req.body.isActive !== undefined ? { isActive: req.body.isActive } : {}) }), 'Device updated');
 export const revokeAgent = attendanceHandler((req) => devices.changeAgent(req.user!.orgId, req.user!.userId, req.params.id as string, {}, true), 'Device permanently revoked');
-
-export const submitEntry = attendanceHandler((req) => attendanceEntry.submitEntryRequest(req.user!.orgId, req.user!.userId,
-  { startedAt: req.body.startedAt, endedAt: req.body.endedAt, workMode: req.body.workMode ?? 'WFO', reason: req.body.reason }), 'Manual entry requested', 201);
-export const myEntries = attendanceHandler((req) => attendanceEntry.myEntryRequests(req.user!.orgId, req.user!.userId), 'Manual entry requests fetched');
-export const pendingEntries = attendanceHandler((req) => attendanceEntry.pendingEntryRequests(req.user!.orgId, req.user!.userId), 'Pending manual entries fetched');
-export const decideEntry = attendanceHandler((req) => attendanceEntry.decideEntryRequest(req.user!.orgId, req.user!.userId,
-  req.params.id as string, req.body.decision, req.body.note ?? null), 'Manual entry decided');

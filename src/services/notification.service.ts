@@ -15,11 +15,9 @@ export type NotificationType =
   | 'DEADLINE_REMINDER'
   | 'MENTION'
   | 'PROJECT_UPDATED'
-  | 'FILE_SHARED'
-  | 'ATTENDANCE_ENTRY';
+  | 'FILE_SHARED';
 
 export const NOTIFICATION_TYPES: NotificationType[] = [
-  'ATTENDANCE_ENTRY',
   'TASK_ASSIGNED',
   'REVIEW_REQUESTED',
   'TASK_APPROVED',
