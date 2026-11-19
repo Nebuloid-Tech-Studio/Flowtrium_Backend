@@ -8,6 +8,7 @@ import { recordActivity } from './activity-event.service';
 import { Role } from '../models/role.model';
 import { Role as RoleEnum } from '../types';
 import { coManagerPermissionsFor } from './project-co-manager.service';
+import { canSeeProject } from './project-visibility.service';
 
 export interface MemberActor {
   userId: number;
@@ -78,8 +79,11 @@ async function assertProjectInOrganization(organizationId: string, projectId: st
   }
 }
 
-export async function listProjectMembers(organizationId: string, projectId: string) {
+export async function listProjectMembers(organizationId: string, projectId: string, viewer?: MemberActor) {
   await assertProjectInOrganization(organizationId, projectId);
+  if (viewer && !(await canSeeProject(organizationId, viewer.role, viewer.userId, projectId))) {
+    throw new Error('Project not found');
+  }
 
   const members = await ProjectMember.findAll({
     where: { projectId, organizationId },

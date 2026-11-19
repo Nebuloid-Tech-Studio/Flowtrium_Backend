@@ -19,7 +19,8 @@ router.post('/break/end', agentLimit, requireAgent, validation.breakEndValidatio
 router.get('/current', controller.current);
 router.get('/my-sessions', validation.listAttendanceValidation, validate, controller.mySessions);
 router.get('/my-summary', validation.listAttendanceValidation, validate, controller.mySummary);
-router.use(authorize(Role.OWNER, Role.MANAGER), requirePermission('MANAGE_ATTENDANCE'));
+// Organization-wide records are Owner-only. Managers see only their own records (my-sessions, my-summary).
+router.use(authorize(Role.OWNER), requirePermission('MANAGE_ATTENDANCE'));
 router.get('/sessions', validation.listAttendanceValidation, validate, controller.sessions);
 router.get('/summary', validation.listAttendanceValidation, validate, controller.summary);
 export default router;

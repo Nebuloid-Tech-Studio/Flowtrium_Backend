@@ -23,7 +23,10 @@ function handle(err: unknown, res: Response, next: NextFunction): void {
 
 export async function list(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const milestones = await milestoneService.listMilestones(req.user!.orgId, req.params.id as string);
+    const milestones = await milestoneService.listMilestones(req.user!.orgId, req.params.id as string, {
+      userId: req.user!.userId,
+      role: req.user!.role,
+    });
     sendSuccess(res, milestones, 'Milestones fetched successfully');
   } catch (err) {
     handle(err, res, next);

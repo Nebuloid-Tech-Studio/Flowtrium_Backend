@@ -2,6 +2,7 @@ import { Project } from '../models/project.model';
 import { ProjectMilestone } from '../models/project-milestone.model';
 import { Role as RoleEnum } from '../types';
 import { recordActivity } from './activity-event.service';
+import { canSeeProject } from './project-visibility.service';
 
 export interface MilestoneActor {
   userId: number;
@@ -34,8 +35,15 @@ function assertCanManage(actor: MilestoneActor, project: Project): void {
   }
 }
 
-export async function listMilestones(organizationId: string, projectId: string): Promise<ProjectMilestone[]> {
+export async function listMilestones(
+  organizationId: string,
+  projectId: string,
+  viewer?: { userId: number; role: RoleEnum },
+): Promise<ProjectMilestone[]> {
   await findProject(organizationId, projectId);
+  if (viewer && !(await canSeeProject(organizationId, viewer.role, viewer.userId, projectId))) {
+    throw new Error('Project not found');
+  }
   return ProjectMilestone.findAll({
     where: { organizationId, projectId },
     order: [['dueDate', 'ASC'], ['createdAt', 'ASC']],

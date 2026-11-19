@@ -6,7 +6,10 @@ import { AuthRequest } from '../types';
 export async function list(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const projectId = req.params.id as string;
-    const members = await projectMemberService.listProjectMembers(req.user!.orgId, projectId);
+    const members = await projectMemberService.listProjectMembers(req.user!.orgId, projectId, {
+      userId: req.user!.userId,
+      role: req.user!.role,
+    });
     sendSuccess(res, members, 'Project members fetched successfully');
   } catch (err) {
     if (err instanceof Error && err.message === 'Project not found') {

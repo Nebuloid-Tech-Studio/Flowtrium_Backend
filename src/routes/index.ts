@@ -30,6 +30,7 @@ import preferencesRoutes from './preferences.routes';
 import taskStatusRoutes from './task-status.routes';
 import attendanceRoutes from './attendance.routes';
 import deviceAgentRoutes from './device-agent.routes';
+import workzenRoutes, { workzenWebhookRouter } from './workzen.routes';
 
 
 
@@ -46,6 +47,9 @@ router.use('/projects', projectRoutes);
 router.use('/organization/google-drive', googleDriveRoutes);
 router.use('/organization/google-chat', googleChatRoutes);
 router.use('/organization/google-calendar', googleCalendarRoutes);
+// WorkZen: before /organization for the same reason as the Google routes above.
+router.use('/organization/workzen', workzenRoutes);
+router.use('/integrations/workzen', workzenWebhookRouter);
 router.use('/organization', organizationRoutes);
 router.use('/roles', roleRoutes);
 router.use('/departments', departmentRoutes);

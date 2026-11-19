@@ -24,11 +24,12 @@ router.use(authenticate);
 
 router.get('/create', requirePermission('CREATE_PROJECTS', AccessLevel.CREATE_UPDATE), projectController.getCreateData);
 router.post('/', requirePermission('CREATE_PROJECTS', AccessLevel.CREATE_UPDATE), createProjectValidation, validate, projectController.create);
-router.get('/', requirePermission('VIEW_PROJECTS'), projectController.list);
-router.get('/:id', requirePermission('VIEW_PROJECTS'), projectIdParam, validate, projectController.getById);
+// Viewing is decided per project in the service: staff see the projects they are on or hold tasks in.
+router.get('/', projectController.list);
+router.get('/:id', projectIdParam, validate, projectController.getById);
 router.patch('/:id', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...updateProjectValidation], validate, projectController.update);
 router.delete('/:id', requirePermission('DELETE_PROJECTS', AccessLevel.FULL), projectIdParam, validate, projectController.remove);
-router.get('/:id/members', requirePermission('VIEW_PROJECTS'), projectIdParam, validate, projectMemberController.list);
+router.get('/:id/members', projectIdParam, validate, projectMemberController.list);
 router.post('/:id/members', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...addProjectMemberValidation], validate, projectMemberController.add);
 router.delete('/:id/members/:userId', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...projectMemberUserIdParam], validate, projectMemberController.remove);
 router.get('/:id/co-managers', requirePermission('VIEW_PROJECTS'), projectIdParam, validate, coManagerController.list);
@@ -40,7 +41,7 @@ router.get('/:id/deletion-requests', requirePermission('VIEW_PROJECTS'), project
 router.post('/:id/deletion-requests', requirePermission('VIEW_PROJECTS'), projectIdParam, validate, coManagerController.requestDeletion);
 router.post('/:id/deletion-requests/:requestId/approve', requirePermission('DELETE_PROJECTS', AccessLevel.FULL), projectIdParam, validate, coManagerController.approveDeletion);
 router.post('/:id/deletion-requests/:requestId/reject', requirePermission('DELETE_PROJECTS', AccessLevel.FULL), projectIdParam, validate, coManagerController.rejectDeletion);
-router.get('/:id/milestones',requirePermission('VIEW_PROJECTS'), projectIdParam, validate, milestoneController.list);
+router.get('/:id/milestones', projectIdParam, validate, milestoneController.list);
 router.post('/:id/milestones', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...createMilestoneValidation], validate, milestoneController.create);
 router.patch('/:id/milestones/:milestoneId', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...milestoneIdParam, ...updateMilestoneValidation], validate, milestoneController.update);
 router.delete('/:id/milestones/:milestoneId', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...milestoneIdParam], validate, milestoneController.remove);

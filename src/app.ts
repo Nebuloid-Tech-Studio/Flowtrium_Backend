@@ -18,6 +18,8 @@ app.set('trust proxy', 'loopback');
 const PORT = process.env.PORT || 4000;
 
 app.use(cors());
+// WorkZen webhooks are signed over the raw body, so that route keeps the bytes before JSON parsing.
+app.use('/api/integrations/workzen/webhook', express.raw({ type: '*/*', limit: '1mb' }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 

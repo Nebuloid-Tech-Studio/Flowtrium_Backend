@@ -99,6 +99,12 @@ export async function purgeOrganization(organizationId: string, actorEmail: stri
     'DELETE FROM "notifications" WHERE "organizationId" = :id',
     'DELETE FROM "organization_chat_spaces" WHERE "organizationId" = :id',
     'DELETE FROM "organization_integrations" WHERE "organizationId" = :id',
+    // WorkZen rows hold encrypted tokens, so they must not outlive the organization.
+    'DELETE FROM "workzen_webhook_events" WHERE "organizationId" = :id',
+    'DELETE FROM "workzen_webhook_subscriptions" WHERE "organizationId" = :id',
+    'DELETE FROM "workzen_employee_mappings" WHERE "organizationId" = :id',
+    'DELETE FROM "workzen_oauth_states" WHERE "organizationId" = :id',
+    'DELETE FROM "workzen_connections" WHERE "organizationId" = :id',
     'DELETE FROM "access_requests" WHERE "organizationId" = :id OR "email" IN (SELECT "email" FROM "users" WHERE "organizationId" = :id)',
     'DELETE FROM "users" WHERE "organizationId" = :id',
     'DELETE FROM "roles" WHERE "organizationId" = :id',
@@ -145,6 +151,9 @@ export async function reassignWorkAndDeleteUser(user: User, heirId: number, tran
   }
   await run('DELETE FROM "user_google_calendar_credentials" WHERE "userId" = :from');
   await run('DELETE FROM "user_google_chat_credentials" WHERE "userId" = :from');
+  await run('DELETE FROM "workzen_employee_mappings" WHERE "userId" = :from');
+  await run('DELETE FROM "workzen_oauth_states" WHERE "userId" = :from');
+  await run('UPDATE "workzen_connections" SET "connectedByUserId" = NULL WHERE "connectedByUserId" = :from');
   await run('DELETE FROM "chat_direct_conversations" WHERE "userLowId" = :from OR "userHighId" = :from');
   await run('DELETE FROM "notifications" WHERE "userId" = :from');
   await run('UPDATE "notifications" SET "actorId" = NULL WHERE "actorId" = :from');
