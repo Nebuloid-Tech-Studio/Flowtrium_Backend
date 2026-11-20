@@ -29,7 +29,9 @@ export const updateUserValidation = [
     .trim()
     .notEmpty().withMessage('Email cannot be empty')
     .isEmail().withMessage('Invalid email format')
-    .normalizeEmail(),
+    // Lowercase only, the same policy as signup and invitations. Never normalizeEmail(): for Gmail it removes dots
+    // and "+tag", and for other providers it removes parts of the address, which silently changes who the person is.
+    .toLowerCase(),
 
   body('password')
     .optional()
