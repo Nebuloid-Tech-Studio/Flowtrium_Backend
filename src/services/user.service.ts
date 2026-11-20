@@ -161,8 +161,12 @@ export async function updateUser(
     throw new Error('User not found');
   }
 
-  if (data.email && data.email !== user.email) {
-    const existing = await User.findOne({ where: { email: data.email, id: { [Op.ne]: targetId } } });
+  // The stored address is only touched by an explicit change. An omitted, blank, or case-only-different email leaves
+  // the stored spelling exactly as it is, so an unrelated edit can never rewrite it.
+  const requestedEmail = typeof data.email === 'string' ? data.email.trim() : '';
+  const emailChanged = requestedEmail !== '' && requestedEmail.toLowerCase() !== (user.email ?? '').trim().toLowerCase();
+  if (emailChanged) {
+    const existing = await User.findOne({ where: { email: requestedEmail.toLowerCase(), id: { [Op.ne]: targetId } } });
     if (existing) {
       throw new Error('Email already registered');
     }
@@ -225,6 +229,9 @@ export async function updateUser(
   }
 
   const updateData: any = { ...data };
+  // Write the email only when it really changed, in the lowercase form the rest of the application stores.
+  if (emailChanged) updateData.email = requestedEmail.toLowerCase();
+  else delete updateData.email;
   if (data.skills !== undefined) {
     const uniqueSkills = new Map<string, string>();
     for (const skill of data.skills) {
