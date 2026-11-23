@@ -76,6 +76,23 @@ export async function purgeOrganization(organizationId: string, actorEmail: stri
     { replacements: { id: organizationId }, type: QueryTypes.SELECT },
   );
 
+  // Tables from the licensing and support steps. A purge must not fail on a database where their migration has
+  // not been applied yet, so each cleanup runs only when its table exists. Missing tables are skipped, never created.
+  const optionalTables = [
+    'support_ticket_messages',
+    'support_tickets',
+    'organization_upgrade_requests',
+    'organization_entitlements',
+  ];
+  const existingTables = new Set<string>();
+  for (const name of optionalTables) {
+    const [row] = await sequelize.query<{ regclass: string | null }>(
+      'SELECT to_regclass(:name) AS "regclass"',
+      { replacements: { name: `public.${name}` }, type: QueryTypes.SELECT },
+    );
+    if (row?.regclass) existingTables.add(name);
+  }
+
   // Order matters: rows that block deletion (no cascade) are removed before what they point to.
   const statements = [
     'DELETE FROM "attendance_sessions" WHERE "organizationId" = :id',
@@ -108,6 +125,20 @@ export async function purgeOrganization(organizationId: string, actorEmail: stri
     'DELETE FROM "access_requests" WHERE "organizationId" = :id OR "email" IN (SELECT "email" FROM "users" WHERE "organizationId" = :id)',
     'DELETE FROM "users" WHERE "organizationId" = :id',
     'DELETE FROM "roles" WHERE "organizationId" = :id',
+    // Support tickets: messages first, because their ticket foreign key is ON DELETE RESTRICT.
+    ...(existingTables.has('support_ticket_messages') && existingTables.has('support_tickets')
+      ? ['DELETE FROM "support_ticket_messages" WHERE "ticketId" IN (SELECT "id" FROM "support_tickets" WHERE "organizationId" = :id)']
+      : []),
+    ...(existingTables.has('support_tickets')
+      ? ['DELETE FROM "support_tickets" WHERE "organizationId" = :id']
+      : []),
+    // Upgrade requests and entitlements: foreign keys are ON DELETE RESTRICT, so they must go before the organization.
+    ...(existingTables.has('organization_upgrade_requests')
+      ? ['DELETE FROM "organization_upgrade_requests" WHERE "organizationId" = :id']
+      : []),
+    ...(existingTables.has('organization_entitlements')
+      ? ['DELETE FROM "organization_entitlements" WHERE "organizationId" = :id']
+      : []),
     'DELETE FROM "organization_settings" WHERE "id" = :id',
   ];
 
