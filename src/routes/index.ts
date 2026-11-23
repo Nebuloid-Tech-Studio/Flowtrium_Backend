@@ -31,6 +31,7 @@ import taskStatusRoutes from './task-status.routes';
 import attendanceRoutes from './attendance.routes';
 import deviceAgentRoutes from './device-agent.routes';
 import workzenRoutes, { workzenWebhookRouter } from './workzen.routes';
+import { organizationEntitlementRouter } from './organization-entitlement.routes';
 
 
 
@@ -50,6 +51,10 @@ router.use('/organization/google-calendar', googleCalendarRoutes);
 // WorkZen: before /organization for the same reason as the Google routes above.
 router.use('/organization/workzen', workzenRoutes);
 router.use('/integrations/workzen', workzenWebhookRouter);
+// Read-only entitlement answer for the caller's own organization (GET /organization/entitlements/WORKZEN). Before
+// /organization for the same reason as the WorkZen routes. It authenticates only its own route, and anything it does
+// not match falls through to the organization router unchanged.
+router.use('/organization', organizationEntitlementRouter);
 router.use('/organization', organizationRoutes);
 router.use('/roles', roleRoutes);
 router.use('/departments', departmentRoutes);

@@ -4,16 +4,24 @@ import * as workzenData from '../controllers/workzen-data.controller';
 import { receiveWorkzenWebhook } from '../controllers/workzen-webhook.controller';
 import { authenticate } from '../middlewares/auth.middleware';
 import { authorize } from '../middlewares/authorize.middleware';
+import { requireWorkzenLicense } from '../middlewares/entitlement.middleware';
 import { requirePermission } from '../middlewares/permission.middleware';
 import { Role } from '../types';
 
 // Mounted at /organization/workzen, ahead of /organization (which authenticates every request).
+//
+// Licence (UNTESTED): requireWorkzenLicense sits after authenticate and the role/permission checks on the connect and
+// data routes. It does nothing unless WORKZEN_LICENSE_ENFORCEMENT=true; then an organization without an ENABLED WORKZEN
+// entitlement gets 403 FEATURE_LOCKED. Deliberately NOT applied to /callback (WorkZen's browser redirect, authorised by
+// its one-time state), /status and /disconnect (so an unlicensed organization can still see and clear its
+// connection), or the webhook router (WorkZen's signed server-to-server deliveries).
 const router = Router();
 
 router.post(
   '/connect',
   authenticate,
   authorize(Role.OWNER),
+  requireWorkzenLicense,
   workzenController.isConfigured,
   workzenController.connect,
 );
@@ -26,22 +34,22 @@ router.get('/status', authenticate, authorize(Role.OWNER), workzenController.sta
 router.post('/disconnect', authenticate, authorize(Role.OWNER), workzenController.disconnect);
 
 // Personal read for every role. Scoped to the authenticated user's verified WorkZen mapping only.
-router.get('/me/attendance', authenticate, requirePermission('VIEW_ATTENDANCE'), workzenData.myAttendance);
+router.get('/me/attendance', authenticate, requirePermission('VIEW_ATTENDANCE'), requireWorkzenLicense, workzenData.myAttendance);
 // Same mapping-scoped pattern as /me/attendance. Reuses VIEW_ATTENDANCE: there is no separate
 // leave permission, and this is "my own data only", the same default every role already has.
-router.get('/me/leave', authenticate, requirePermission('VIEW_ATTENDANCE'), workzenData.myLeave);
+router.get('/me/leave', authenticate, requirePermission('VIEW_ATTENDANCE'), requireWorkzenLicense, workzenData.myLeave);
 // Same mapping-scoped pattern, same reused permission, same "my own data only" rule.
-router.get('/me/holidays', authenticate, requirePermission('VIEW_ATTENDANCE'), workzenData.myHolidays);
+router.get('/me/holidays', authenticate, requirePermission('VIEW_ATTENDANCE'), requireWorkzenLicense, workzenData.myHolidays);
 // Same mapping-scoped pattern, same reused permission. Read-only: no submit/approve/reject route exists.
-router.get('/me/corrections', authenticate, requirePermission('VIEW_ATTENDANCE'), workzenData.myCorrections);
+router.get('/me/corrections', authenticate, requirePermission('VIEW_ATTENDANCE'), requireWorkzenLicense, workzenData.myCorrections);
 
 // Owner-only reads. Values are WorkZen's own; Flowtrium does not recalculate them.
-router.get('/employees', authenticate, authorize(Role.OWNER), workzenData.listEmployees);
-router.post('/employees/suggest', authenticate, authorize(Role.OWNER), workzenData.suggestEmployees);
-router.get('/attendance/status', authenticate, authorize(Role.OWNER), workzenData.attendanceStatus);
-router.get('/attendance/sessions', authenticate, authorize(Role.OWNER), workzenData.attendanceSessions);
-router.get('/attendance/summary', authenticate, authorize(Role.OWNER), workzenData.attendanceSummary);
-router.get('/attendance/idle', authenticate, authorize(Role.OWNER), workzenData.attendanceIdle);
+router.get('/employees', authenticate, authorize(Role.OWNER), requireWorkzenLicense, workzenData.listEmployees);
+router.post('/employees/suggest', authenticate, authorize(Role.OWNER), requireWorkzenLicense, workzenData.suggestEmployees);
+router.get('/attendance/status', authenticate, authorize(Role.OWNER), requireWorkzenLicense, workzenData.attendanceStatus);
+router.get('/attendance/sessions', authenticate, authorize(Role.OWNER), requireWorkzenLicense, workzenData.attendanceSessions);
+router.get('/attendance/summary', authenticate, authorize(Role.OWNER), requireWorkzenLicense, workzenData.attendanceSummary);
+router.get('/attendance/idle', authenticate, authorize(Role.OWNER), requireWorkzenLicense, workzenData.attendanceIdle);
 
 // Separate mount for WorkZen's server-to-server deliveries. Authenticated by signature, not by a user.
 // The connection id in the path selects the secret. The raw body is kept by app.ts for this prefix.
