@@ -7,3 +7,6 @@ import { authenticate } from '../middlewares/auth.middleware';
 // registered model; without them it answers 503, which the frontend reads as "unavailable", never as "disabled".
 export const organizationEntitlementRouter = Router();
 organizationEntitlementRouter.get('/entitlements/WORKZEN', authenticate, controller.getWorkzenEntitlement);
+// The server's own answer to "may this user open Tracking?" (Owner of a WorkZen-licensed organization, plus the
+// per-organization grant when WORKZEN_TRACKING_GLOBAL_ENABLED is "false").
+organizationEntitlementRouter.get('/tracking-access', authenticate, controller.getTrackingAccessState);

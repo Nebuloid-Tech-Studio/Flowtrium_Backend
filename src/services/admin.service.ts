@@ -10,7 +10,8 @@ import { logAdminAction } from './audit.service';
 import { getAccessBlock } from '../utils/account-status';
 import { AdminAuditLog } from '../models/admin-audit-log.model';
 import { EntitlementFeature, EntitlementStatus } from '../models/organization-entitlement.model';
-import { getOrganizationEntitlements, setOrganizationEntitlement } from './entitlement.service';
+import { getOrganizationEntitlements, hasOrganizationEntitlement, setOrganizationEntitlement } from './entitlement.service';
+import { isTrackingGlobalEnabled } from './tracking-access.service';
 
 export type AccountStatus = 'ACTIVE' | 'INACTIVE';
 
@@ -185,6 +186,90 @@ export async function getWorkzenLicense(organizationId: string) {
     grantedAt: row?.grantedAt ?? null,
     revokedAt: row?.revokedAt ?? null,
   };
+}
+
+/**
+ * The WorkZen licence plus the Tracking state for the Super Admin popup. UNTESTED.
+ * `tracking.globalMode` tells the popup whether to show the per-organization Tracking control at all: when
+ * WORKZEN_TRACKING_GLOBAL_ENABLED is on, every licensed Owner has Tracking and there is nothing to grant.
+ */
+export async function getEntitlementOverview(organizationId: string) {
+  const organization = await findManagedOrganization(organizationId);
+  const rows = await getOrganizationEntitlements(organization.id);
+  const workzen = rows.find((entry) => entry.feature === EntitlementFeature.WORKZEN);
+  const tracking = rows.find((entry) => entry.feature === EntitlementFeature.WORKZEN_TRACKING);
+  return {
+    feature: EntitlementFeature.WORKZEN,
+    status: workzen?.status ?? EntitlementStatus.DISABLED,
+    grantedAt: workzen?.grantedAt ?? null,
+    revokedAt: workzen?.revokedAt ?? null,
+    tracking: {
+      globalMode: isTrackingGlobalEnabled(),
+      status: tracking?.status ?? EntitlementStatus.DISABLED,
+      grantedAt: tracking?.grantedAt ?? null,
+      revokedAt: tracking?.revokedAt ?? null,
+    },
+  };
+}
+
+/**
+ * Grants or revokes Tracking for one organization (per-organization testing mode only). UNTESTED.
+ *
+ * - Refused with 409 while WORKZEN_TRACKING_GLOBAL_ENABLED is on: there is nothing to grant, and a hidden row
+ *   would silently take effect if the mode changed later.
+ * - A grant also needs an ENABLED WorkZen licence (409 otherwise). A revoke is always allowed.
+ * - The entitlement change and its audit row share one transaction, like setWorkzenAccess.
+ */
+export async function setTrackingAccess(
+  organizationId: string,
+  enabled: boolean,
+  actorEmail: string,
+  actorId: number,
+) {
+  const organization = await findManagedOrganization(organizationId);
+
+  if (isTrackingGlobalEnabled()) {
+    throw new AdminError(
+      'Tracking is enabled for every WorkZen-licensed organization, so it cannot be set per organization.',
+      409,
+    );
+  }
+  if (enabled && !(await hasOrganizationEntitlement(organization.id, EntitlementFeature.WORKZEN))) {
+    throw new AdminError('Enable WorkZen + Attendance for this organization before granting Tracking.', 409);
+  }
+
+  return sequelize.transaction(async (transaction) => {
+    const change = await setOrganizationEntitlement(
+      organization.id,
+      EntitlementFeature.WORKZEN_TRACKING,
+      enabled ? EntitlementStatus.ENABLED : EntitlementStatus.DISABLED,
+      actorId,
+      null,
+      transaction,
+    );
+
+    if (change.changed) {
+      const previous = change.previousStatus ?? 'NONE';
+      const suffix = ` | TRACKING | ${previous} -> ${change.row.status}`;
+      await AdminAuditLog.create(
+        {
+          actorEmail,
+          action: enabled ? 'TRACKING_ACCESS_GRANTED' : 'TRACKING_ACCESS_REVOKED',
+          targetType: 'ORGANIZATION',
+          targetId: organization.id,
+          targetName: `${organization.companyName.slice(0, 255 - suffix.length)}${suffix}`,
+        },
+        { transaction },
+      );
+    }
+
+    return {
+      organizationId: organization.id,
+      feature: EntitlementFeature.WORKZEN_TRACKING,
+      status: change.row.status,
+      changed: change.changed,
+    };
+  });
 }
 
 /**
