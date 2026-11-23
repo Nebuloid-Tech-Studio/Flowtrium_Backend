@@ -3,6 +3,12 @@ import { Table, Column, Model, DataType, CreatedAt, UpdatedAt } from 'sequelize-
 /** Features an organization can be licensed for. Core Flowtrium is not listed: every organization has it. */
 export enum EntitlementFeature {
   WORKZEN = 'WORKZEN',
+  /**
+   * Access to the Owner Tracking screen. A per-organization grant, used only when
+   * WORKZEN_TRACKING_GLOBAL_ENABLED is "false" (see services/tracking-access.service.ts). It never replaces the
+   * WORKZEN licence, which is always required.
+   */
+  WORKZEN_TRACKING = 'WORKZEN_TRACKING',
 }
 
 export enum EntitlementStatus {

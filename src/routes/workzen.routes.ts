@@ -5,6 +5,7 @@ import { receiveWorkzenWebhook } from '../controllers/workzen-webhook.controller
 import { authenticate } from '../middlewares/auth.middleware';
 import { authorize } from '../middlewares/authorize.middleware';
 import { requireWorkzenLicense } from '../middlewares/entitlement.middleware';
+import { requireTrackingAccess } from '../middlewares/tracking-access.middleware';
 import { requirePermission } from '../middlewares/permission.middleware';
 import { Role } from '../types';
 
@@ -46,10 +47,12 @@ router.get('/me/corrections', authenticate, requirePermission('VIEW_ATTENDANCE')
 // Owner-only reads. Values are WorkZen's own; Flowtrium does not recalculate them.
 router.get('/employees', authenticate, authorize(Role.OWNER), requireWorkzenLicense, workzenData.listEmployees);
 router.post('/employees/suggest', authenticate, authorize(Role.OWNER), requireWorkzenLicense, workzenData.suggestEmployees);
-router.get('/attendance/status', authenticate, authorize(Role.OWNER), requireWorkzenLicense, workzenData.attendanceStatus);
+// Tracking-specific: live status and idle time are for the Tracking screen only. requireTrackingAccess always checks
+// the WORKZEN licence AND the Tracking rule, whatever WORKZEN_LICENSE_ENFORCEMENT says.
+router.get('/attendance/status', authenticate, authorize(Role.OWNER), requireTrackingAccess, workzenData.attendanceStatus);
 router.get('/attendance/sessions', authenticate, authorize(Role.OWNER), requireWorkzenLicense, workzenData.attendanceSessions);
 router.get('/attendance/summary', authenticate, authorize(Role.OWNER), requireWorkzenLicense, workzenData.attendanceSummary);
-router.get('/attendance/idle', authenticate, authorize(Role.OWNER), requireWorkzenLicense, workzenData.attendanceIdle);
+router.get('/attendance/idle', authenticate, authorize(Role.OWNER), requireTrackingAccess, workzenData.attendanceIdle);
 
 // Separate mount for WorkZen's server-to-server deliveries. Authenticated by signature, not by a user.
 // The connection id in the path selects the secret. The raw body is kept by app.ts for this prefix.

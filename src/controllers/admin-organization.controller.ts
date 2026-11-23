@@ -49,7 +49,7 @@ export async function getEntitlements(req: AuthRequest, res: Response): Promise<
     return;
   }
   try {
-    sendSuccess(res, await adminService.getWorkzenLicense(organizationId), 'Entitlements retrieved');
+    sendSuccess(res, await adminService.getEntitlementOverview(organizationId), 'Entitlements retrieved');
   } catch (err) {
     respondWithError(err, res, 'License settings are not available on this server yet.');
   }
@@ -63,7 +63,10 @@ export async function updateEntitlement(req: AuthRequest, res: Response): Promis
   }
 
   const feature = req.params.feature as string;
-  if (!isKnownEntitlementFeature(feature) || feature !== EntitlementFeature.WORKZEN) {
+  if (
+    !isKnownEntitlementFeature(feature) ||
+    (feature !== EntitlementFeature.WORKZEN && feature !== EntitlementFeature.WORKZEN_TRACKING)
+  ) {
     sendError(res, 'Unsupported feature', 400);
     return;
   }
@@ -76,6 +79,11 @@ export async function updateEntitlement(req: AuthRequest, res: Response): Promis
 
   // The actor comes only from the verified token. Nothing from the request body identifies the actor.
   try {
+    if (feature === EntitlementFeature.WORKZEN_TRACKING) {
+      const tracking = await adminService.setTrackingAccess(organizationId, enabled, req.user!.email, req.user!.userId);
+      sendSuccess(res, tracking, enabled ? 'Tracking access granted' : 'Tracking access revoked');
+      return;
+    }
     const result = await adminService.setWorkzenAccess(organizationId, enabled, req.user!.email, req.user!.userId);
     sendSuccess(
       res,
