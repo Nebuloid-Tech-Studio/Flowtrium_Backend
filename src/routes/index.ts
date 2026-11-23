@@ -32,6 +32,7 @@ import attendanceRoutes from './attendance.routes';
 import deviceAgentRoutes from './device-agent.routes';
 import workzenRoutes, { workzenWebhookRouter } from './workzen.routes';
 import { organizationEntitlementRouter } from './organization-entitlement.routes';
+import { adminUpgradeRouter, organizationUpgradeRouter } from './upgrade-request.routes';
 
 
 
@@ -55,6 +56,8 @@ router.use('/integrations/workzen', workzenWebhookRouter);
 // /organization for the same reason as the WorkZen routes. It authenticates only its own route, and anything it does
 // not match falls through to the organization router unchanged.
 router.use('/organization', organizationEntitlementRouter);
+// Upgrade requests (tenant): the Owner submits, any member reads the state. Before /organization for the same reason.
+router.use('/organization', organizationUpgradeRouter);
 router.use('/organization', organizationRoutes);
 router.use('/roles', roleRoutes);
 router.use('/departments', departmentRoutes);
@@ -66,6 +69,8 @@ router.use('/approvals', approvalsRoutes);
 router.use('/files-assets', filesAssetsRoutes);
 router.use('/access', accessRequestRoutes);
 router.use('/admin', adminRoutes);
+// Upgrade-request review (Super Admin only). After adminRoutes, which already requires authenticate + SUPER_ADMIN.
+router.use('/admin', adminUpgradeRouter);
 router.use('/closure', closureRoutes);
 router.use('/invitations', invitationRoutes);
 router.use('/activity-logs', activityLogRoutes);
