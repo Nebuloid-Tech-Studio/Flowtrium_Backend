@@ -17,6 +17,7 @@ import { getTrackingAccess } from './tracking-access.service';
 import * as adapter from './workzen-api.adapter';
 import { startConnection, withWorkzenAccess } from './workzen-connection.service';
 import { LiveScreensError, toLiveScreensError } from './workzen-live.errors';
+import { withLiveScreensGrant } from './live-screens-entitlement.service';
 
 /**
  * Live screens through WorkZen, owned by Flowtrium's side of the integration.
@@ -44,6 +45,7 @@ const OPEN_LINK_STATUSES = [LinkStatus.PENDING, LinkStatus.ACTIVE, LinkStatus.RE
 export type LiveRevokeReason =
   | 'OWNER_UNLINKED'
   | 'FEATURE_DISABLED'
+  | 'LIVE_SCREENS_ACCESS_REVOKED'
   | 'WORKZEN_DISCONNECTED'
   | 'SCOPE_REMOVED'
   | 'CONNECTION_REPLACED'
@@ -402,6 +404,14 @@ export async function endLiveScreensForOrganization(orgId: string, reason: LiveR
   }
 }
 
+/** Deliver only the durable revocation queue, never links created after a subsequent re-grant. */
+export async function deliverOrganizationLiveRevocations(orgId: string): Promise<void> {
+  const links = await WorkzenViewerLink.findAll({ where: { organizationId: orgId, status: LinkStatus.REVOKING } });
+  for (const link of links) {
+    await flushLink(link).catch(() => false);
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Employees and sessions
 
@@ -655,10 +665,15 @@ export async function runLiveScreensMaintenance(now = new Date()): Promise<Maint
         // Renew the lease. WorkZen ends every session of a link whose lease lapses, so this one call is both the
         // keep-alive and the check that WorkZen still knows the link. It runs on every pass (at most 15 s apart).
         try {
-          await remote(link.organizationId, (token) => adapter.renewViewerLink(token, String(link.userId)));
-          await link.update({ lastVerifiedAt: now });
+          await withLiveScreensGrant(link.organizationId, async () => {
+            const current = await WorkzenViewerLink.findOne({ where: { id: link.id, status: LinkStatus.ACTIVE } });
+            if (!current) return;
+            await remote(link.organizationId, (token) => adapter.renewViewerLink(token, String(link.userId)));
+            await current.update({ lastVerifiedAt: now });
+          });
         } catch (err) {
           const live = toLiveScreensError(err);
+          if (live?.code === 'LIVE_SCREENS_DISABLED') reason = 'LIVE_SCREENS_ACCESS_REVOKED';
           // WorkZen no longer knows the link, or its owner there is no longer an owner: it is gone for good.
           if (live && (live.code === 'LINK_REQUIRED' || live.code === 'WORKZEN_OWNER_REQUIRED')) reason = 'REVOKED_AT_WORKZEN';
           // Anything else (WorkZen unreachable or busy): the link stays. If renewals keep failing, the lease lapses at

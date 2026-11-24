@@ -236,6 +236,7 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
   let service: typeof import('../services/workzen-live.service');
   let connectionService: typeof import('../services/workzen-connection.service');
   let jobs: typeof import('../jobs/workzen-live-screens.job');
+  let adminService: typeof import('../services/admin.service');
   let secrets: typeof import('../utils/workzen-secrets');
   let signToken: (userId: number, email: string, orgId: string, role: AppRole) => string;
 
@@ -244,7 +245,7 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
   const ids = { ownerA: 0, owner2A: 0, managerA: 0, employeeA: 0, mappedA: 0, unmappedA: 0, ownerB: 0, mappedB: 0 };
   let employeeRoleId = 0;
   let ownerRoleId = 0;
-  const tokens = { ownerA: '', owner2A: '', managerA: '', employeeA: '', ownerB: '' };
+  const tokens = { ownerA: '', owner2A: '', managerA: '', employeeA: '', ownerB: '', superAdmin: '' };
   const logged: string[] = [];
   const spies: jest.SpyInstance[] = [];
 
@@ -283,6 +284,18 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
     await row.update({ status });
   }
 
+  async function setLiveEntitlement(orgId: string, status: 'ENABLED' | 'DISABLED') {
+    const [row] = await M.OrganizationEntitlement.findOrCreate({ where: { organizationId: orgId, feature: 'WORKZEN_LIVE_SCREENS' }, defaults: { organizationId: orgId, feature: 'WORKZEN_LIVE_SCREENS', status } });
+    await row.update({ status });
+  }
+
+  async function adminLiveAccess(orgId: string, enabled: boolean, token = tokens.superAdmin) {
+    const response = await realFetch(`${base}/admin/organizations/${orgId}/entitlements/WORKZEN_LIVE_SCREENS`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ enabled }),
+    });
+    return { status: response.status, body: await response.json() as any };
+  }
+
   let connectionA: InstanceType<typeof M.WorkzenConnection>;
   let connectionB: InstanceType<typeof M.WorkzenConnection>;
 
@@ -312,6 +325,7 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
       WORKZEN_CALLBACK_URL: 'https://flowtrium.example.test/api/organization/workzen/callback',
       WORKZEN_ENCRYPTION_KEY: 'b'.repeat(64),
       WORKZEN_LIVE_SCREENS_ENABLED: 'true',
+      SUPERADMIN_EMAIL: 'superadmin@live.test',
     };
     delete process.env.WORKZEN_TRACKING_GLOBAL_ENABLED;
     const host = process.env.DB_HOST || 'localhost';
@@ -339,6 +353,7 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
     service = await import('../services/workzen-live.service');
     connectionService = await import('../services/workzen-connection.service');
     jobs = await import('../jobs/workzen-live-screens.job');
+    adminService = await import('../services/admin.service');
     const { generateAccessToken } = await import('../utils/jwt');
     signToken = (userId, email, orgId, role) => generateAccessToken({ userId, email, orgId, role });
 
@@ -346,6 +361,7 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
     ownerRoleId = await roleId('Owner');
     employeeRoleId = await roleId('Employee');
     const managerRoleId = await roleId('Manager');
+    const superAdminRoleId = await roleId('SuperAdmin');
     const a = await OrganizationSetting.create({ companyName: 'Tenant A', businessAddress: 'Test' });
     const b = await OrganizationSetting.create({ companyName: 'Tenant B', businessAddress: 'Test' });
     orgA = a.id;
@@ -360,16 +376,24 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
     const unmappedA = await makeUser('unmappedA', orgA, employeeRoleId);
     const ownerB = await makeUser('ownerB', orgB, ownerRoleId);
     const mappedB = await makeUser('mappedB', orgB, employeeRoleId);
+    const superAdmin = await makeUser('superadmin', orgA, superAdminRoleId);
     Object.assign(ids, { ownerA: ownerA.id, owner2A: owner2A.id, managerA: managerA.id, employeeA: employeeA.id, mappedA: mappedA.id, unmappedA: unmappedA.id, ownerB: ownerB.id, mappedB: mappedB.id });
     tokens.ownerA = signToken(ownerA.id, ownerA.email, orgA, AppRole.OWNER);
     tokens.owner2A = signToken(owner2A.id, owner2A.email, orgA, AppRole.OWNER);
     tokens.managerA = signToken(managerA.id, managerA.email, orgA, AppRole.MANAGER);
     tokens.employeeA = signToken(employeeA.id, employeeA.email, orgA, AppRole.EMPLOYEE);
     tokens.ownerB = signToken(ownerB.id, ownerB.email, orgB, AppRole.OWNER);
+    tokens.superAdmin = signToken(superAdmin.id, superAdmin.email, orgA, AppRole.SUPER_ADMIN);
+
+    const migration = fs.readFileSync(path.join(process.cwd(), 'migrations/add-workzen-live-screens-entitlement.sql'), 'utf8');
+    await db.query(migration);
+    await db.query(migration);
+    expect((await M.OrganizationEntitlement.findOne({ where: { organizationId: orgA, feature: 'WORKZEN_LIVE_SCREENS' } }))?.status).toBe('DISABLED');
 
     const app = express();
     app.use(express.json());
     app.use('/organization/workzen/live-screens', (await import('../routes/workzen-live.routes')).default);
+    app.use('/admin', (await import('../routes/admin.routes')).default);
     app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
       res.status(500).json({ message: 'internal error' });
     });
@@ -399,6 +423,8 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
     await M.User.update({ roleId: ownerRoleId, status: 'ACTIVE' }, { where: { id: [ids.ownerA, ids.owner2A, ids.ownerB] } });
     await setEntitlement(orgA, 'ENABLED');
     await setEntitlement(orgB, 'ENABLED');
+    await setLiveEntitlement(orgA, 'ENABLED');
+    await setLiveEntitlement(orgB, 'ENABLED');
     connectionA = await seedConnection(orgA, 'at-A');
     connectionB = await seedConnection(orgB, 'at-B');
     await confirm(orgA, connectionA.id, ids.mappedA);
@@ -427,6 +453,74 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
 
   // ---------------------------------------------------------------------------------------------------------------
   describe('feature access', () => {
+    it('defaults to denied, grants only the selected organization through Super Admin, and leaves Tracking unchanged', async () => {
+      await M.OrganizationEntitlement.destroy({ where: { feature: 'WORKZEN_LIVE_SCREENS' } });
+      const tracking = await import('../services/tracking-access.service');
+      expect((await tracking.getTrackingAccess(orgA, AppRole.OWNER)).effective).toBe(true);
+      expect((await api('/status', tokens.ownerA)).body.code).toBe('LIVE_SCREENS_DISABLED');
+      expect((await api('/sessions', tokens.ownerA, 'POST', { employeeId: ids.mappedA })).body.code).toBe('LIVE_SCREENS_DISABLED');
+      expect((await adminLiveAccess(orgA, true, tokens.ownerA)).status).toBe(403);
+      expect((await adminLiveAccess(orgA, true)).status).toBe(200);
+      expect((await api('/status', tokens.ownerA)).status).toBe(200);
+      expect((await api('/status', tokens.ownerB)).body.code).toBe('LIVE_SCREENS_DISABLED');
+      expect((await tracking.getTrackingAccess(orgA, AppRole.OWNER)).effective).toBe(true);
+      await db.query(fs.readFileSync(path.join(process.cwd(), 'migrations/add-workzen-live-screens-entitlement.sql'), 'utf8'));
+      expect((await M.OrganizationEntitlement.findOne({ where: { organizationId: orgA, feature: 'WORKZEN_LIVE_SCREENS' } }))?.status).toBe('ENABLED');
+      expect((await M.OrganizationEntitlement.findOne({ where: { organizationId: orgB, feature: 'WORKZEN_LIVE_SCREENS' } }))?.status).toBe('DISABLED');
+    });
+
+    it('revokes only the selected organization, denies tickets immediately, and queues an unreachable WorkZen', async () => {
+      await linkOwner();
+      const a = await startFor(ids.mappedA);
+      await linkOwner(tokens.ownerB);
+      const b = await startFor(ids.mappedB, tokens.ownerB);
+      expect(a.status).toBe(201);
+      expect(b.status).toBe(201);
+      fake.down = true;
+      const delivery = jest.spyOn(service, 'deliverOrganizationLiveRevocations').mockResolvedValue(undefined);
+      expect((await adminLiveAccess(orgA, false)).status).toBe(200);
+      expect(delivery).toHaveBeenCalledWith(orgA);
+      delivery.mockRestore();
+      const aRow = await M.WorkzenLiveSession.findByPk(a.body.data.session.id);
+      const bRow = await M.WorkzenLiveSession.findByPk(b.body.data.session.id);
+      expect(aRow?.status).toBe('STOPPING');
+      expect(bRow?.status).toBe('ACTIVE');
+      expect((await api(`/sessions/${a.body.data.session.id}/ticket`, tokens.ownerA, 'POST', {})).body.code).toBe('LIVE_SCREENS_DISABLED');
+      const tracking = await import('../services/tracking-access.service');
+      expect((await tracking.getTrackingAccess(orgA, AppRole.OWNER)).effective).toBe(true);
+      expect((await api('/status', tokens.ownerB)).status).toBe(200);
+      expect((await M.WorkzenViewerLink.findOne({ where: { organizationId: orgA } }))?.status).toBe('REVOKING');
+      await service.deliverOrganizationLiveRevocations(orgA);
+      const queued = await M.WorkzenViewerLink.findOne({ where: { organizationId: orgA } });
+      expect(queued?.status).toBe('REVOKING');
+      expect(queued?.revokeAttempts).toBeGreaterThan(0);
+      expect((await M.WorkzenLiveSession.findByPk(a.body.data.session.id))?.status).toBe('STOPPING');
+      fake.down = false;
+      await service.deliverOrganizationLiveRevocations(orgA);
+      expect((await M.WorkzenLiveSession.findByPk(a.body.data.session.id))?.status).toBe('ENDED');
+    });
+
+    it('serializes revocation with an in-flight granted operation', async () => {
+      const { withLiveScreensGrant } = await import('../services/live-screens-entitlement.service');
+      let enter!: () => void;
+      let release!: () => void;
+      const entered = new Promise<void>((resolve) => { enter = resolve; });
+      const blocked = new Promise<void>((resolve) => { release = resolve; });
+      const operation = withLiveScreensGrant(orgA, async () => { enter(); await blocked; });
+      await entered;
+      let revoked = false;
+      const revoke = adminService.setLiveScreensAccess(orgA, false, 'admin@live.test', 1).then(() => { revoked = true; });
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(revoked).toBe(false);
+      } finally {
+        release();
+      }
+      await operation;
+      await revoke;
+      await expect(withLiveScreensGrant(orgA, async () => undefined)).rejects.toMatchObject({ code: 'LIVE_SCREENS_DISABLED' });
+    });
+
     it('answers 404 to an Owner while the flag is off, and 401 to a caller with no session', async () => {
       process.env.WORKZEN_LIVE_SCREENS_ENABLED = 'false';
       const off = await api('/status', tokens.ownerA);

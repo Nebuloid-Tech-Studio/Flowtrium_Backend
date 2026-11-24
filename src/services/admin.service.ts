@@ -12,6 +12,9 @@ import { AdminAuditLog } from '../models/admin-audit-log.model';
 import { EntitlementFeature, EntitlementStatus } from '../models/organization-entitlement.model';
 import { getOrganizationEntitlements, hasOrganizationEntitlement, setOrganizationEntitlement } from './entitlement.service';
 import { isTrackingGlobalEnabled } from './tracking-access.service';
+import { WorkzenViewerLink, WorkzenViewerLinkStatus } from '../models/workzen-viewer-link.model';
+import { WorkzenLiveSession, WorkzenLiveSessionStatus } from '../models/workzen-live-session.model';
+import { deliverOrganizationLiveRevocations } from './workzen-live.service';
 
 export type AccountStatus = 'ACTIVE' | 'INACTIVE';
 
@@ -198,6 +201,7 @@ export async function getEntitlementOverview(organizationId: string) {
   const rows = await getOrganizationEntitlements(organization.id);
   const workzen = rows.find((entry) => entry.feature === EntitlementFeature.WORKZEN);
   const tracking = rows.find((entry) => entry.feature === EntitlementFeature.WORKZEN_TRACKING);
+  const liveScreens = rows.find((entry) => entry.feature === EntitlementFeature.WORKZEN_LIVE_SCREENS);
   return {
     feature: EntitlementFeature.WORKZEN,
     status: workzen?.status ?? EntitlementStatus.DISABLED,
@@ -209,7 +213,55 @@ export async function getEntitlementOverview(organizationId: string) {
       grantedAt: tracking?.grantedAt ?? null,
       revokedAt: tracking?.revokedAt ?? null,
     },
+    liveScreens: {
+      status: liveScreens?.status ?? EntitlementStatus.DISABLED,
+      grantedAt: liveScreens?.grantedAt ?? null,
+      revokedAt: liveScreens?.revokedAt ?? null,
+    },
   };
+}
+
+/** Changes only live-screen access and atomically queues withdrawals on revoke. */
+export async function setLiveScreensAccess(organizationId: string, enabled: boolean, actorEmail: string, actorId: number) {
+  const organization = await findManagedOrganization(organizationId);
+  const result = await sequelize.transaction(async (transaction) => {
+    const change = await setOrganizationEntitlement(
+      organization.id, EntitlementFeature.WORKZEN_LIVE_SCREENS,
+      enabled ? EntitlementStatus.ENABLED : EntitlementStatus.DISABLED, actorId, null, transaction,
+    );
+    if (!enabled) {
+      const now = new Date();
+      await WorkzenViewerLink.update(
+        { status: WorkzenViewerLinkStatus.EXPIRED, encryptedVerifier: null, revokedAt: now, revokeReason: 'LIVE_SCREENS_ACCESS_REVOKED' },
+        { where: { organizationId: organization.id, status: WorkzenViewerLinkStatus.PENDING }, transaction },
+      );
+      const links = await WorkzenViewerLink.findAll({
+        where: { organizationId: organization.id, status: WorkzenViewerLinkStatus.ACTIVE },
+        attributes: ['id'], transaction,
+      });
+      const ids = links.map((link) => link.id);
+      if (ids.length) {
+        await WorkzenViewerLink.update(
+          { status: WorkzenViewerLinkStatus.REVOKING, revokeReason: 'LIVE_SCREENS_ACCESS_REVOKED', revokedAt: now, revokeAttempts: 0, nextRevokeAt: now },
+          { where: { id: { [Op.in]: ids }, status: WorkzenViewerLinkStatus.ACTIVE }, transaction },
+        );
+        await WorkzenLiveSession.update(
+          { status: WorkzenLiveSessionStatus.STOPPING, endReason: 'LIVE_SCREENS_ACCESS_REVOKED', nextStopAt: now },
+          { where: { organizationId: organization.id, viewerLinkId: { [Op.in]: ids }, status: WorkzenLiveSessionStatus.ACTIVE }, transaction },
+        );
+      }
+    }
+    if (change.changed) {
+      const suffix = ` | LIVE SCREENS | ${change.previousStatus ?? 'NONE'} -> ${change.row.status}`;
+      await AdminAuditLog.create({ actorEmail, action: enabled ? 'LIVE_SCREENS_ACCESS_GRANTED' : 'LIVE_SCREENS_ACCESS_REVOKED', targetType: 'ORGANIZATION', targetId: organization.id, targetName: `${organization.companyName.slice(0, 255 - suffix.length)}${suffix}` }, { transaction });
+    }
+    return { organizationId: organization.id, feature: EntitlementFeature.WORKZEN_LIVE_SCREENS, status: change.row.status, changed: change.changed };
+  });
+  if (!enabled) {
+    // Delivery can be slow or unavailable. The durable queue and the WorkZen lease handle retries after commit.
+    void deliverOrganizationLiveRevocations(organization.id).catch(() => console.warn('[WorkZen live] withdrawal delivery deferred'));
+  }
+  return result;
 }
 
 /**

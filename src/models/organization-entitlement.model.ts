@@ -9,6 +9,8 @@ export enum EntitlementFeature {
    * WORKZEN licence, which is always required.
    */
   WORKZEN_TRACKING = 'WORKZEN_TRACKING',
+  /** Independent, default-denied permission for live screen viewing. */
+  WORKZEN_LIVE_SCREENS = 'WORKZEN_LIVE_SCREENS',
 }
 
 export enum EntitlementStatus {

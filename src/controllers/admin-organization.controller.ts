@@ -65,7 +65,7 @@ export async function updateEntitlement(req: AuthRequest, res: Response): Promis
   const feature = req.params.feature as string;
   if (
     !isKnownEntitlementFeature(feature) ||
-    (feature !== EntitlementFeature.WORKZEN && feature !== EntitlementFeature.WORKZEN_TRACKING)
+    (feature !== EntitlementFeature.WORKZEN && feature !== EntitlementFeature.WORKZEN_TRACKING && feature !== EntitlementFeature.WORKZEN_LIVE_SCREENS)
   ) {
     sendError(res, 'Unsupported feature', 400);
     return;
@@ -79,6 +79,11 @@ export async function updateEntitlement(req: AuthRequest, res: Response): Promis
 
   // The actor comes only from the verified token. Nothing from the request body identifies the actor.
   try {
+    if (feature === EntitlementFeature.WORKZEN_LIVE_SCREENS) {
+      const live = await adminService.setLiveScreensAccess(organizationId, enabled, req.user!.email, req.user!.userId);
+      sendSuccess(res, live, enabled ? 'Live Screens enabled' : 'Live Screens disabled');
+      return;
+    }
     if (feature === EntitlementFeature.WORKZEN_TRACKING) {
       const tracking = await adminService.setTrackingAccess(organizationId, enabled, req.user!.email, req.user!.userId);
       sendSuccess(res, tracking, enabled ? 'Tracking access granted' : 'Tracking access revoked');
