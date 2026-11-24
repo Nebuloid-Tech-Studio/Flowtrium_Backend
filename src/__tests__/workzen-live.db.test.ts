@@ -44,8 +44,26 @@ class FakeWorkzen {
   private requests = new Map<string, FakeRequest>();
   sessions = new Map<string, FakeSession>();
   private counter = 0;
+  /** WorkZen's link lease. A lapsed lease ends the link's sessions and blocks new live calls until a renewal. */
+  readonly leaseMs = 45_000;
+  private leases = new Map<string, number>();
+  renewFailWith: { status: number; code: string } | null = null;
+
+  /** Moves WorkZen's clock forward, as if that much time passed without a renewal. */
+  advance(ms: number): void {
+    for (const key of [...this.leases.keys()]) this.leases.set(key, (this.leases.get(key) as number) - ms);
+    for (const s of this.sessions.values()) {
+      if (s.status === 'ACTIVE' && this.leaseLapsed(`${s.token}|${s.owner}`)) s.status = 'ENDED';
+    }
+  }
+
+  leaseLapsed(key: string): boolean {
+    return (this.leases.get(key) ?? 0) <= Date.now();
+  }
 
   reset(): void {
+    this.renewFailWith = null;
+    this.leases.clear();
     this.calls = [];
     this.down = false;
     this.failWith = null;
@@ -90,8 +108,10 @@ class FakeWorkzen {
 
     const userParam = url.searchParams.get('externalUserId');
     const bodyUser = (body as { externalUserId?: string } | null)?.externalUserId ?? null;
-    const requireLink = (user: string | null): Response | null =>
-      user && this.links.has(`${token}|${user}`) ? null : workzenError(403, 'VIEWER_LINK_REQUIRED');
+    const requireLink = (user: string | null): Response | null => {
+      if (!user || !this.links.has(`${token}|${user}`)) return workzenError(403, 'VIEWER_LINK_REQUIRED');
+      return this.leaseLapsed(`${token}|${user}`) ? workzenError(403, 'VIEWER_LINK_LEASE_EXPIRED') : null;
+    };
 
     if (method === 'POST' && p === '/integration/v1/viewer-links/requests') {
       const b = body as { externalUserId: string; codeChallenge: string };
@@ -112,7 +132,16 @@ class FakeWorkzen {
       if (!request.approved) return workzenError(409, 'VIEWER_LINK_NOT_APPROVED');
       request.consumed = true;
       this.links.set(`${token}|${request.externalUserId}`, `link-${request.id}`);
+      this.leases.set(`${token}|${request.externalUserId}`, Date.now() + this.leaseMs);
       return jsonResponse({ data: { id: `link-${request.id}`, externalUserId: request.externalUserId, externalUserLabel: 'Owner', status: 'ACTIVE', linkedAt: new Date().toISOString(), revokedAt: null, workzenUser: { id: 'wz-user-1', name: 'Priya' } } });
+    }
+    const renew = /^\/integration\/v1\/viewer-links\/users\/([^/]+)\/renew$/.exec(p);
+    if (method === 'POST' && renew) {
+      const user = decodeURIComponent(renew[1]);
+      if (this.renewFailWith) return workzenError(this.renewFailWith.status, this.renewFailWith.code);
+      if (!this.links.has(`${token}|${user}`)) return workzenError(403, 'VIEWER_LINK_REQUIRED');
+      this.leases.set(`${token}|${user}`, Date.now() + this.leaseMs);
+      return jsonResponse({ data: { leaseExpiresAt: new Date(Date.now() + this.leaseMs).toISOString(), leaseSeconds: this.leaseMs / 1000 } });
     }
     const linkUser = /^\/integration\/v1\/viewer-links\/users\/([^/]+)$/.exec(p);
     if (linkUser) {
@@ -124,6 +153,7 @@ class FakeWorkzen {
       }
       if (method === 'DELETE') {
         const had = this.links.delete(key);
+        this.leases.delete(key);
         for (const s of this.sessions.values()) if (s.owner === user && s.token === token) s.status = 'ENDED';
         return jsonResponse({ data: { revoked: had } });
       }
@@ -731,7 +761,6 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
       const id = await activeSession();
       fake.sessions.clear();
       (fake as unknown as { links: Map<string, string> }).links.clear();
-      await M.WorkzenViewerLink.update({ lastVerifiedAt: new Date(Date.now() - 120_000) }, { where: { userId: ids.ownerA } });
       await service.runLiveScreensMaintenance();
       expect((await linkRow()).revokeReason).toBe('REVOKED_AT_WORKZEN');
       expect((await api(`/sessions/${id}/ticket`, tokens.ownerA, 'POST', {})).body.code).toBe('LINK_REQUIRED');
@@ -804,6 +833,72 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
         stop();
         await stop.idle();
       }
+    });
+
+    it('renews the lease of every healthy link on every pass, and never renews one that is ineligible', async () => {
+      await activeSession();
+      await service.runLiveScreensMaintenance();
+      await service.runLiveScreensMaintenance();
+      const renewals = fake.callsTo('POST', '/renew');
+      expect(renewals).toHaveLength(2);
+      expect(renewals[0].token).toBe('at-A');
+      expect(renewals[0].path).toContain(`/viewer-links/users/${ids.ownerA}/renew`);
+      expect(renewals[0].body).toEqual({});
+
+      await M.User.update({ roleId: employeeRoleId }, { where: { id: ids.ownerA } });
+      await service.runLiveScreensMaintenance();
+      expect(fake.callsTo('POST', '/renew')).toHaveLength(2); // withdrawn instead of renewed
+      expect((await linkRow()).status).toBe('REVOKED');
+    });
+
+    it('keeps WorkZen\'s stream alive across a long time only because the lease keeps being renewed', async () => {
+      const id = await activeSession();
+      for (let i = 0; i < 4; i += 1) {
+        fake.advance(40_000); // 160 seconds in total, far beyond one 45 second lease
+        await service.runLiveScreensMaintenance();
+      }
+      expect(fake.sessions.get([...fake.sessions.keys()][0])!.status).toBe('ACTIVE');
+      expect((await api(`/sessions/${id}`, tokens.ownerA)).body.data.session.status).toBe('ACTIVE');
+    });
+
+    it('lets WorkZen end the stream by itself when WorkZen cannot be told, and recovers with the next renewal', async () => {
+      const id = await activeSession();
+      fake.indicatorConfirmed = true;
+
+      // Flowtrium can reach nobody: renewals fail, but the link is not withdrawn because nothing was revoked.
+      fake.down = true;
+      await service.runLiveScreensMaintenance();
+      expect((await linkRow()).status).toBe('ACTIVE');
+      // The lease runs out at WorkZen on its own, which ends the stream there.
+      fake.advance(fake.leaseMs + 1000);
+      fake.down = false;
+      expect(fake.sessions.get([...fake.sessions.keys()][0])!.status).toBe('ENDED');
+
+      // Until a renewal arrives, WorkZen refuses new work and Flowtrium reports it as a temporary state.
+      const lapsed = await startFor(ids.mappedA);
+      expect(lapsed.status).toBe(409);
+      expect(lapsed.body.code).toBe('LINK_LAPSED');
+      // Flowtrium learns the session ended the next time it is read.
+      expect((await api(`/sessions/${id}`, tokens.ownerA)).body.code).toBe('LINK_LAPSED');
+
+      await service.runLiveScreensMaintenance(); // renews
+      expect((await api(`/sessions/${id}`, tokens.ownerA)).body.data.session.status).toBe('ENDED');
+      expect((await startFor(ids.mappedA)).status).toBe(201);
+    });
+
+    it('treats a WorkZen refusal to renew as a link that is gone', async () => {
+      await activeSession();
+      fake.renewFailWith = { status: 403, code: 'VIEWER_LINK_OWNER_REQUIRED' };
+      await service.runLiveScreensMaintenance();
+      expect((await linkRow()).status).toBe('REVOKED');
+      expect((await linkRow()).revokeReason).toBe('REVOKED_AT_WORKZEN');
+    });
+
+    it('keeps the link when a renewal merely fails, so a short WorkZen outage costs nothing', async () => {
+      await activeSession();
+      fake.renewFailWith = { status: 503, code: 'SERVICE_UNAVAILABLE' };
+      await service.runLiveScreensMaintenance();
+      expect((await linkRow()).status).toBe('ACTIVE');
     });
 
     it('expires an unused link request on the sweep', async () => {

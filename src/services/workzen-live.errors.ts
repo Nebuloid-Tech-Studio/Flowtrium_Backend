@@ -11,6 +11,7 @@ export type LiveErrorCode =
   | 'WORKZEN_NOT_CONNECTED'
   | 'SCOPE_MISSING'
   | 'LINK_REQUIRED'
+  | 'LINK_LAPSED'
   | 'ALREADY_LINKED'
   | 'LINK_PENDING_APPROVAL'
   | 'LINK_EXPIRED'
@@ -57,6 +58,7 @@ interface Mapped {
 
 const BY_WORKZEN_CODE: Record<string, Mapped> = {
   VIEWER_LINK_REQUIRED: { status: 409, code: 'LINK_REQUIRED', message: 'Link your WorkZen owner account first.' },
+  VIEWER_LINK_LEASE_EXPIRED: { status: 409, code: 'LINK_LAPSED', message: 'The WorkZen link is being refreshed. Try again in a moment.' },
   VIEWER_LINK_OWNER_REQUIRED: { status: 403, code: 'WORKZEN_OWNER_REQUIRED', message: 'Only a WorkZen owner can be linked for live screens.' },
   VIEWER_LINK_NOT_APPROVED: { status: 409, code: 'LINK_PENDING_APPROVAL', message: 'The WorkZen owner has not approved the link yet.' },
   VIEWER_LINK_REQUEST_USED: { status: 410, code: 'LINK_EXPIRED', message: 'This link request has expired. Start again.' },

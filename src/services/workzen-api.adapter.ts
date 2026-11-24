@@ -839,3 +839,19 @@ export async function stopLiveSession(
   const data = requireData(json);
   return { session: toLiveSession(data.session), stopped: data.stopped === true };
 }
+
+/**
+ * Renews the lease on a link. WorkZen ends every live session started through a link whose lease lapses, so this
+ * is what keeps Flowtrium's sessions alive, and what bounds them if Flowtrium stops being able to say so. Safe to
+ * repeat, so transient failures retry.
+ */
+export async function renewViewerLink(
+  accessToken: string,
+  externalUserId: string,
+): Promise<{ leaseExpiresAt: string; leaseSeconds: number }> {
+  const json = await sendJson('POST', `${WORKZEN_PATHS.viewerLinkUsers}/${encodeURIComponent(externalUserId)}/renew`, accessToken, {}, true);
+  const data = requireData(json);
+  const leaseExpiresAt = asString(data.leaseExpiresAt);
+  if (!leaseExpiresAt || typeof data.leaseSeconds !== 'number') throw new WorkzenApiError('INVALID_RESPONSE');
+  return { leaseExpiresAt, leaseSeconds: data.leaseSeconds };
+}

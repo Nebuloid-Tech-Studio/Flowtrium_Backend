@@ -38,7 +38,6 @@ import { LiveScreensError, toLiveScreensError } from './workzen-live.errors';
  * stays queued and is retried with capped backoff by the maintenance job until WorkZen accepts it.
  */
 
-const REVERIFY_AFTER_MS = 60_000;
 const MAX_BACKOFF_MS = 30_000;
 const OPEN_LINK_STATUSES = [LinkStatus.PENDING, LinkStatus.ACTIVE, LinkStatus.REVOKING];
 
@@ -649,13 +648,18 @@ export async function runLiveScreensMaintenance(now = new Date()): Promise<Maint
   for (const link of active) {
     try {
       let reason = await ineligibilityReason(link, enabled);
-      if (!reason && (!link.lastVerifiedAt || now.getTime() - link.lastVerifiedAt.getTime() >= REVERIFY_AFTER_MS)) {
+      if (!reason) {
+        // Renew the lease. WorkZen ends every session of a link whose lease lapses, so this one call is both the
+        // keep-alive and the check that WorkZen still knows the link. It runs on every pass (at most 15 s apart).
         try {
-          const remoteStatus = await remote(link.organizationId, (token) => adapter.fetchViewerLinkStatus(token, String(link.userId)));
-          if (remoteStatus.linked) await link.update({ lastVerifiedAt: now });
-          else reason = 'REVOKED_AT_WORKZEN';
-        } catch {
-          // WorkZen could not be asked. The link stays; Flowtrium's own checks above still apply on every pass.
+          await remote(link.organizationId, (token) => adapter.renewViewerLink(token, String(link.userId)));
+          await link.update({ lastVerifiedAt: now });
+        } catch (err) {
+          const live = toLiveScreensError(err);
+          // WorkZen no longer knows the link, or its owner there is no longer an owner: it is gone for good.
+          if (live && (live.code === 'LINK_REQUIRED' || live.code === 'WORKZEN_OWNER_REQUIRED')) reason = 'REVOKED_AT_WORKZEN';
+          // Anything else (WorkZen unreachable or busy): the link stays. If renewals keep failing, the lease lapses at
+          // WorkZen on its own, and WorkZen ends the sessions without needing to hear from Flowtrium.
         }
       }
       if (reason) {

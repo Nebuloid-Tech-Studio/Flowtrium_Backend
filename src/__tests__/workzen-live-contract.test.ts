@@ -144,6 +144,20 @@ describe('WorkZen live-screen contract', () => {
     expect(link).toMatchObject({ id: linkBody.id, externalUserId: '7', status: 'ACTIVE', workzenUser: { id: 'u-1', name: 'Priya' } });
   });
 
+  it('renews the lease with an empty body on the documented path, and validates the answer', async () => {
+    const fetchMock = mockFetch(
+      json({ data: { leaseExpiresAt: '2026-11-24T10:00:45.000Z', leaseSeconds: 45 } }),
+      json({ data: { leaseExpiresAt: '2026-11-24T10:00:45.000Z' } }),
+    );
+    const adapter = await import('../services/workzen-api.adapter');
+    expect(await adapter.renewViewerLink(TOKEN, 'a/b')).toEqual({ leaseExpiresAt: '2026-11-24T10:00:45.000Z', leaseSeconds: 45 });
+    const call = callAt(fetchMock);
+    expect(call[0]).toBe(`${BASE}/integration/v1/viewer-links/users/a%2Fb/renew`);
+    expect(call[1].method).toBe('POST');
+    expect(sentBody(call)).toEqual({});
+    await expect(adapter.renewViewerLink(TOKEN, 'a/b')).rejects.toMatchObject({ kind: 'INVALID_RESPONSE' });
+  });
+
   it('reads link status and withdraws a link, encoding the external user id', async () => {
     const fetchMock = mockFetch(json({ data: { linked: true, link: linkBody } }), json({ data: { revoked: true } }));
     const adapter = await import('../services/workzen-api.adapter');
@@ -232,8 +246,12 @@ describe('retry policy', () => {
     }
   });
 
-  it('retries a withdrawal and a stop, which are safe to repeat', async () => {
+  it('retries a withdrawal, a stop and a lease renewal, which are safe to repeat', async () => {
     const adapter = await import('../services/workzen-api.adapter');
+
+    const renewMock = mockFetch(unavailable(), json({ data: { leaseExpiresAt: '2026-11-24T10:00:45.000Z', leaseSeconds: 45 } }));
+    expect((await adapter.renewViewerLink(TOKEN, '7')).leaseSeconds).toBe(45);
+    expect(renewMock).toHaveBeenCalledTimes(2);
 
     let fetchMock = mockFetch(unavailable(), json({ data: { revoked: true } }));
     expect((await adapter.revokeViewerLink(TOKEN, '7')).revoked).toBe(true);
@@ -250,6 +268,7 @@ describe('error mapping to safe frontend responses', () => {
   const table: Array<[number, string, string, number]> = [
     [403, 'VIEWER_LINK_REQUIRED', 'LINK_REQUIRED', 409],
     [403, 'VIEWER_LINK_OWNER_REQUIRED', 'WORKZEN_OWNER_REQUIRED', 403],
+    [403, 'VIEWER_LINK_LEASE_EXPIRED', 'LINK_LAPSED', 409],
     [409, 'VIEWER_LINK_NOT_APPROVED', 'LINK_PENDING_APPROVAL', 409],
     [410, 'VIEWER_LINK_REQUEST_USED', 'LINK_EXPIRED', 410],
     [410, 'VIEWER_LINK_REQUEST_EXPIRED', 'LINK_EXPIRED', 410],

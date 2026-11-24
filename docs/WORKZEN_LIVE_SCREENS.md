@@ -2,7 +2,7 @@
 
 Lets a Flowtrium Owner watch an employee's live screen through WorkZen. WorkZen stays the authority for access, monitoring policy, employee eligibility and audit. Flowtrium decides who may *ask*, keeps the identity link and the session records, and passes WorkZen's answers through.
 
-Contract source: WorkZen `feature/flowtrium-live-screens` @ `50077998a61b3b07fb9f2dd618e1200f4b88d247`, `backend/docs/INTEGRATION_LIVE_SCREENS.md`.
+Contract source: WorkZen `feature/flowtrium-live-screens` @ `1e8df3a` (adds the link lease; earlier `5007799`), `backend/docs/INTEGRATION_LIVE_SCREENS.md`.
 Status: implemented on branch `feature/workzen-live-screens`. Not deployed. Verified only by CI once the branch is pushed. The frontend is not part of this change.
 
 ## Switches and environment
@@ -44,7 +44,7 @@ The browser then opens `websocketUrl` (WorkZen's relay) and sends `{"type":"auth
 
 ### Error codes the frontend can show
 
-`LIVE_SCREENS_DISABLED` (404, flag off), `WORKZEN_NOT_CONNECTED`, `SCOPE_MISSING`, `LINK_REQUIRED`, `ALREADY_LINKED`, `LINK_PENDING_APPROVAL`, `LINK_EXPIRED`, `LINK_FAILED`, `REVOCATION_PENDING`, `WORKZEN_OWNER_REQUIRED`, `WORKZEN_OWNER_ALREADY_LINKED`, `MONITORING_POLICY_DISABLED`, `POLICY_FORBIDS_VIEWING`, `EMPLOYEE_MONITORING_DISABLED`, `EMPLOYEE_ACKNOWLEDGEMENT_REQUIRED`, `EMPLOYEE_NOT_AVAILABLE`, `EMPLOYEE_APP_OFFLINE`, `EMPLOYEE_APP_OUTDATED`, `EMPLOYEE_NOT_TRACKING`, `SESSION_IN_USE`, `SESSION_NOT_FOUND`, `SESSION_ENDED`, `SESSION_STOPPING`, `INDICATOR_NOT_CONFIRMED`, `INVALID_REQUEST`, `RATE_LIMITED`, `WORKZEN_LIVE_DISABLED`, `WORKZEN_UNAVAILABLE`, `WORKZEN_ERROR`. Each has a fixed message. WorkZen's own message text is never forwarded. Flowtrium's existing `403 FEATURE_LOCKED` (no licence or Tracking access) and `401` also apply.
+`LIVE_SCREENS_DISABLED` (404, flag off), `WORKZEN_NOT_CONNECTED`, `SCOPE_MISSING`, `LINK_REQUIRED`, `LINK_LAPSED` (409, temporary: WorkZen is waiting for the next lease renewal, retry in a few seconds), `ALREADY_LINKED`, `LINK_PENDING_APPROVAL`, `LINK_EXPIRED`, `LINK_FAILED`, `REVOCATION_PENDING`, `WORKZEN_OWNER_REQUIRED`, `WORKZEN_OWNER_ALREADY_LINKED`, `MONITORING_POLICY_DISABLED`, `POLICY_FORBIDS_VIEWING`, `EMPLOYEE_MONITORING_DISABLED`, `EMPLOYEE_ACKNOWLEDGEMENT_REQUIRED`, `EMPLOYEE_NOT_AVAILABLE`, `EMPLOYEE_APP_OFFLINE`, `EMPLOYEE_APP_OUTDATED`, `EMPLOYEE_NOT_TRACKING`, `SESSION_IN_USE`, `SESSION_NOT_FOUND`, `SESSION_ENDED`, `SESSION_STOPPING`, `INDICATOR_NOT_CONFIRMED`, `INVALID_REQUEST`, `RATE_LIMITED`, `WORKZEN_LIVE_DISABLED`, `WORKZEN_UNAVAILABLE`, `WORKZEN_ERROR`. Each has a fixed message. WorkZen's own message text is never forwarded. Flowtrium's existing `403 FEATURE_LOCKED` (no licence or Tracking access) and `401` also apply.
 
 ## Identity link
 
@@ -76,11 +76,12 @@ Sessions are also stopped when they expire or when the employee's active status 
 
 ### Exposure bounds (already-open browser-to-WorkZen streams)
 
-The stream goes from the browser straight to WorkZen, so only WorkZen can end it.
+The stream goes from the browser straight to WorkZen, so only WorkZen can end it. Two things make that bounded:
 
-- Revocation detected by Flowtrium: at most one interval (default 10 s, hard maximum 15 s) after the change, immediately for an explicit withdrawal or disconnect. New tickets and sessions stop at the same moment (request guard re-reads the role on every call).
-- Delivered to WorkZen: normally within the same pass; WorkZen then ends the Owner's sessions itself.
-- **If WorkZen cannot be reached:** Flowtrium cannot stop the stream. The retry loop keeps trying, and the stream is bounded only by WorkZen's own session lifetime (its default is 15 minutes). The status API reports the session as `STOPPING`/ended so a frontend must close its socket on that, but that is cooperative, not enforcement. A WorkZen-side lease that expires unless renewed would close this gap and is recommended as a follow-up.
+1. **Withdrawal and stop** (above): Flowtrium detects a revocation within one interval (default 10 s, hard maximum 15 s), withdraws locally at once, and delivers it to WorkZen, which ends the Owner's sessions.
+2. **The link lease** (WorkZen `SCREEN_LIVE_LINK_LEASE_SECONDS`, default 45 s). On every maintenance pass Flowtrium renews the lease of each link that is still allowed (`POST …/viewer-links/users/:id/renew`). The renewal doubles as the check that WorkZen still knows the link: a refusal (`VIEWER_LINK_REQUIRED`, `VIEWER_LINK_OWNER_REQUIRED`) means the link is gone and is withdrawn here too (`REVOKED_AT_WORKZEN`). If Flowtrium **cannot** reach WorkZen, crashes, or stops renewing for any reason, WorkZen ends every session of the link by itself when the lease lapses, so a stream can outlive Flowtrium by at most **the lease plus one WorkZen check interval (default 45 + 10 = 55 s)**, not the 15-minute session lifetime. A transient renewal failure never withdraws the link; one successful renewal after an outage restores it (`LINK_LAPSED` while waiting).
+
+The frontend should additionally close its socket when the session status stops being ACTIVE; that is a courtesy, not the enforcement.
 
 ## Employees
 
