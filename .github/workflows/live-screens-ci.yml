@@ -33,7 +33,7 @@ jobs:
       run:
         shell: bash
     env:
-      NODE_OPTIONS: --max-old-space-size=3072
+      NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -52,7 +52,7 @@ jobs:
       - name: Tests (the whole existing suite plus the live-screen contract tests)
         run: |
           exec > >(tee "$RUNNER_TEMP/tests.log") 2>&1
-          npx jest --ci
+          npx jest --ci --maxWorkers=2
       - name: Report test counts
         if: always()
         run: |
@@ -120,7 +120,7 @@ jobs:
       DB_PORT: '5432'
       DB_USER: postgres
       DB_PASSWORD: postgres
-      NODE_OPTIONS: --max-old-space-size=3072
+      NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -156,7 +156,7 @@ jobs:
           WORKZEN_LIVE_DB_TESTS: '1'
         run: |
           exec > >(tee "$RUNNER_TEMP/live-db-tests.log") 2>&1
-          npx jest --ci --runInBand src/__tests__/workzen-live.db.test.ts
+          npx jest --ci --runInBand -c jest.live-db.config.js src/__tests__/workzen-live.db.test.ts
 
       - name: Report test counts
         if: always()
