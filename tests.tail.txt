@@ -1,0 +1,120 @@
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:214:15)
+
+    console.log
+      [DeliverableDownload] request received: {"taskId":"t-1","deliverableId":"d-1","versionId":"v-1","isPreview":false,"userId":1,"orgId":"org-1"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:194:13)
+
+    console.log
+      [DeliverableDownload] streaming drive file: {"mimeType":"image/jpeg","fileName":"design.jpg","disposition":"attachment"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:214:15)
+
+    console.log
+      [AttachmentDownload] request received: {"taskId":"t-1","attachmentId":"a-1","isPreview":true,"userId":1,"orgId":"org-1"}
+
+      at download (src/controllers/task-attachment.controller.ts:83:13)
+
+    console.log
+      [AttachmentDownload] streaming drive file: {"mimeType":"image/webp","fileName":"photo.webp","disposition":"inline"}
+
+      at download (src/controllers/task-attachment.controller.ts:101:15)
+
+PASS src/__tests__/google-chat.test.ts (229.361 s)
+  ● Console
+
+    console.error
+      [GoogleDrive] [GoogleChat] auto_join membership_create failed failed: {
+        "name": "Error",
+        "message": "You do not have permission to add members to this space."
+      }
+
+      49 | export function logGoogleApiError(operation: string, err: unknown): void {
+      50 |   const details = extractGaxiosDetails(err);
+    > 51 |   console.error(`[GoogleDrive] ${operation} failed:`, JSON.stringify(details, null, 2));
+         |           ^
+      52 | }
+      53 |
+      54 | function getOAuth2Client(): OAuth2Client {
+
+      at logGoogleApiError (src/services/google-drive.service.ts:51:11)
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:725:22)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:814:5)
+
+    console.error
+      [GoogleChat] auto_join context: {"orgId":"org-1","userId":1,"email":"employee@example.com","existingMemberUserId":2,"spaceId":"SPACE-1"}
+
+      724 |     const details = extractGaxiosDetails(err);
+      725 |     logGoogleApiError('[GoogleChat] auto_join membership_create failed', err);
+    > 726 |     console.error(
+          |             ^
+      727 |       `[GoogleChat] auto_join context: ${JSON.stringify({
+      728 |         orgId,
+      729 |         userId,
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:726:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:814:5)
+
+    console.error
+      [GoogleChat] auto_join skipped: {"orgId":"org-1","userId":1,"email":"employee@example.com","spaceId":"SPACE-1","reason":"Organization Google Chat space exists, but no connected organization member is available to add this user"}
+
+      712 |       reason: 'Organization Google Chat space exists, but no connected organization member is available to add this user',
+      713 |     };
+    > 714 |     console.error(
+          |             ^
+      715 |       `[GoogleChat] auto_join skipped: ${JSON.stringify(details)}`,
+      716 |     );
+      717 |     return { status: 'no_member_available', reason: details.reason };
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:714:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:917:5)
+
+FAIL src/__tests__/workzen-live-contract.test.ts (82.443 s)
+  ● error mapping to safe frontend responses › HTTP 429 VIEWER_LINK_TOO_MANY_PENDING becomes RATE_LIMITED (429)
+
+    thrown: "Exceeded timeout of 5000 ms for a test.
+    Add a timeout value to this test to increase the timeout, if this is a long-running test. See https://jestjs.io/docs/api#testname-fn-timeout."
+
+      at _getError (node_modules/jest-circus/build/jestAdapterInit.js:1985:12)
+          at Array.map (<anonymous>)
+
+    Cause:
+        thrown: "Exceeded timeout of 5000 ms for a test.
+        Add a timeout value to this test to increase the timeout, if this is a long-running test. See https://jestjs.io/docs/api#testname-fn-timeout."
+
+          294 |   ];
+          295 |
+        > 296 |   it.each(table)('HTTP %i %s becomes %s (%i)', async (httpStatus, workzenCode, liveCode, liveStatus) => {
+              |                 ^
+          297 |     // A fresh response for every attempt: reads retry transient statuses (429), and a body can be read only once.
+          298 |     global.fetch = jest.fn(async () => json({ error: { code: workzenCode, message: 'Priya Sharma priya@example.test is secret' }, requestId: 'rid-1' }, httpStatus)) as unknown as typeof fetch;
+          299 |     const adapter = await import('../services/workzen-api.adapter');
+
+          at eachBind (node_modules/jest-each/build/index.js:54:13)
+          at src/__tests__/workzen-live-contract.test.ts:296:17
+          at Object.<anonymous> (src/__tests__/workzen-live-contract.test.ts:266:1)
+
+(node:2232) [JEST-01] DeprecationWarning: 'matchers' property was accessed on [Object] after it was soft deleted
+  Jest deletes objects that were set on the global scope between test files to reduce memory leaks.
+  Currently it only "soft" deletes them and emits this warning if those objects were accessed after their deletion.
+  In future versions of Jest, this behavior will change to "on", which will likely fail tests.
+  You can change the behavior in your test configuration now to reduce memory usage.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+PASS src/__tests__/workzen-adapter-contract.test.ts
+PASS src/__tests__/verification-guard.test.ts
+PASS src/__tests__/workzen-webhook.test.ts
+PASS src/__tests__/workzen-foundation.test.ts
+PASS src/__tests__/oauth-state.test.ts
+PASS src/__tests__/google-calendar.test.ts (137.803 s)
+PASS src/__tests__/workzen-attendance.test.ts
+PASS src/__tests__/organization-chat-space.test.ts
+PASS src/__tests__/workzen-matching.test.ts
+PASS src/__tests__/crypto.test.ts
+PASS src/__tests__/attendance.test.ts
+A worker process has failed to exit gracefully and has been force exited. This is likely caused by tests leaking due to improper teardown. Try running with --detectOpenHandles to find leaks. Active timers can also cause this, ensure that .unref() was called on them.
+
+Test Suites: 1 failed, 4 skipped, 13 passed, 14 of 18 total
+Tests:       1 failed, 78 skipped, 411 passed, 490 total
+Snapshots:   0 total
+Time:        376.342 s
+Ran all test suites.
