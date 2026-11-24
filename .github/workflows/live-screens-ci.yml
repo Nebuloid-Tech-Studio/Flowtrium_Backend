@@ -198,3 +198,57 @@ jobs:
             [ -n "$body" ] && echo "::error title=$(basename "$f" .log)::$body"
           done
           exit 0
+
+  google-suites-comparison:
+    name: Google suites (comparison against the base commit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    # Informational only: it records whether the three Google suites already fail on the commit this branch was cut
+    # from. It never gates the run.
+    continue-on-error: true
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: base-33dcbe7
+            ref: 33dcbe7
+          - label: this-branch
+            ref: ${{ github.sha }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Run the three Google suites
+        run: |
+          npx jest --ci --maxWorkers=2 \
+            src/__tests__/google-chat.test.ts \
+            src/__tests__/google-calendar.test.ts \
+            src/__tests__/google-drive-phase3b.test.ts > "$RUNNER_TEMP/google.log" 2>&1 || true
+      - name: Publish results
+        if: always()
+        env:
+          GH_PUSH_TOKEN: ${{ github.token }}
+        run: |
+          out="$RUNNER_TEMP/results"; mkdir -p "$out"
+          clean=$(sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$RUNNER_TEMP/google.log")
+          { echo "label=${{ matrix.label }} ref=${{ matrix.ref }}";
+            echo "$clean" | grep -E "^(Test Suites|Tests):" || true;
+            echo "--- failing tests";
+            echo "$clean" | grep -E "^  ● " | sort -u | head -40 || true; } > "$out/summary.txt"
+          echo "$clean" | tail -n 150 | cut -c1-300 > "$out/google.tail.txt"
+          cd "$out"
+          git init -q . && git config user.name "ci-results" && git config user.email "ci-results@users.noreply.github.com"
+          git add -A && git commit -q -m "google comparison ${{ matrix.label }}"
+          git push -q "https://x-access-token:${GH_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/ci-results/${GITHUB_SHA::7}-google-${{ matrix.label }}-${GITHUB_RUN_ATTEMPT}" || echo "could not publish"
