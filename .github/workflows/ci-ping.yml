@@ -1,0 +1,26 @@
+name: CI ping
+
+# A one-step diagnostic: proves that Actions runs on this branch and that a result branch can be published.
+on:
+  push:
+    branches:
+      - feature/workzen-live-screens
+
+permissions:
+  contents: write
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Publish a ping
+        env:
+          GH_PUSH_TOKEN: ${{ github.token }}
+        run: |
+          out="$RUNNER_TEMP/results"; mkdir -p "$out"
+          echo "ping sha=${GITHUB_SHA} run=${GITHUB_RUN_ID}" > "$out/summary.txt"
+          cd "$out"
+          git init -q . && git config user.name "ci-results" && git config user.email "ci-results@users.noreply.github.com"
+          git add -A && git commit -q -m "ping ${GITHUB_SHA::7}"
+          git push -q "https://x-access-token:${GH_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/ci-results/${GITHUB_SHA::7}-ping" || echo "could not publish"
