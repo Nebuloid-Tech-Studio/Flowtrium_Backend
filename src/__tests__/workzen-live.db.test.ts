@@ -39,6 +39,7 @@ class FakeWorkzen {
   failWith: { status: number; code: string } | null = null;
   employees: Array<{ externalEmployeeId: string; displayName: string; availability: string }> = [];
   indicatorConfirmed = false;
+  startedAtOverride: string | null = null;
   verifiers: string[] = [];
   private links = new Map<string, string>();
   private requests = new Map<string, FakeRequest>();
@@ -69,6 +70,7 @@ class FakeWorkzen {
     this.failWith = null;
     this.employees = [];
     this.indicatorConfirmed = false;
+    this.startedAtOverride = null;
     this.verifiers = [];
     this.counter = 0;
     this.links.clear();
@@ -201,7 +203,7 @@ class FakeWorkzen {
       id: s.id,
       status: s.status,
       externalEmployeeId: s.employee,
-      startedAt: new Date().toISOString(),
+      startedAt: this.startedAtOverride ?? new Date().toISOString(),
       expiresAt: new Date(Date.now() + 900_000).toISOString(),
       endedAt: s.status === 'ENDED' ? new Date().toISOString() : null,
       terminationReason: s.status === 'ENDED' ? 'VIEWER_STOPPED' : null,
@@ -577,6 +579,19 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
 
   // ---------------------------------------------------------------------------------------------------------------
   describe('employees and sessions', () => {
+    it('records a local start time when WorkZen returns an invalid start timestamp', async () => {
+      await linkOwner();
+      fake.startedAtOverride = 'invalid timestamp';
+      const before = Date.now();
+      const started = await startFor(ids.mappedA);
+      const after = Date.now();
+      expect(started.status).toBe(201);
+      const row = await M.WorkzenLiveSession.findOne({ where: { organizationId: orgA } });
+      expect(row).not.toBeNull();
+      expect(row!.startedAt.getTime()).toBeGreaterThanOrEqual(before);
+      expect(row!.startedAt.getTime()).toBeLessThanOrEqual(after);
+    });
+
     it('lists only people of this organization with a CONFIRMED mapping, whatever WorkZen returns', async () => {
       await linkOwner();
       await M.WorkzenEmployeeMapping.create({ organizationId: orgA, connectionId: connectionA.id, userId: ids.unmappedA, workzenEmployeeId: 'wz-pending', status: 'SUGGESTED' });

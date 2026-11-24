@@ -503,6 +503,9 @@ export async function startLiveSession(orgId: string, ownerUserId: number, emplo
     return toSessionView(existing, started.session.indicator.confirmed);
   }
 
+  // WorkZen's timestamps are trusted for display only. An unparseable one falls back to a sane local value rather
+  // than writing an invalid date (which the database would refuse).
+  const startedAt = new Date(started.session.startedAt);
   const expiresAt = new Date(started.session.expiresAt);
   try {
     const created = await WorkzenLiveSession.create({
@@ -513,7 +516,7 @@ export async function startLiveSession(orgId: string, ownerUserId: number, emplo
       employeeUserId,
       workzenSessionId: started.session.id,
       status: SessionStatus.ACTIVE,
-      startedAt: new Date(started.session.startedAt),
+      startedAt: Number.isNaN(startedAt.getTime()) ? new Date() : startedAt,
       expiresAt: Number.isNaN(expiresAt.getTime()) ? new Date(Date.now() + 15 * 60_000) : expiresAt,
     });
     return await toSessionView(created, started.session.indicator.confirmed);
