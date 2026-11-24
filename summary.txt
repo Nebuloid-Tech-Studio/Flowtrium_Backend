@@ -1,0 +1,3 @@
+job=database status=failure sha=50ba2f96a6d067b236fcdb62c25949436b384594 run=45343423657.1
+=== live-db-tests.log
+=== migration.log
