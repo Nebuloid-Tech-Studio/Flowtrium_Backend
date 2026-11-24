@@ -1,0 +1,150 @@
+      62 |   dialect: 'postgres',
+      63 |   host: process.env.DB_HOST || 'localhost',
+      64 |   port: Number(process.env.DB_PORT) || 5432,
+
+      at Reflect.getMetadata (node_modules/reflect-metadata/Reflect.js:367:23)
+      at getModelName (node_modules/sequelize-typescript/dist/model/shared/model-service.js:21:20)
+      at node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:62:64
+          at Array.map (<anonymous>)
+      at Sequelize.defineModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:61:23)
+      at Sequelize.addModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:37:36)
+      at new Sequelize (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:20:22)
+      at Object.<anonymous> (src/config/database.ts:61:19)
+      at Object.<anonymous> (src/services/task-integration.service.ts:2:1)
+      at Object.<anonymous> (src/controllers/task-deliverable.controller.ts:3:1)
+      at src/__tests__/google-drive-phase3b.test.ts:1809:35
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:1809:35)
+
+  ● Phase 3E - Drive folder hierarchy › Phase 3E - Download preview support › deliverable version download sets Content-Disposition attachment without ?preview
+
+    TypeError:
+
+      59 | import { WorkzenWebhookEvent } from '../models/workzen-webhook-event.model';
+      60 |
+    > 61 | const sequelize = new Sequelize({
+         |                   ^
+      62 |   dialect: 'postgres',
+      63 |   host: process.env.DB_HOST || 'localhost',
+      64 |   port: Number(process.env.DB_PORT) || 5432,
+
+      at Reflect.getMetadata (node_modules/reflect-metadata/Reflect.js:367:23)
+      at getModelName (node_modules/sequelize-typescript/dist/model/shared/model-service.js:21:20)
+      at node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:62:64
+          at Array.map (<anonymous>)
+      at Sequelize.defineModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:61:23)
+      at Sequelize.addModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:37:36)
+      at new Sequelize (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:20:22)
+      at Object.<anonymous> (src/config/database.ts:61:19)
+      at Object.<anonymous> (src/services/task-integration.service.ts:2:1)
+      at Object.<anonymous> (src/controllers/task-deliverable.controller.ts:3:1)
+      at src/__tests__/google-drive-phase3b.test.ts:1831:35
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:1831:35)
+
+FAIL src/__tests__/google-chat.test.ts (376.658 s)
+  ● Console
+
+    console.error
+      [GoogleDrive] [GoogleChat] auto_join membership_create failed failed: {
+        "name": "Error",
+        "message": "You do not have permission to add members to this space."
+      }
+
+      49 | export function logGoogleApiError(operation: string, err: unknown): void {
+      50 |   const details = extractGaxiosDetails(err);
+    > 51 |   console.error(`[GoogleDrive] ${operation} failed:`, JSON.stringify(details, null, 2));
+         |           ^
+      52 | }
+      53 |
+      54 | function getOAuth2Client(): OAuth2Client {
+
+      at logGoogleApiError (src/services/google-drive.service.ts:51:11)
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:725:22)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:810:5)
+
+    console.error
+      [GoogleChat] auto_join context: {"orgId":"org-1","userId":1,"email":"employee@example.com","existingMemberUserId":2,"spaceId":"SPACE-1"}
+
+      724 |     const details = extractGaxiosDetails(err);
+      725 |     logGoogleApiError('[GoogleChat] auto_join membership_create failed', err);
+    > 726 |     console.error(
+          |             ^
+      727 |       `[GoogleChat] auto_join context: ${JSON.stringify({
+      728 |         orgId,
+      729 |         userId,
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:726:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:810:5)
+
+    console.error
+      [GoogleChat] auto_join skipped: {"orgId":"org-1","userId":1,"email":"employee@example.com","spaceId":"SPACE-1","reason":"Organization Google Chat space exists, but no connected organization member is available to add this user"}
+
+      712 |       reason: 'Organization Google Chat space exists, but no connected organization member is available to add this user',
+      713 |     };
+    > 714 |     console.error(
+          |             ^
+      715 |       `[GoogleChat] auto_join skipped: ${JSON.stringify(details)}`,
+      716 |     );
+      717 |     return { status: 'no_member_available', reason: details.reason };
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:714:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:913:5)
+
+  ● google-chat.routes - route structure › should export a router
+
+    TypeError:
+
+      59 | import { WorkzenWebhookEvent } from '../models/workzen-webhook-event.model';
+      60 |
+    > 61 | const sequelize = new Sequelize({
+         |                   ^
+      62 |   dialect: 'postgres',
+      63 |   host: process.env.DB_HOST || 'localhost',
+      64 |   port: Number(process.env.DB_PORT) || 5432,
+
+      at Reflect.getMetadata (node_modules/reflect-metadata/Reflect.js:367:23)
+      at getModelName (node_modules/sequelize-typescript/dist/model/shared/model-service.js:21:20)
+      at node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:62:64
+          at Array.map (<anonymous>)
+      at Sequelize.defineModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:61:23)
+      at Sequelize.addModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:37:36)
+      at new Sequelize (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:20:22)
+      at Object.<anonymous> (src/config/database.ts:61:19)
+      at Object.<anonymous> (src/services/auth.service.ts:4:1)
+      at Object.<anonymous> (src/middlewares/auth.middleware.ts:9:1)
+      at Object.<anonymous> (src/routes/google-chat.routes.ts:3:1)
+      at src/__tests__/google-chat.test.ts:525:17
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:525:17)
+
+FAIL src/__tests__/google-calendar.test.ts (141.945 s)
+  ● google-calendar.routes - route structure › should export a router
+
+    TypeError:
+
+      59 | import { WorkzenWebhookEvent } from '../models/workzen-webhook-event.model';
+      60 |
+    > 61 | const sequelize = new Sequelize({
+         |                   ^
+      62 |   dialect: 'postgres',
+      63 |   host: process.env.DB_HOST || 'localhost',
+      64 |   port: Number(process.env.DB_PORT) || 5432,
+
+      at Reflect.getMetadata (node_modules/reflect-metadata/Reflect.js:367:23)
+      at getModelName (node_modules/sequelize-typescript/dist/model/shared/model-service.js:21:20)
+      at node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:62:64
+          at Array.map (<anonymous>)
+      at Sequelize.defineModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:61:23)
+      at Sequelize.addModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:37:36)
+      at new Sequelize (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:20:22)
+      at Object.<anonymous> (src/config/database.ts:61:19)
+      at Object.<anonymous> (src/services/auth.service.ts:4:1)
+      at Object.<anonymous> (src/middlewares/auth.middleware.ts:9:1)
+      at Object.<anonymous> (src/routes/google-calendar.routes.ts:3:1)
+      at src/__tests__/google-calendar.test.ts:437:17
+      at Object.<anonymous> (src/__tests__/google-calendar.test.ts:437:17)
+
+A worker process has failed to exit gracefully and has been force exited. This is likely caused by tests leaking due to improper teardown. Try running with --detectOpenHandles to find leaks. Active timers can also cause this, ensure that .unref() was called on them.
+Test Suites: 3 failed, 3 total
+Tests:       4 failed, 233 passed, 237 total
+Snapshots:   0 total
+Time:        456.671 s
+Ran all test suites matching src/__tests__/google-chat.test.ts|src/__tests__/google-calendar.test.ts|src/__tests__/google-drive-phase3b.test.ts.
