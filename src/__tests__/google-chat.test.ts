@@ -522,6 +522,10 @@ describe('google-chat.controller - route exports', () => {
 
 describe('google-chat.routes - route structure', () => {
   it('should export a router', async () => {
+    // resetModules clears imports, but the service tests' model mock factories still need to be removed.
+    jest.dontMock('../models/user-google-chat-credential.model');
+    jest.dontMock('../models/organization-chat-space.model');
+    jest.dontMock('../models/organization.model');
     const mod = await import('../routes/google-chat.routes');
     expect(mod.default).toBeDefined();
   });

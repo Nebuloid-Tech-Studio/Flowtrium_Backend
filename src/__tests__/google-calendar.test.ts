@@ -434,6 +434,8 @@ describe('google-calendar.controller - route exports', () => {
 
 describe('google-calendar.routes - route structure', () => {
   it('should export a router', async () => {
+    // The real auth dependency registers models with Sequelize; a preceding service test mocked this model.
+    jest.dontMock('../models/user-google-calendar-credential.model');
     const mod = await import('../routes/google-calendar.routes');
     expect(mod.default).toBeDefined();
   });

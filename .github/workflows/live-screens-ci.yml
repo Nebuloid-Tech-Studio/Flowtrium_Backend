@@ -50,6 +50,9 @@ jobs:
           exec > >(tee "$RUNNER_TEMP/build.log") 2>&1
           npm run build
       - name: Tests (the whole existing suite plus the live-screen contract tests)
+        env:
+          JWT_ACCESS_SECRET: ci-test-access-secret-not-a-real-secret
+          JWT_REFRESH_SECRET: ci-test-refresh-secret-not-a-real-secret
         run: |
           exec > >(tee "$RUNNER_TEMP/tests.log") 2>&1
           npx jest --ci --maxWorkers=2
@@ -154,6 +157,8 @@ jobs:
       - name: Live-screen integration tests (real routes, services and models; WorkZen is faked)
         env:
           WORKZEN_LIVE_DB_TESTS: '1'
+          JWT_ACCESS_SECRET: ci-test-access-secret-not-a-real-secret
+          JWT_REFRESH_SECRET: ci-test-refresh-secret-not-a-real-secret
         run: |
           exec > >(tee "$RUNNER_TEMP/live-db-tests.log") 2>&1
           npx jest --ci --runInBand -c jest.live-db.config.js src/__tests__/workzen-live.db.test.ts
@@ -213,7 +218,7 @@ jobs:
       matrix:
         include:
           - label: base-33dcbe7
-            ref: 33dcbe7
+            ref: 33dcbe759741d9337d12c256e738f493ce49eded
           - label: this-branch
             ref: ${{ github.sha }}
     defaults:
@@ -231,6 +236,9 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Run the three Google suites
+        env:
+          JWT_ACCESS_SECRET: ci-test-access-secret-not-a-real-secret
+          JWT_REFRESH_SECRET: ci-test-refresh-secret-not-a-real-secret
         run: |
           npx jest --ci --maxWorkers=2 \
             src/__tests__/google-chat.test.ts \

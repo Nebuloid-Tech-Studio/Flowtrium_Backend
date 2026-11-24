@@ -1737,6 +1737,17 @@ describe('Phase 3E - Drive folder hierarchy', () => {
   });
 
   describe('Phase 3E - Download preview support', () => {
+    beforeEach(() => {
+      // Downloads do not integrate designs. Keep that controller dependency from loading Sequelize with mocked models.
+      jest.doMock('../services/task-integration.service', () => ({
+        integrateSubtaskDesign: jest.fn(),
+      }));
+    });
+
+    afterEach(() => {
+      jest.dontMock('../services/task-integration.service');
+    });
+
     function captureResponse() {
       const res: any = {
         status: jest.fn().mockReturnThis(),
