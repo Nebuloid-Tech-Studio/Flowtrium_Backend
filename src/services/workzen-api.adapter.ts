@@ -21,6 +21,11 @@ export const WORKZEN_PATHS = {
   holidays: '/integration/v1/holidays',
   corrections: '/integration/v1/corrections',
   webhooks: '/integration/v1/webhooks',
+  // Live screens (scope screens:live). Contract: WorkZen feature/flowtrium-live-screens @ 5007799.
+  viewerLinkRequests: '/integration/v1/viewer-links/requests',
+  viewerLinkUsers: '/integration/v1/viewer-links/users',
+  liveEmployees: '/integration/v1/screen-live/employees',
+  liveSessions: '/integration/v1/screen-live/sessions',
 } as const;
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -572,4 +577,265 @@ export async function deleteWebhookSubscription(accessToken: string, subscriptio
   if (!res.ok && res.status !== 404) {
     throw classifyWorkzenError(res.status, await readJson(res), parseRetryAfter(res.headers.get('retry-after')));
   }
+}
+
+// ---- Live screens (scope screens:live) ----
+//
+// Shapes below are the contract in WorkZen's INTEGRATION_LIVE_SCREENS.md. Responses are validated and
+// copied field by field, so nothing unexpected from WorkZen reaches a caller. Tickets, PKCE verifiers
+// and approval URLs pass through unchanged and are never logged here.
+//
+// Retry policy: only idempotent calls retry transient failures (reads, revoking a link, stopping a
+// session). Creating or completing a link, starting a session and issuing a ticket never retry, because
+// the first attempt may already have taken effect and a ticket is single-use.
+
+export interface WorkzenViewerLinkRequest {
+  requestId: string;
+  approvalUrl: string;
+  expiresAt: string;
+}
+
+export interface WorkzenViewerLinkView {
+  id: string;
+  externalUserId: string;
+  externalUserLabel: string;
+  status: string;
+  linkedAt: string;
+  revokedAt: string | null;
+  workzenUser: { id: string; name: string } | null;
+}
+
+export interface WorkzenLiveEmployee {
+  externalEmployeeId: string;
+  displayName: string | null;
+  availability: string;
+}
+
+export interface WorkzenLiveSession {
+  id: string;
+  status: string;
+  externalEmployeeId: string | null;
+  startedAt: string;
+  expiresAt: string;
+  endedAt: string | null;
+  terminationReason: string | null;
+  indicator: { required: boolean; confirmed: boolean; confirmedAt: string | null };
+}
+
+export interface WorkzenLiveTicket {
+  ticket: string;
+  expiresAt: string;
+  websocketPath: string;
+  viewerId: string;
+}
+
+type Json = Record<string, unknown>;
+
+function isObject(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function requireData(json: unknown, status: number | null = null): Json {
+  const data = isObject(json) ? json.data : null;
+  if (!isObject(data)) throw new WorkzenApiError('INVALID_RESPONSE', status);
+  return data;
+}
+
+async function sendJson(
+  method: 'POST' | 'DELETE',
+  path: string,
+  accessToken: string,
+  body: unknown,
+  retry: boolean,
+): Promise<unknown> {
+  const config = getWorkzenOAuthConfig();
+  const res = await sendRequest(
+    `${config.apiBaseUrl}${path}`,
+    {
+      method,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json',
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    },
+    retry,
+  );
+  if (!res.ok) throw classifyWorkzenError(res.status, await readJson(res), parseRetryAfter(res.headers.get('retry-after')));
+  const json = await readJson(res);
+  if (json === null) throw new WorkzenApiError('INVALID_RESPONSE', res.status);
+  return json;
+}
+
+function toViewerLinkView(raw: unknown): WorkzenViewerLinkView {
+  if (!isObject(raw)) throw new WorkzenApiError('INVALID_RESPONSE');
+  const id = asString(raw.id);
+  const externalUserId = asString(raw.externalUserId);
+  const status = asString(raw.status);
+  const linkedAt = asString(raw.linkedAt);
+  if (!id || !externalUserId || !status || !linkedAt) throw new WorkzenApiError('INVALID_RESPONSE');
+  const user = isObject(raw.workzenUser) && asString(raw.workzenUser.id)
+    ? { id: String(raw.workzenUser.id), name: asNullableString(raw.workzenUser.name) ?? '' }
+    : null;
+  return {
+    id,
+    externalUserId,
+    externalUserLabel: asNullableString(raw.externalUserLabel) ?? '',
+    status,
+    linkedAt,
+    revokedAt: asNullableString(raw.revokedAt),
+    workzenUser: user,
+  };
+}
+
+function toLiveSession(raw: unknown): WorkzenLiveSession {
+  if (!isObject(raw)) throw new WorkzenApiError('INVALID_RESPONSE');
+  const id = asString(raw.id);
+  const status = asString(raw.status);
+  const startedAt = asString(raw.startedAt);
+  const expiresAt = asString(raw.expiresAt);
+  const indicator = raw.indicator;
+  if (!id || !status || !startedAt || !expiresAt || !isObject(indicator) || typeof indicator.confirmed !== 'boolean') {
+    throw new WorkzenApiError('INVALID_RESPONSE');
+  }
+  return {
+    id,
+    status,
+    externalEmployeeId: asNullableString(raw.externalEmployeeId),
+    startedAt,
+    expiresAt,
+    endedAt: asNullableString(raw.endedAt),
+    terminationReason: asNullableString(raw.terminationReason),
+    indicator: {
+      required: indicator.required !== false,
+      confirmed: indicator.confirmed,
+      confirmedAt: asNullableString(indicator.confirmedAt),
+    },
+  };
+}
+
+/** Asks WorkZen for a one-time approval link for this Flowtrium Owner. The URL is returned exactly as received. */
+export async function createViewerLinkRequest(
+  accessToken: string,
+  body: { externalUserId: string; externalUserLabel: string; externalOrganizationLabel: string; codeChallenge: string },
+): Promise<WorkzenViewerLinkRequest> {
+  const json = await sendJson('POST', WORKZEN_PATHS.viewerLinkRequests, accessToken, body, false);
+  const data = requireData(json);
+  const requestId = asString(data.requestId);
+  const approvalUrl = asString(data.approvalUrl);
+  const expiresAt = asString(data.expiresAt);
+  if (!requestId || !approvalUrl || !expiresAt) throw new WorkzenApiError('INVALID_RESPONSE');
+  try {
+    const parsed = new URL(approvalUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error('scheme');
+  } catch {
+    throw new WorkzenApiError('INVALID_RESPONSE');
+  }
+  return { requestId, approvalUrl, expiresAt };
+}
+
+export async function completeViewerLinkRequest(
+  accessToken: string,
+  requestId: string,
+  codeVerifier: string,
+): Promise<WorkzenViewerLinkView> {
+  const json = await sendJson(
+    'POST',
+    `${WORKZEN_PATHS.viewerLinkRequests}/${encodeURIComponent(requestId)}/complete`,
+    accessToken,
+    { codeVerifier },
+    false,
+  );
+  return toViewerLinkView(requireData(json));
+}
+
+export async function fetchViewerLinkStatus(
+  accessToken: string,
+  externalUserId: string,
+): Promise<{ linked: boolean; link: WorkzenViewerLinkView | null }> {
+  const json = await getJson<unknown>(`${WORKZEN_PATHS.viewerLinkUsers}/${encodeURIComponent(externalUserId)}`, accessToken, {});
+  const data = requireData(json);
+  if (typeof data.linked !== 'boolean') throw new WorkzenApiError('INVALID_RESPONSE');
+  return { linked: data.linked, link: data.link ? toViewerLinkView(data.link) : null };
+}
+
+/** Withdraws the link at WorkZen, which also ends every live session started through it. Idempotent. */
+export async function revokeViewerLink(accessToken: string, externalUserId: string): Promise<{ revoked: boolean }> {
+  const json = await sendJson('DELETE', `${WORKZEN_PATHS.viewerLinkUsers}/${encodeURIComponent(externalUserId)}`, accessToken, undefined, true);
+  const data = requireData(json);
+  return { revoked: data.revoked === true };
+}
+
+export async function fetchLiveEmployees(accessToken: string, externalUserId: string): Promise<WorkzenLiveEmployee[]> {
+  const json = await getJson<unknown>(WORKZEN_PATHS.liveEmployees, accessToken, { externalUserId });
+  const data = isObject(json) ? json.data : null;
+  if (!Array.isArray(data)) throw new WorkzenApiError('INVALID_RESPONSE');
+  const rows: WorkzenLiveEmployee[] = [];
+  for (const item of data) {
+    if (!isObject(item)) throw new WorkzenApiError('INVALID_RESPONSE');
+    const externalEmployeeId = asString(item.externalEmployeeId);
+    const availability = asString(item.availability);
+    if (!externalEmployeeId || !availability) throw new WorkzenApiError('INVALID_RESPONSE');
+    rows.push({ externalEmployeeId, displayName: asNullableString(item.displayName), availability });
+  }
+  return rows;
+}
+
+export async function startLiveSession(
+  accessToken: string,
+  body: { externalUserId: string; externalEmployeeId: string },
+): Promise<{ session: WorkzenLiveSession; reused: boolean }> {
+  const json = await sendJson('POST', WORKZEN_PATHS.liveSessions, accessToken, body, false);
+  const data = requireData(json);
+  return { session: toLiveSession(data.session), reused: data.reused === true };
+}
+
+export async function fetchLiveSession(accessToken: string, sessionId: string, externalUserId: string): Promise<WorkzenLiveSession> {
+  const json = await getJson<unknown>(`${WORKZEN_PATHS.liveSessions}/${encodeURIComponent(sessionId)}`, accessToken, { externalUserId });
+  return toLiveSession(requireData(json));
+}
+
+/** Single-use, about 60 seconds. WorkZen refuses it until the employee's indicator is confirmed. */
+export async function issueLiveTicket(accessToken: string, sessionId: string, externalUserId: string): Promise<WorkzenLiveTicket> {
+  const json = await sendJson(
+    'POST',
+    `${WORKZEN_PATHS.liveSessions}/${encodeURIComponent(sessionId)}/viewer-tickets`,
+    accessToken,
+    { externalUserId },
+    false,
+  );
+  const data = requireData(json);
+  const ticket = asString(data.ticket);
+  const expiresAt = asString(data.expiresAt);
+  const websocketPath = asString(data.websocketPath);
+  const viewerId = asString(data.viewerId);
+  if (!ticket || !expiresAt || !websocketPath || !viewerId || !websocketPath.startsWith('/')) {
+    throw new WorkzenApiError('INVALID_RESPONSE');
+  }
+  return { ticket, expiresAt, websocketPath, viewerId };
+}
+
+export async function stopLiveSession(
+  accessToken: string,
+  sessionId: string,
+  externalUserId: string,
+): Promise<{ session: WorkzenLiveSession; stopped: boolean }> {
+  const json = await sendJson(
+    'POST',
+    `${WORKZEN_PATHS.liveSessions}/${encodeURIComponent(sessionId)}/stop`,
+    accessToken,
+    { externalUserId },
+    true,
+  );
+  const data = requireData(json);
+  return { session: toLiveSession(data.session), stopped: data.stopped === true };
 }

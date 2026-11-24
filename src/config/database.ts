@@ -57,6 +57,8 @@ import { WorkzenOAuthState } from '../models/workzen-oauth-state.model';
 import { WorkzenEmployeeMapping } from '../models/workzen-employee-mapping.model';
 import { WorkzenWebhookSubscription } from '../models/workzen-webhook-subscription.model';
 import { WorkzenWebhookEvent } from '../models/workzen-webhook-event.model';
+import { WorkzenViewerLink } from '../models/workzen-viewer-link.model';
+import { WorkzenLiveSession } from '../models/workzen-live-session.model';
 
 const sequelize = new Sequelize({
   dialect: 'postgres',
@@ -65,7 +67,7 @@ const sequelize = new Sequelize({
   database: process.env.DB_NAME || 'flowtrium',
   username: process.env.DB_USER || 'postgres',
   password: process.env.DB_PASSWORD || 'postgres',
-  models: [WorkzenConnection, WorkzenOAuthState, WorkzenEmployeeMapping, WorkzenWebhookSubscription, WorkzenWebhookEvent, DeviceAgent, AttendanceSession, AttendanceBreak, ProjectCoManager, ProjectDeletionRequest, TaskIntegration, OrganizationRolePermission, UserPermissionOverride, User, Project, AccessRequest, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department, ProjectTemplate, ProjectTemplateTask, ProjectStatus, OrganizationApprovalWorkflow,            OrganizationProjectDefault, TaskStatus, Task,
+  models: [WorkzenConnection, WorkzenViewerLink, WorkzenLiveSession, WorkzenOAuthState, WorkzenEmployeeMapping, WorkzenWebhookSubscription, WorkzenWebhookEvent, DeviceAgent, AttendanceSession, AttendanceBreak, ProjectCoManager, ProjectDeletionRequest, TaskIntegration, OrganizationRolePermission, UserPermissionOverride, User, Project, AccessRequest, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department, ProjectTemplate, ProjectTemplateTask, ProjectStatus, OrganizationApprovalWorkflow,            OrganizationProjectDefault, TaskStatus, Task,
            ProjectMember, TaskMember, TaskComment, TaskAttachment, TaskActivityLog,
            TaskDeliverable, TaskDeliverableVersion, DeliverableVersionAnnotation, OrganizationIntegration, OrganizationChatSpace, UserGoogleChatCredential, UserGoogleCalendarCredential, AdminAuditLog, OrganizationEntitlement, OrganizationUpgradeRequest, Invitation, ChatDirectConversation, ChatSpace, ChatSpaceInvite, ChatRead, Notification, ProjectMilestone, ActivityEvent, UserCapacity, UserPreference, ProjectAttachment, ProjectFileFolder],
   logging: process.env.NODE_ENV === 'development' ? console.log : false,

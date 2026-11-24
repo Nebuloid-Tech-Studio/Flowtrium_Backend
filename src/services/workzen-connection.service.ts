@@ -42,6 +42,8 @@ export class WorkzenFlowError extends Error {
     public readonly reason: WorkzenFlowReason,
     public readonly requestId: string | null = null,
     public readonly retryAfterMs: number | null = null,
+    /** WorkZen's own error code, kept so live screens can give a precise safe message. Never shown raw. */
+    public readonly workzenCode: string | null = null,
   ) {
     super(reason);
     this.name = 'WorkzenFlowError';
@@ -88,7 +90,7 @@ async function discardTokens(tokens: adapter.WorkzenTokenSet): Promise<void> {
 }
 
 /** Starts the authorisation. The Flowtrium organization is bound into the request and the stored state. */
-export async function startConnection(userId: number, orgId: string): Promise<string> {
+export async function startConnection(userId: number, orgId: string, scopeOverride?: string): Promise<string> {
   if (!isWorkzenOAuthConfigured()) throw new WorkzenFlowError('not_configured');
   const config = getWorkzenOAuthConfig();
 
@@ -104,7 +106,7 @@ export async function startConnection(userId: number, orgId: string): Promise<st
     expiresAt: new Date(Date.now() + STATE_TTL_MS),
   });
 
-  return buildAuthorizeUrl(config, state, challenge, orgId);
+  return buildAuthorizeUrl(config, state, challenge, orgId, scopeOverride);
 }
 
 /** Consumes a state in one UPDATE, so a replayed or duplicated callback finds nothing to consume. */
@@ -350,15 +352,15 @@ export async function getValidAccessToken(orgId: string): Promise<string> {
 function mapDataFailure(err: unknown): WorkzenFlowError {
   if (!(err instanceof WorkzenApiError)) return new WorkzenFlowError('provider_error');
   switch (err.kind) {
-    case 'INSUFFICIENT_SCOPE': return new WorkzenFlowError('insufficient_scope', err.requestId);
-    case 'EMPLOYEE_NOT_MAPPED': return new WorkzenFlowError('employee_not_mapped', err.requestId);
-    case 'RATE_LIMITED': return new WorkzenFlowError('rate_limited', err.requestId, err.retryAfterMs);
+    case 'INSUFFICIENT_SCOPE': return new WorkzenFlowError('insufficient_scope', err.requestId, null, err.workzenCode);
+    case 'EMPLOYEE_NOT_MAPPED': return new WorkzenFlowError('employee_not_mapped', err.requestId, null, err.workzenCode);
+    case 'RATE_LIMITED': return new WorkzenFlowError('rate_limited', err.requestId, err.retryAfterMs, err.workzenCode);
     case 'NETWORK':
     case 'TIMEOUT':
     case 'HTTP_ERROR':
-    case 'INVALID_RESPONSE': return new WorkzenFlowError('provider_unavailable', err.requestId);
-    case 'INVALID_CLIENT': return new WorkzenFlowError('client_rejected', err.requestId);
-    default: return new WorkzenFlowError('provider_error', err.requestId);
+    case 'INVALID_RESPONSE': return new WorkzenFlowError('provider_unavailable', err.requestId, null, err.workzenCode);
+    case 'INVALID_CLIENT': return new WorkzenFlowError('client_rejected', err.requestId, null, err.workzenCode);
+    default: return new WorkzenFlowError('provider_error', err.requestId, null, err.workzenCode);
   }
 }
 
@@ -405,6 +407,16 @@ export async function withWorkzenAccess<T>(orgId: string, call: (accessToken: st
 export async function disconnectConnection(orgId: string): Promise<void> {
   const row = await WorkzenConnection.findOne({ where: { organizationId: orgId } });
   if (!row || row.status === WorkzenConnectionStatus.DISCONNECTED) throw new WorkzenFlowError('not_connected');
+
+  // Live screens end first, while the credentials still work: links are withdrawn and sessions stopped at WorkZen.
+  // Never blocks the disconnect. Anything that cannot be delivered is finished locally, because WorkZen ends
+  // sessions itself when the connection is revoked a moment later. Dynamic import: that service imports this one.
+  try {
+    const { endLiveScreensForOrganization } = await import('./workzen-live.service');
+    await endLiveScreensForOrganization(orgId, 'WORKZEN_DISCONNECTED');
+  } catch {
+    console.warn('[WorkZen] live screens could not be wound down before disconnecting');
+  }
 
   if (row.encryptedCredentials) {
     let credentials = readCredentials(row);

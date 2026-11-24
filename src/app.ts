@@ -67,6 +67,8 @@ async function start(): Promise<void> {
     startDeletionJob();
     const { startReminderJob } = await import('./jobs/reminder.job');
     startReminderJob();
+    const { startWorkzenLiveScreensJob } = await import('./jobs/workzen-live-screens.job');
+    startWorkzenLiveScreensJob();
 
     console.log('Models synchronized');
 

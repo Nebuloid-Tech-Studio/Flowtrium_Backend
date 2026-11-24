@@ -30,6 +30,7 @@ export function buildAuthorizeUrl(
   state: string,
   codeChallenge: string,
   externalOrganizationId: string,
+  scopeOverride?: string,
 ): string {
   const url = new URL(config.authorizeUrl);
   url.searchParams.set('response_type', 'code');
@@ -39,6 +40,7 @@ export function buildAuthorizeUrl(
   url.searchParams.set('code_challenge', codeChallenge);
   url.searchParams.set('code_challenge_method', 'S256');
   url.searchParams.set('external_organization_id', externalOrganizationId);
-  if (config.scopes) url.searchParams.set('scope', config.scopes);
+  const scopes = scopeOverride ?? config.scopes;
+  if (scopes) url.searchParams.set('scope', scopes);
   return url.toString();
 }

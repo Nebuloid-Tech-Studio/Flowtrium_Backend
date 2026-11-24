@@ -1,0 +1,200 @@
+name: Live screens CI
+
+# Verification for the WorkZen live-screens integration. It runs on the feature branch, on pull requests, or by hand,
+# and it deploys nothing. Heavy work (TypeScript, Jest, PostgreSQL) happens here, not on a developer laptop.
+#
+# Every step copies its output to a log in $RUNNER_TEMP. When a job fails, the last step turns the interesting lines
+# of those logs into one annotation per log, so the reason for a failure is visible on the run page.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/workzen-live-screens
+  pull_request:
+
+# contents: write is used only by the "Publish results" step, which pushes a small text summary of the job to a throwaway
+# ci-results/* branch so the result can be read without access to the private job logs. It never touches other branches.
+permissions:
+  contents: write
+
+concurrency:
+  group: live-screens-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ANNOTATE_PATTERN: 'error TS|FAIL|AssertionError|Error:|ERROR|expected|Expected|Received|Cannot find|TypeError|ReferenceError|SyntaxError|✕|✗|×|relation .* does not exist|violates|column .* does not exist|npm ERR!'
+
+jobs:
+  backend:
+    name: Backend (typecheck, build, unit and contract tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      NODE_OPTIONS: --max-old-space-size=3072
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        run: |
+          exec > >(tee "$RUNNER_TEMP/typecheck.log") 2>&1
+          npm run typecheck
+      - name: Build
+        run: |
+          exec > >(tee "$RUNNER_TEMP/build.log") 2>&1
+          npm run build
+      - name: Tests (the whole existing suite plus the live-screen contract tests)
+        run: |
+          exec > >(tee "$RUNNER_TEMP/tests.log") 2>&1
+          npx jest --ci
+      - name: Report test counts
+        if: always()
+        run: |
+          for f in "$RUNNER_TEMP"/tests.log; do
+            [ -f "$f" ] || continue
+            c=$( (sed 's/\x1b\[[0-9;]*m//g' "$f" | grep -E "^(Test Suites|Tests):" || true) | tr '\n' ';')
+            echo "::notice title=jest counts::$c"
+          done
+      - name: Publish results
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          GH_PUSH_TOKEN: ${{ github.token }}
+        run: |
+          out="$RUNNER_TEMP/results"; mkdir -p "$out"
+          {
+            echo "job=${GITHUB_JOB} status=${JOB_STATUS} sha=${GITHUB_SHA} run=${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
+          } > "$out/summary.txt"
+          for f in "$RUNNER_TEMP"/*.log; do
+            [ -f "$f" ] || continue
+            clean=$(sed 's/\[[0-9;]*m//g; s///g' "$f")
+            { echo "=== $(basename "$f")"; echo "$clean" | grep -E "^(Test Suites|Tests|Snapshots|Time):" || true; } >> "$out/summary.txt"
+            echo "$clean" | grep -nE "$ANNOTATE_PATTERN" | head -150 | cut -c1-300 > "$out/$(basename "$f" .log).failures.txt" || true
+            echo "$clean" | tail -n 120 | cut -c1-300 > "$out/$(basename "$f" .log).tail.txt"
+          done
+          cd "$out"
+          git init -q . && git config user.name "ci-results" && git config user.email "ci-results@users.noreply.github.com"
+          git add -A && git commit -q -m "CI results for ${GITHUB_SHA::7} (${GITHUB_JOB})"
+          git push -q "https://x-access-token:${GH_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/ci-results/${GITHUB_SHA::7}-${GITHUB_JOB}-${GITHUB_RUN_ATTEMPT}" || echo "could not publish results"
+
+      - name: Annotate failures
+        if: failure()
+        run: |
+          for f in "$RUNNER_TEMP"/*.log; do
+            [ -f "$f" ] || continue
+            body=$( (grep -E "$ANNOTATE_PATTERN" "$f" || true) | head -70 | cut -c1-400 | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{printf "%s%%0A", $0}')
+            [ -n "$body" ] && echo "::error title=$(basename "$f" .log)::$body"
+          done
+          exit 0
+
+  database:
+    name: PostgreSQL (migration and live-screen integration tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    defaults:
+      run:
+        shell: bash
+    env:
+      PGPASSWORD: postgres
+      DB_HOST: localhost
+      DB_PORT: '5432'
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      NODE_OPTIONS: --max-old-space-size=3072
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+
+      - name: Migration - applies cleanly, twice, with the expected constraints
+        run: |
+          exec > >(tee "$RUNNER_TEMP/migration.log") 2>&1
+          psql -h localhost -U postgres -d postgres -c 'CREATE DATABASE live_migration'
+          for pass in 1 2; do
+            psql -h localhost -U postgres -d live_migration -v ON_ERROR_STOP=1 -f migrations/add-workzen-live-screens.sql
+          done
+          Q() { psql -h localhost -U postgres -d live_migration -At -v ON_ERROR_STOP=1 -c "$1"; }
+          expect() { if [ "$1" != "$2" ]; then echo "FAIL: $3 (got '$1', want '$2')"; exit 1; fi; echo "ok: $3"; }
+          expect "$(Q "select count(*) from information_schema.tables where table_name in ('workzen_viewer_links','workzen_live_sessions')")" 2 "both tables exist"
+          expect "$(Q "select count(*) from pg_indexes where indexname = 'workzen_viewer_links_open_unique' and indexdef like '%UNIQUE%' and indexdef like '%REVOKING%'")" 1 "one open link per owner and connection"
+          expect "$(Q "select count(*) from pg_indexes where indexname = 'workzen_live_sessions_remote_unique' and indexdef like '%UNIQUE%'")" 1 "one local row per WorkZen session"
+          expect "$(Q "select count(*) from pg_constraint where conname in ('workzen_viewer_links_status_check','workzen_live_sessions_status_check') and convalidated")" 2 "status checks validated"
+          # An open link is unique per owner and connection, but a revoked one does not block a new link.
+          psql -h localhost -U postgres -d live_migration -v ON_ERROR_STOP=1 -c "
+            INSERT INTO workzen_viewer_links (\"organizationId\",\"connectionId\",\"userId\",\"status\") VALUES (gen_random_uuid(), '00000000-0000-0000-0000-000000000001', 7, 'REVOKED');
+            INSERT INTO workzen_viewer_links (\"organizationId\",\"connectionId\",\"userId\",\"status\") VALUES (gen_random_uuid(), '00000000-0000-0000-0000-000000000001', 7, 'ACTIVE');"
+          if psql -h localhost -U postgres -d live_migration -v ON_ERROR_STOP=1 -c "INSERT INTO workzen_viewer_links (\"organizationId\",\"connectionId\",\"userId\",\"status\") VALUES (gen_random_uuid(), '00000000-0000-0000-0000-000000000001', 7, 'PENDING')" 2>/dev/null; then
+            echo "FAIL: a second open link was accepted"; exit 1
+          fi
+          echo "ok: a second open link is refused"
+
+      - name: Live-screen integration tests (real routes, services and models; WorkZen is faked)
+        env:
+          WORKZEN_LIVE_DB_TESTS: '1'
+        run: |
+          exec > >(tee "$RUNNER_TEMP/live-db-tests.log") 2>&1
+          npx jest --ci --runInBand src/__tests__/workzen-live.db.test.ts
+
+      - name: Report test counts
+        if: always()
+        run: |
+          f="$RUNNER_TEMP/live-db-tests.log"
+          if [ -f "$f" ]; then
+            c=$( (sed 's/\x1b\[[0-9;]*m//g' "$f" | grep -E "^(Test Suites|Tests):" || true) | tr '\n' ';')
+            echo "::notice title=live db counts::$c"
+          fi
+
+      - name: Publish results
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          GH_PUSH_TOKEN: ${{ github.token }}
+        run: |
+          out="$RUNNER_TEMP/results"; mkdir -p "$out"
+          {
+            echo "job=${GITHUB_JOB} status=${JOB_STATUS} sha=${GITHUB_SHA} run=${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
+          } > "$out/summary.txt"
+          for f in "$RUNNER_TEMP"/*.log; do
+            [ -f "$f" ] || continue
+            clean=$(sed 's/\[[0-9;]*m//g; s///g' "$f")
+            { echo "=== $(basename "$f")"; echo "$clean" | grep -E "^(Test Suites|Tests|Snapshots|Time):" || true; } >> "$out/summary.txt"
+            echo "$clean" | grep -nE "$ANNOTATE_PATTERN" | head -150 | cut -c1-300 > "$out/$(basename "$f" .log).failures.txt" || true
+            echo "$clean" | tail -n 120 | cut -c1-300 > "$out/$(basename "$f" .log).tail.txt"
+          done
+          cd "$out"
+          git init -q . && git config user.name "ci-results" && git config user.email "ci-results@users.noreply.github.com"
+          git add -A && git commit -q -m "CI results for ${GITHUB_SHA::7} (${GITHUB_JOB})"
+          git push -q "https://x-access-token:${GH_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/ci-results/${GITHUB_SHA::7}-${GITHUB_JOB}-${GITHUB_RUN_ATTEMPT}" || echo "could not publish results"
+
+      - name: Annotate failures
+        if: failure()
+        run: |
+          for f in "$RUNNER_TEMP"/*.log; do
+            [ -f "$f" ] || continue
+            body=$( (grep -E "$ANNOTATE_PATTERN" "$f" || true) | head -70 | cut -c1-400 | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{printf "%s%%0A", $0}')
+            [ -n "$body" ] && echo "::error title=$(basename "$f" .log)::$body"
+          done
+          exit 0

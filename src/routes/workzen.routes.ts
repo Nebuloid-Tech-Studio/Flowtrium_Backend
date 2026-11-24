@@ -8,6 +8,7 @@ import { requireWorkzenLicense } from '../middlewares/entitlement.middleware';
 import { requireTrackingAccess } from '../middlewares/tracking-access.middleware';
 import { requirePermission } from '../middlewares/permission.middleware';
 import { Role } from '../types';
+import liveScreensRouter from './workzen-live.routes';
 
 // Mounted at /organization/workzen, ahead of /organization (which authenticates every request).
 //
@@ -53,6 +54,9 @@ router.get('/attendance/status', authenticate, authorize(Role.OWNER), requireTra
 router.get('/attendance/sessions', authenticate, authorize(Role.OWNER), requireWorkzenLicense, workzenData.attendanceSessions);
 router.get('/attendance/summary', authenticate, authorize(Role.OWNER), requireWorkzenLicense, workzenData.attendanceSummary);
 router.get('/attendance/idle', authenticate, authorize(Role.OWNER), requireTrackingAccess, workzenData.attendanceIdle);
+
+// Live screens: Owner-only, behind WORKZEN_LIVE_SCREENS_ENABLED and effective Tracking access. See workzen-live.routes.ts.
+router.use('/live-screens', liveScreensRouter);
 
 // Separate mount for WorkZen's server-to-server deliveries. Authenticated by signature, not by a user.
 // The connection id in the path selects the secret. The raw body is kept by app.ts for this prefix.
