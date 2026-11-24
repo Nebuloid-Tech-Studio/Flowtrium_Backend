@@ -73,7 +73,7 @@ jobs:
           } > "$out/summary.txt"
           for f in "$RUNNER_TEMP"/*.log; do
             [ -f "$f" ] || continue
-            clean=$(sed 's/\[[0-9;]*m//g; s///g' "$f")
+            clean=$(sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$f")
             { echo "=== $(basename "$f")"; echo "$clean" | grep -E "^(Test Suites|Tests|Snapshots|Time):" || true; } >> "$out/summary.txt"
             echo "$clean" | grep -nE "$ANNOTATE_PATTERN" | head -150 | cut -c1-300 > "$out/$(basename "$f" .log).failures.txt" || true
             echo "$clean" | tail -n 120 | cut -c1-300 > "$out/$(basename "$f" .log).tail.txt"
@@ -179,7 +179,7 @@ jobs:
           } > "$out/summary.txt"
           for f in "$RUNNER_TEMP"/*.log; do
             [ -f "$f" ] || continue
-            clean=$(sed 's/\[[0-9;]*m//g; s///g' "$f")
+            clean=$(sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$f")
             { echo "=== $(basename "$f")"; echo "$clean" | grep -E "^(Test Suites|Tests|Snapshots|Time):" || true; } >> "$out/summary.txt"
             echo "$clean" | grep -nE "$ANNOTATE_PATTERN" | head -150 | cut -c1-300 > "$out/$(basename "$f" .log).failures.txt" || true
             echo "$clean" | tail -n 120 | cut -c1-300 > "$out/$(basename "$f" .log).tail.txt"
