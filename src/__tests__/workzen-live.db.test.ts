@@ -38,6 +38,13 @@ class FakeWorkzen {
   down = false;
   failWith: { status: number; code: string } | null = null;
   employees: Array<{ externalEmployeeId: string; displayName: string; availability: string }> = [];
+  /**
+   * WorkZen's own employee mappings, per access token (one token = one connection). WorkZen is the authority on who is
+   * mapped; Flowtrium's local workzen_employee_mappings table is never written in production.
+   */
+  mappings: Array<{ token: string; externalEmployeeId: string; status: string }> = [];
+  /** Fails only the employees (mapping) endpoint. */
+  employeesFailWith: { status: number; code: string } | null = null;
   indicatorConfirmed = false;
   startedAtOverride: string | null = null;
   verifiers: string[] = [];
@@ -69,6 +76,8 @@ class FakeWorkzen {
     this.down = false;
     this.failWith = null;
     this.employees = [];
+    this.mappings = [];
+    this.employeesFailWith = null;
     this.indicatorConfirmed = false;
     this.startedAtOverride = null;
     this.verifiers = [];
@@ -76,6 +85,19 @@ class FakeWorkzen {
     this.links.clear();
     this.requests.clear();
     this.sessions.clear();
+  }
+
+  /** Sets (or replaces) a mapping at WorkZen for the connection behind this access token. */
+  map(token: string, externalEmployeeId: number | string, status = 'ACTIVE'): void {
+    const key = String(externalEmployeeId);
+    this.mappings = this.mappings.filter((m) => !(m.token === token && m.externalEmployeeId === key));
+    this.mappings.push({ token, externalEmployeeId: key, status });
+  }
+
+  /** Removes a mapping at WorkZen entirely. */
+  unmap(token: string, externalEmployeeId: number | string): void {
+    const key = String(externalEmployeeId);
+    this.mappings = this.mappings.filter((m) => !(m.token === token && m.externalEmployeeId === key));
   }
 
   approveLatest(): void {
@@ -106,7 +128,7 @@ class FakeWorkzen {
 
     if (p === '/integrations/oauth/revoke') return jsonResponse({ data: { revoked: true } });
     if (!token || !['at-A', 'at-B'].includes(token)) return workzenError(401, 'INTEGRATION_TOKEN_INVALID');
-    if (this.failWith && p.startsWith('/integration/v1/')) return workzenError(this.failWith.status, this.failWith.code);
+    if (this.failWith && p.startsWith('/integration/v1/') && p !== '/integration/v1/employees') return workzenError(this.failWith.status, this.failWith.code);
 
     const userParam = url.searchParams.get('externalUserId');
     const bodyUser = (body as { externalUserId?: string } | null)?.externalUserId ?? null;
@@ -159,6 +181,32 @@ class FakeWorkzen {
         for (const s of this.sessions.values()) if (s.owner === user && s.token === token) s.status = 'ENDED';
         return jsonResponse({ data: { revoked: had } });
       }
+    }
+
+    // WorkZen's employee mappings, scoped to the connection behind the token, paged like the real endpoint (max 100).
+    if (method === 'GET' && p === '/integration/v1/employees') {
+      if (this.employeesFailWith) return workzenError(this.employeesFailWith.status, this.employeesFailWith.code);
+      const page = Math.max(1, Number(url.searchParams.get('page') ?? 1));
+      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') ?? 20)));
+      const only = url.searchParams.get('externalEmployeeId');
+      const rows = this.mappings.filter((m) => m.token === token && (only === null || m.externalEmployeeId === only));
+      const at = new Date().toISOString();
+      return jsonResponse({
+        data: rows.slice((page - 1) * limit, page * limit).map((m) => ({
+          id: `map-${m.token}-${m.externalEmployeeId}`,
+          connectionId: `wz-conn-${m.token}`,
+          externalEmployeeId: m.externalEmployeeId,
+          externalEmployeeEmail: null,
+          status: m.status,
+          matchMethod: 'MANUAL',
+          conflictReason: null,
+          employee: { id: `wz-emp-${m.externalEmployeeId}`, name: 'Employee', email: 'employee@workzen.example.test' },
+          resolvedAt: at,
+          createdAt: at,
+          updatedAt: at,
+        })),
+        meta: { page, limit, total: rows.length, totalPages: Math.max(1, Math.ceil(rows.length / limit)) },
+      });
     }
 
     if (method === 'GET' && p === '/integration/v1/screen-live/employees') {
@@ -275,8 +323,9 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
     });
   }
 
-  async function confirm(orgId: string, connectionId: string, userId: number) {
-    await M.WorkzenEmployeeMapping.create({ organizationId: orgId, connectionId, userId, workzenEmployeeId: `wz-emp-${userId}`, status: 'CONFIRMED', method: 'MANUAL', confirmedAt: new Date() });
+  /** Maps a Flowtrium user at WorkZen (the authority) for the connection behind that access token. Nothing local. */
+  function mapAtWorkzen(access: string, userId: number, status = 'ACTIVE') {
+    fake.map(access, userId, status);
   }
 
   async function setEntitlement(orgId: string, status: 'ENABLED' | 'DISABLED') {
@@ -419,6 +468,7 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
 
     await M.WorkzenLiveSession.destroy({ where: {} });
     await M.WorkzenViewerLink.destroy({ where: {} });
+    // The local table stays empty: production never writes it, and mapping must not depend on it.
     await M.WorkzenEmployeeMapping.destroy({ where: {} });
     await M.User.update({ roleId: ownerRoleId, status: 'ACTIVE' }, { where: { id: [ids.ownerA, ids.owner2A, ids.ownerB] } });
     await setEntitlement(orgA, 'ENABLED');
@@ -427,8 +477,8 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
     await setLiveEntitlement(orgB, 'ENABLED');
     connectionA = await seedConnection(orgA, 'at-A');
     connectionB = await seedConnection(orgB, 'at-B');
-    await confirm(orgA, connectionA.id, ids.mappedA);
-    await confirm(orgB, connectionB.id, ids.mappedB);
+    mapAtWorkzen('at-A', ids.mappedA);
+    mapAtWorkzen('at-B', ids.mappedB);
     fake.employees = [
       { externalEmployeeId: String(ids.mappedA), displayName: 'Asha', availability: 'AVAILABLE' },
       { externalEmployeeId: String(ids.unmappedA), displayName: 'Unmapped', availability: 'AVAILABLE' },
@@ -686,9 +736,9 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
       expect(row!.startedAt.getTime()).toBeLessThanOrEqual(after);
     });
 
-    it('lists only people of this organization with a CONFIRMED mapping, whatever WorkZen returns', async () => {
+    it('lists only people of this organization with an ACTIVE WorkZen mapping, whatever the live list returns', async () => {
       await linkOwner();
-      await M.WorkzenEmployeeMapping.create({ organizationId: orgA, connectionId: connectionA.id, userId: ids.unmappedA, workzenEmployeeId: 'wz-pending', status: 'SUGGESTED' });
+      mapAtWorkzen('at-A', ids.unmappedA, 'PENDING');
       const response = await api('/employees', tokens.ownerA);
       expect(response.status).toBe(200);
       expect(response.body.data.items).toEqual([{ employeeId: ids.mappedA, displayName: 'mappedA Test', availability: 'AVAILABLE' }]);
@@ -875,16 +925,16 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
       expect((await api(`/sessions/${id}/ticket`, tokens.ownerA, 'POST', {})).body.code).toBe('LINK_REQUIRED');
     });
 
-    it('stops a session whose employee mapping is no longer confirmed, and one that has expired', async () => {
+    it('stops a session whose WorkZen mapping is no longer ACTIVE, and one that has expired', async () => {
       const id = await activeSession();
-      await M.WorkzenEmployeeMapping.update({ status: 'NEEDS_REVIEW' }, { where: { userId: ids.mappedA } });
+      mapAtWorkzen('at-A', ids.mappedA, 'REVOKED');
       await service.runLiveScreensMaintenance();
       const row = (await M.WorkzenLiveSession.findByPk(id))!;
       expect(row.status).toBe('ENDED');
       expect(row.endReason).toBe('EMPLOYEE_NOT_ELIGIBLE');
       expect(fake.callsTo('POST', '/stop')).toHaveLength(1);
 
-      await M.WorkzenEmployeeMapping.update({ status: 'CONFIRMED' }, { where: { userId: ids.mappedA } });
+      mapAtWorkzen('at-A', ids.mappedA, 'ACTIVE');
       const second = (await startFor(ids.mappedA)).body.data.session.id as string;
       await M.WorkzenLiveSession.update({ expiresAt: new Date(Date.now() - 1000) }, { where: { id: second } });
       await service.runLiveScreensMaintenance();
@@ -1017,6 +1067,126 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
       const row = await linkRow();
       expect(row.status).toBe('EXPIRED');
       expect(row.encryptedVerifier).toBeNull();
+    });
+  });
+
+  // ---------------------------------------------------------------------------------------------------------------
+  describe('WorkZen employee mappings (production scenario: remote ACTIVE, local table empty)', () => {
+    it('lists the employees WorkZen maps as ACTIVE even though the local mapping table is empty', async () => {
+      await linkOwner();
+      expect(await M.WorkzenEmployeeMapping.count({ where: { organizationId: orgA } })).toBe(0);
+      const response = await api('/employees', tokens.ownerA);
+      expect(response.status).toBe(200);
+      expect(response.body.data.items).toEqual([{ employeeId: ids.mappedA, displayName: 'mappedA Test', availability: 'AVAILABLE' }]);
+    });
+
+    it('starts a session for an employee WorkZen maps as ACTIVE, with no local mapping row', async () => {
+      await linkOwner();
+      expect(await M.WorkzenEmployeeMapping.count({ where: { organizationId: orgA } })).toBe(0);
+      const started = await startFor(ids.mappedA);
+      expect(started.status).toBe(201);
+      expect(started.body.data.session).toMatchObject({ status: 'ACTIVE', employee: { id: ids.mappedA } });
+      expect(fake.callsTo('POST', '/screen-live/sessions')).toHaveLength(1);
+    });
+
+    it('keeps an employee listed with APP_UPDATE_REQUIRED instead of dropping them when the desktop agent is old', async () => {
+      await linkOwner();
+      fake.employees = fake.employees.map((e) =>
+        e.externalEmployeeId === String(ids.mappedA) ? { ...e, availability: 'APP_UPDATE_REQUIRED' } : e,
+      );
+      const response = await api('/employees', tokens.ownerA);
+      expect(response.status).toBe(200);
+      expect(response.body.data.items).toEqual([{ employeeId: ids.mappedA, displayName: 'mappedA Test', availability: 'APP_UPDATE_REQUIRED' }]);
+    });
+
+    it('does not list or start an employee whose WorkZen mapping is not ACTIVE', async () => {
+      await linkOwner();
+      mapAtWorkzen('at-A', ids.mappedA, 'PENDING');
+      expect((await api('/employees', tokens.ownerA)).body.data.items).toEqual([]);
+      expect((await startFor(ids.mappedA)).body.code).toBe('EMPLOYEE_NOT_AVAILABLE');
+      expect(fake.callsTo('POST', '/screen-live/sessions')).toHaveLength(0);
+    });
+
+    it('finds an employee on a later page of WorkZen mappings', async () => {
+      await linkOwner();
+      // 130 other mappings fill the first two pages (100 per page), pushing the real employee onto page 2.
+      for (let i = 0; i < 130; i += 1) mapAtWorkzen('at-A', 500_000 + i);
+      mapAtWorkzen('at-A', ids.mappedA);
+      const response = await api('/employees', tokens.ownerA);
+      expect(response.body.data.items.map((i: { employeeId: number }) => i.employeeId)).toEqual([ids.mappedA]);
+    });
+
+    it('removes an employee from the list and blocks new sessions once the mapping is removed at WorkZen', async () => {
+      await linkOwner();
+      expect((await api('/employees', tokens.ownerA)).body.data.items).toHaveLength(1);
+      fake.unmap('at-A', ids.mappedA);
+      expect((await api('/employees', tokens.ownerA)).body.data.items).toEqual([]);
+      expect((await startFor(ids.mappedA)).body.code).toBe('EMPLOYEE_NOT_AVAILABLE');
+    });
+
+    it('stops a running session when its mapping is removed at WorkZen', async () => {
+      await linkOwner();
+      const id = (await startFor(ids.mappedA)).body.data.session.id as string;
+      fake.unmap('at-A', ids.mappedA);
+      await service.runLiveScreensMaintenance();
+      const row = (await M.WorkzenLiveSession.findByPk(id))!;
+      expect(row.status).toBe('ENDED');
+      expect(row.endReason).toBe('EMPLOYEE_NOT_ELIGIBLE');
+      expect(fake.callsTo('POST', '/stop')).toHaveLength(1);
+    });
+
+    it('does not stop a running session on a WorkZen outage while checking the mapping', async () => {
+      await linkOwner();
+      const id = (await startFor(ids.mappedA)).body.data.session.id as string;
+      fake.employeesFailWith = { status: 500, code: 'INTERNAL' };
+      await service.runLiveScreensMaintenance();
+      expect((await M.WorkzenLiveSession.findByPk(id))!.status).toBe('ACTIVE');
+      expect(fake.callsTo('POST', '/stop')).toHaveLength(0);
+    });
+
+    it('lists nobody, rather than everybody, when WorkZen cannot return the mappings', async () => {
+      await linkOwner();
+      fake.employeesFailWith = { status: 500, code: 'INTERNAL' };
+      const response = await api('/employees', tokens.ownerA);
+      expect(response.status).toBe(502);
+      expect(response.body.code).toBe('WORKZEN_ERROR');
+      expect(fake.callsTo('POST', '/screen-live/sessions')).toHaveLength(0);
+    });
+
+    it("never lists or starts another organization's employee, even when WorkZen maps them under this connection", async () => {
+      await linkOwner();
+      // A Tenant B employee id appears in Tenant A's connection mappings. The local organization check must still refuse it.
+      mapAtWorkzen('at-A', ids.mappedB);
+      fake.employees = [...fake.employees, { externalEmployeeId: String(ids.mappedB), displayName: 'Other tenant', availability: 'AVAILABLE' }];
+      expect((await api('/employees', tokens.ownerA)).body.data.items.map((i: { employeeId: number }) => i.employeeId)).toEqual([ids.mappedA]);
+      expect((await startFor(ids.mappedB)).body.code).toBe('EMPLOYEE_NOT_AVAILABLE');
+      expect(fake.callsTo('POST', '/screen-live/sessions')).toHaveLength(0);
+    });
+
+    it("keeps tenants separate: Tenant B's Owner sees only Tenant B's mapped employees", async () => {
+      await linkOwner(tokens.ownerB);
+      const response = await api('/employees', tokens.ownerB);
+      expect(response.body.data.items).toEqual([{ employeeId: ids.mappedB, displayName: 'mappedB Test', availability: 'AVAILABLE' }]);
+    });
+
+    it("does not let Tenant A's Owner start a session through Tenant B's connection", async () => {
+      await linkOwner();
+      // Tenant B's connection maps Tenant A's employee. Tenant A's token is at-A, so only at-A's mappings are consulted.
+      mapAtWorkzen('at-B', ids.mappedA);
+      fake.unmap('at-A', ids.mappedA);
+      expect((await startFor(ids.mappedA)).body.code).toBe('EMPLOYEE_NOT_AVAILABLE');
+      expect(fake.callsTo('POST', '/screen-live/sessions')).toHaveLength(0);
+    });
+
+    it('revokes the session when the Owner link is withdrawn, even though the mapping is still ACTIVE', async () => {
+      await linkOwner();
+      const id = (await startFor(ids.mappedA)).body.data.session.id as string;
+      const withdrawn = await api('/link', tokens.ownerA, 'DELETE');
+      expect(withdrawn.status).toBe(200);
+      expect((await M.WorkzenLiveSession.findByPk(id))!.status).toBe('STOPPING');
+      expect((await api(`/sessions/${id}/ticket`, tokens.ownerA, 'POST', {})).body.code).toBe('REVOCATION_PENDING');
+      await service.runLiveScreensMaintenance();
+      expect((await M.WorkzenLiveSession.findByPk(id))!.status).toBe('ENDED');
     });
   });
 

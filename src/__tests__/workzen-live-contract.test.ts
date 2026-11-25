@@ -182,6 +182,22 @@ describe('WorkZen live-screen contract', () => {
     await expect(adapter.fetchLiveEmployees(TOKEN, '7')).rejects.toMatchObject({ kind: 'INVALID_RESPONSE' });
   });
 
+  it('reads WorkZen employee mappings with page, limit and the exact external id, which is what live screens relies on', async () => {
+    const fetchMock = mockFetch(
+      json({ data: [{ externalEmployeeId: '42', status: 'ACTIVE' }], meta: { page: 1, limit: 100, total: 1, totalPages: 1 } }),
+      json({ data: [] }),
+    );
+    const adapter = await import('../services/workzen-api.adapter');
+    const page = await adapter.fetchEmployees(TOKEN, { page: 1, limit: 100, externalEmployeeId: '42' });
+    expect(page.data[0]).toMatchObject({ externalEmployeeId: '42', status: 'ACTIVE' });
+    const url = new URL(callAt(fetchMock)[0]);
+    expect(url.pathname).toBe('/api/v1/integration/v1/employees');
+    expect(url.searchParams.get('page')).toBe('1');
+    expect(url.searchParams.get('limit')).toBe('100');
+    expect(url.searchParams.get('externalEmployeeId')).toBe('42');
+    expect(sentHeaders(callAt(fetchMock))).toMatchObject({ Authorization: `Bearer ${TOKEN}` });
+  });
+
   it('starts a session with only the two documented fields', async () => {
     const fetchMock = mockFetch(json({ data: { session: sessionBody(), reused: false, delivery: { agentOnline: true, delivered: true } } }, 201));
     const adapter = await import('../services/workzen-api.adapter');

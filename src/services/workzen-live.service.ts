@@ -3,7 +3,6 @@ import sequelize from '../config/database';
 import { getWorkzenOAuthConfig, isWorkzenOAuthConfigured } from '../config/workzen.config';
 import { LIVE_SCREENS_SCOPE, isLiveScreensEnabled } from '../config/workzen-live.config';
 import { WorkzenConnection, WorkzenConnectionStatus } from '../models/workzen-connection.model';
-import { WorkzenEmployeeMapping, WorkzenMappingStatus } from '../models/workzen-employee-mapping.model';
 import { WorkzenViewerLink, WorkzenViewerLinkStatus as LinkStatus } from '../models/workzen-viewer-link.model';
 import { WorkzenLiveSession, WorkzenLiveSessionStatus as SessionStatus } from '../models/workzen-live-session.model';
 import { User } from '../models/user.model';
@@ -30,7 +29,11 @@ import { withLiveScreensGrant } from './live-screens-entitlement.service';
  * Trust rules
  *  - The Owner identity sent to WorkZen (externalUserId) is the authenticated Flowtrium user id. Nothing about the
  *    Owner, the organization or a session comes from the request body or query except a Flowtrium employee id, which
- *    is checked against this organization and a CONFIRMED mapping before WorkZen is called.
+ *    is checked against this organization and an ACTIVE WorkZen employee mapping before WorkZen is called.
+ *  - Employee mappings come from WorkZen, the authority (the same rule attendance uses): an employee is mapped when
+ *    WorkZen reports an ACTIVE mapping whose externalEmployeeId is exactly that Flowtrium user id, looked up with this
+ *    organization's own connection token. The local workzen_employee_mappings table is not consulted: nothing in
+ *    Flowtrium writes it, so relying on it hid every employee in production.
  *  - The PKCE verifier is created here, stored encrypted and used once. The approval URL is returned untouched.
  *  - Tickets, verifiers, tokens and approval URLs are never logged and never stored (tickets are not stored at all).
  *
@@ -72,6 +75,52 @@ async function remote<T>(orgId: string, call: (accessToken: string) => Promise<T
   } catch (err) {
     throw toLiveScreensError(err) ?? err;
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Employee mappings (WorkZen is the authority)
+
+/** WorkZen's page-size ceiling for the employees endpoint, the same one Flowtrium's employee list uses. */
+const MAPPING_PAGE_SIZE = 100;
+/** A hard stop on paging, so a misbehaving response can never loop forever (100 pages = 10,000 employees). */
+const MAPPING_MAX_PAGES = 100;
+
+/** The Flowtrium user id an external employee id stands for, or null. Only the exact canonical form counts. */
+function toEmployeeUserId(externalEmployeeId: string): number | null {
+  if (!/^[1-9][0-9]{0,9}$/.test(externalEmployeeId)) return null;
+  const id = Number(externalEmployeeId);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+/**
+ * Every Flowtrium user id that WorkZen reports as ACTIVELY mapped for this organization's connection. The access token
+ * belongs to this organization's one connection, so WorkZen only ever answers for that connection. A failed call is
+ * passed on as a LiveScreensError: nobody is listed rather than everybody.
+ */
+async function activeMappedUserIds(orgId: string): Promise<Set<number>> {
+  const mapped = new Set<number>();
+  for (let page = 1; page <= MAPPING_MAX_PAGES; page += 1) {
+    const result = await remote(orgId, (token) => adapter.fetchEmployees(token, { page, limit: MAPPING_PAGE_SIZE }));
+    const rows = Array.isArray(result?.data) ? result.data : [];
+    for (const row of rows) {
+      if (row?.status !== 'ACTIVE' || typeof row.externalEmployeeId !== 'string') continue;
+      const id = toEmployeeUserId(row.externalEmployeeId);
+      if (id !== null) mapped.add(id);
+    }
+    const totalPages = Number(result?.meta?.totalPages);
+    if (rows.length === 0 || !Number.isFinite(totalPages) || page >= totalPages) break;
+  }
+  return mapped;
+}
+
+/** Whether WorkZen reports an ACTIVE mapping for exactly this Flowtrium user, through this organization's connection. */
+async function hasActiveMapping(orgId: string, employeeUserId: number): Promise<boolean> {
+  const externalEmployeeId = String(employeeUserId);
+  const result = await remote(orgId, (token) =>
+    adapter.fetchEmployees(token, { page: 1, limit: MAPPING_PAGE_SIZE, externalEmployeeId }),
+  );
+  const rows = Array.isArray(result?.data) ? result.data : [];
+  return rows.some((row) => row?.externalEmployeeId === externalEmployeeId && row.status === 'ACTIVE');
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -422,25 +471,23 @@ export interface LiveEmployee {
 }
 
 export async function listLiveEmployees(orgId: string, ownerUserId: number): Promise<LiveEmployee[]> {
-  const link = await requireActiveLink(orgId, ownerUserId);
+  await requireActiveLink(orgId, ownerUserId);
   const rows = await remote(orgId, (token) => adapter.fetchLiveEmployees(token, String(ownerUserId)));
 
-  // Only people who are in THIS organization and hold a CONFIRMED Flowtrium mapping can be named, whatever WorkZen lists.
-  const ids = rows.map((row) => Number(row.externalEmployeeId)).filter((id) => Number.isInteger(id) && id > 0);
+  // Only active people of THIS organization whom WorkZen reports as ACTIVELY mapped can be named, whatever the live list
+  // contains. Availability is passed through untouched, so an employee on an older desktop agent is still listed (as
+  // APP_UPDATE_REQUIRED) instead of disappearing.
+  const ids = rows.map((row) => toEmployeeUserId(row.externalEmployeeId)).filter((id): id is number => id !== null);
   if (ids.length === 0) return [];
-  const [users, mappings] = await Promise.all([
+  const [users, mapped] = await Promise.all([
     User.findAll({ where: { id: { [Op.in]: ids }, organizationId: orgId, status: 'ACTIVE' }, attributes: ['id', 'name'] }),
-    WorkzenEmployeeMapping.findAll({
-      where: { organizationId: orgId, connectionId: link.connectionId, status: WorkzenMappingStatus.CONFIRMED, userId: { [Op.in]: ids } },
-      attributes: ['userId'],
-    }),
+    activeMappedUserIds(orgId),
   ]);
   const names = new Map(users.map((user) => [user.id, user.name]));
-  const confirmed = new Set(mappings.map((mapping) => mapping.userId));
   const result: LiveEmployee[] = [];
   for (const row of rows) {
-    const id = Number(row.externalEmployeeId);
-    if (!names.has(id) || !confirmed.has(id)) continue;
+    const id = toEmployeeUserId(row.externalEmployeeId);
+    if (id === null || !names.has(id) || !mapped.has(id)) continue;
     result.push({ employeeId: id, displayName: names.get(id) ?? row.displayName ?? '', availability: row.availability });
   }
   return result;
@@ -490,14 +537,11 @@ export async function startLiveSession(orgId: string, ownerUserId: number, emplo
   const link = await requireActiveLink(orgId, ownerUserId);
   const connection = await requireUsableConnection(orgId);
 
+  // The employee must be an active member of THIS organization (checked locally first, so another tenant's id never
+  // reaches WorkZen) and actively mapped at WorkZen through this organization's connection.
   const employee = await User.findOne({ where: { id: employeeUserId, organizationId: orgId }, attributes: ['id', 'name', 'status'] });
-  const mapping = employee && employee.status === 'ACTIVE'
-    ? await WorkzenEmployeeMapping.findOne({
-        where: { organizationId: orgId, connectionId: connection.id, userId: employeeUserId, status: WorkzenMappingStatus.CONFIRMED },
-        attributes: ['id'],
-      })
-    : null;
-  if (!employee || !mapping) {
+  const mapped = employee && employee.status === 'ACTIVE' ? await hasActiveMapping(orgId, employeeUserId) : false;
+  if (!employee || !mapped) {
     throw new LiveScreensError('EMPLOYEE_NOT_AVAILABLE', 404, 'This employee is not available for live viewing.');
   }
 
@@ -634,16 +678,25 @@ async function ineligibilityReason(link: WorkzenViewerLink, enabled: boolean): P
   return null;
 }
 
-/** An ACTIVE session whose employee can no longer be viewed from Flowtrium's side is stopped. */
+/**
+ * An ACTIVE session whose employee can no longer be viewed from Flowtrium's side is stopped. A WorkZen answer that the
+ * mapping is no longer ACTIVE stops it; a WorkZen call that fails is thrown, so the pass leaves the session for the
+ * next check instead of guessing (WorkZen still enforces eligibility itself, and the link checks cover disconnection).
+ */
 async function sessionStillAllowed(session: WorkzenLiveSession): Promise<LiveRevokeReason | null> {
   if (session.expiresAt.getTime() <= Date.now()) return 'SESSION_EXPIRED';
   const employee = await User.findOne({ where: { id: session.employeeUserId, organizationId: session.organizationId }, attributes: ['id', 'status'] });
   if (!employee || employee.status !== 'ACTIVE') return 'EMPLOYEE_NOT_ELIGIBLE';
-  const mapping = await WorkzenEmployeeMapping.findOne({
-    where: { organizationId: session.organizationId, connectionId: session.connectionId, userId: session.employeeUserId, status: WorkzenMappingStatus.CONFIRMED },
-    attributes: ['id'],
+  // The session was started through this organization's connection. Only that connection may confirm its mapping: if the
+  // connection was replaced or disconnected, the session has no valid authority left and is stopped.
+  const connection = await WorkzenConnection.findOne({
+    where: { organizationId: session.organizationId },
+    attributes: ['id', 'status', 'encryptedCredentials'],
   });
-  return mapping ? null : 'EMPLOYEE_NOT_ELIGIBLE';
+  if (!connection || connection.id !== session.connectionId || connection.status !== WorkzenConnectionStatus.CONNECTED || !connection.encryptedCredentials) {
+    return 'EMPLOYEE_NOT_ELIGIBLE';
+  }
+  return (await hasActiveMapping(session.organizationId, session.employeeUserId)) ? null : 'EMPLOYEE_NOT_ELIGIBLE';
 }
 
 export async function runLiveScreensMaintenance(now = new Date()): Promise<MaintenanceSummary> {
