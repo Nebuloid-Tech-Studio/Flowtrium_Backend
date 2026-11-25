@@ -1,0 +1,7 @@
+job=database status=success sha=968c19a0293a3db8a29edac516e58e438b722921 run=45551114570.1
+=== live-db-tests.log
+Test Suites: 1 passed, 1 total
+Tests:       46 passed, 46 total
+Snapshots:   0 total
+Time:        34.506 s
+=== migration.log
