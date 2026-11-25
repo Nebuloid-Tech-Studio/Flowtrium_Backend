@@ -1,0 +1,150 @@
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"test.txt","mimeType":"text/plain","fileSize":100,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-test.txt","name":"test.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"root-flowtrium","fileName":"legacy.txt","mimeType":"text/plain","fileSize":50,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-legacy.txt","name":"legacy.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"test.txt","mimeType":"text/plain","fileSize":10,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-test.txt","name":"test.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"test.txt","mimeType":"text/plain","fileSize":10,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-test.txt","name":"test.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [AttachmentDownload] request received: {"taskId":"t-1","attachmentId":"a-1","isPreview":false,"userId":1,"orgId":"org-1"}
+
+      at download (src/controllers/task-attachment.controller.ts:83:13)
+
+    console.log
+      [AttachmentDownload] streaming drive file: {"mimeType":"image/png","fileName":"test.png","disposition":"attachment"}
+
+      at download (src/controllers/task-attachment.controller.ts:101:15)
+
+    console.log
+      [AttachmentDownload] request received: {"taskId":"t-1","attachmentId":"a-1","isPreview":true,"userId":1,"orgId":"org-1"}
+
+      at download (src/controllers/task-attachment.controller.ts:83:13)
+
+    console.log
+      [AttachmentDownload] streaming drive file: {"mimeType":"image/png","fileName":"test.png","disposition":"inline"}
+
+      at download (src/controllers/task-attachment.controller.ts:101:15)
+
+    console.log
+      [DeliverableDownload] request received: {"taskId":"t-1","deliverableId":"d-1","versionId":"v-1","isPreview":true,"userId":1,"orgId":"org-1"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:194:13)
+
+    console.log
+      [DeliverableDownload] streaming drive file: {"mimeType":"image/jpeg","fileName":"design.jpg","disposition":"inline"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:214:15)
+
+    console.log
+      [DeliverableDownload] request received: {"taskId":"t-1","deliverableId":"d-1","versionId":"v-1","isPreview":false,"userId":1,"orgId":"org-1"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:194:13)
+
+    console.log
+      [DeliverableDownload] streaming drive file: {"mimeType":"image/jpeg","fileName":"design.jpg","disposition":"attachment"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:214:15)
+
+    console.log
+      [AttachmentDownload] request received: {"taskId":"t-1","attachmentId":"a-1","isPreview":true,"userId":1,"orgId":"org-1"}
+
+      at download (src/controllers/task-attachment.controller.ts:83:13)
+
+    console.log
+      [AttachmentDownload] streaming drive file: {"mimeType":"image/webp","fileName":"photo.webp","disposition":"inline"}
+
+      at download (src/controllers/task-attachment.controller.ts:101:15)
+
+PASS src/__tests__/google-calendar.test.ts (88.068 s)
+PASS src/__tests__/google-chat.test.ts (470.963 s)
+  ● Console
+
+    console.error
+      [GoogleDrive] [GoogleChat] auto_join membership_create failed failed: {
+        "name": "Error",
+        "message": "You do not have permission to add members to this space."
+      }
+
+      49 | export function logGoogleApiError(operation: string, err: unknown): void {
+      50 |   const details = extractGaxiosDetails(err);
+    > 51 |   console.error(`[GoogleDrive] ${operation} failed:`, JSON.stringify(details, null, 2));
+         |           ^
+      52 | }
+      53 |
+      54 | function getOAuth2Client(): OAuth2Client {
+
+      at logGoogleApiError (src/services/google-drive.service.ts:51:11)
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:725:22)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:814:5)
+
+    console.error
+      [GoogleChat] auto_join context: {"orgId":"org-1","userId":1,"email":"employee@example.com","existingMemberUserId":2,"spaceId":"SPACE-1"}
+
+      724 |     const details = extractGaxiosDetails(err);
+      725 |     logGoogleApiError('[GoogleChat] auto_join membership_create failed', err);
+    > 726 |     console.error(
+          |             ^
+      727 |       `[GoogleChat] auto_join context: ${JSON.stringify({
+      728 |         orgId,
+      729 |         userId,
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:726:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:814:5)
+
+    console.error
+      [GoogleChat] auto_join skipped: {"orgId":"org-1","userId":1,"email":"employee@example.com","spaceId":"SPACE-1","reason":"Organization Google Chat space exists, but no connected organization member is available to add this user"}
+
+      712 |       reason: 'Organization Google Chat space exists, but no connected organization member is available to add this user',
+      713 |     };
+    > 714 |     console.error(
+          |             ^
+      715 |       `[GoogleChat] auto_join skipped: ${JSON.stringify(details)}`,
+      716 |     );
+      717 |     return { status: 'no_member_available', reason: details.reason };
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:714:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:917:5)
+
+A worker process has failed to exit gracefully and has been force exited. This is likely caused by tests leaking due to improper teardown. Try running with --detectOpenHandles to find leaks. Active timers can also cause this, ensure that .unref() was called on them.
+
+Test Suites: 3 passed, 3 total
+Tests:       237 passed, 237 total
+Snapshots:   0 total
+Time:        473.258 s
+Ran all test suites matching src/__tests__/google-chat.test.ts|src/__tests__/google-calendar.test.ts|src/__tests__/google-drive-phase3b.test.ts.
