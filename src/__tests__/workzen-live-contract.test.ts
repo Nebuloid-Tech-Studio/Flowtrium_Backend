@@ -299,14 +299,24 @@ describe('error mapping to safe frontend responses', () => {
     const adapter = await import('../services/workzen-api.adapter');
     const { toLiveScreensError } = await import('../services/workzen-live.errors');
 
-    const caught = await adapter.fetchLiveEmployees(TOKEN, '7').catch((err: unknown) => err);
-    const mapped = toLiveScreensError(caught);
+    jest.useFakeTimers();
+    try {
+      const pending = adapter.fetchLiveEmployees(TOKEN, '7').catch((err: unknown) => err);
+      // Exercise retries without spending the test timeout on real backoff delays.
+      await jest.runAllTimersAsync();
+      const caught = await pending;
+      const mapped = toLiveScreensError(caught);
 
-    expect(mapped).not.toBeNull();
-    expect(mapped?.code).toBe(liveCode);
-    expect(mapped?.status).toBe(liveStatus);
-    // WorkZen's own message text (which can hold names or emails) never reaches the frontend.
-    expect(mapped?.message).not.toMatch(/Priya|priya@|secret/);
+      expect(mapped).not.toBeNull();
+      expect(mapped?.code).toBe(liveCode);
+      expect(mapped?.status).toBe(liveStatus);
+      // WorkZen's own message text (which can hold names or emails) never reaches the frontend.
+      expect(mapped?.message).not.toMatch(/Priya|priya@|secret/);
+      expect(global.fetch).toHaveBeenCalledTimes(httpStatus === 429 ? 3 : 1);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('maps connection-level failures by reason, and leaves unrelated errors alone', async () => {
