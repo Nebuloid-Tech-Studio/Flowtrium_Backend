@@ -10,6 +10,7 @@ on:
   push:
     branches:
       - feature/workzen-live-screens
+      - fix/live-screens-remote-mappings
   pull_request:
 
 # contents: write is used only by the "Publish results" step, which pushes a small text summary of the job to a throwaway
