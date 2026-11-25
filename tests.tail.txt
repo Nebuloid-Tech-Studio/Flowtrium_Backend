@@ -1,0 +1,120 @@
+PASS src/__tests__/google-chat.test.ts (207.258 s)
+  ● Console
+
+    console.error
+      [GoogleDrive] [GoogleChat] auto_join membership_create failed failed: {
+        "name": "Error",
+        "message": "You do not have permission to add members to this space."
+      }
+
+      49 | export function logGoogleApiError(operation: string, err: unknown): void {
+      50 |   const details = extractGaxiosDetails(err);
+    > 51 |   console.error(`[GoogleDrive] ${operation} failed:`, JSON.stringify(details, null, 2));
+         |           ^
+      52 | }
+      53 |
+      54 | function getOAuth2Client(): OAuth2Client {
+
+      at logGoogleApiError (src/services/google-drive.service.ts:51:11)
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:725:22)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:814:5)
+
+    console.error
+      [GoogleChat] auto_join context: {"orgId":"org-1","userId":1,"email":"employee@example.com","existingMemberUserId":2,"spaceId":"SPACE-1"}
+
+      724 |     const details = extractGaxiosDetails(err);
+      725 |     logGoogleApiError('[GoogleChat] auto_join membership_create failed', err);
+    > 726 |     console.error(
+          |             ^
+      727 |       `[GoogleChat] auto_join context: ${JSON.stringify({
+      728 |         orgId,
+      729 |         userId,
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:726:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:814:5)
+
+    console.error
+      [GoogleChat] auto_join skipped: {"orgId":"org-1","userId":1,"email":"employee@example.com","spaceId":"SPACE-1","reason":"Organization Google Chat space exists, but no connected organization member is available to add this user"}
+
+      712 |       reason: 'Organization Google Chat space exists, but no connected organization member is available to add this user',
+      713 |     };
+    > 714 |     console.error(
+          |             ^
+      715 |       `[GoogleChat] auto_join skipped: ${JSON.stringify(details)}`,
+      716 |     );
+      717 |     return { status: 'no_member_available', reason: details.reason };
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:714:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:917:5)
+
+PASS src/__tests__/google-calendar.test.ts (95.205 s)
+PASS src/__tests__/workzen-adapter-contract.test.ts
+PASS src/__tests__/verification-guard.test.ts
+PASS src/__tests__/workzen-webhook.test.ts
+PASS src/__tests__/workzen-foundation.test.ts
+PASS src/__tests__/oauth-state.test.ts
+PASS src/__tests__/workzen-attendance.test.ts
+PASS src/__tests__/organization-chat-space.test.ts
+PASS src/__tests__/workzen-matching.test.ts
+PASS src/__tests__/crypto.test.ts
+PASS src/__tests__/attendance.test.ts
+FAIL src/__tests__/workzen-live-contract.test.ts (73.659 s)
+  ● Console
+
+    console.warn
+      A function to advance timers was called but the timers APIs are not replaced with fake timers. Call `jest.useFakeTimers()` in this test file or enable fake timers for all tests by setting 'fakeTimers': {'enableGlobally': true} in Jest configuration file.
+      Stack Trace:
+      
+            330 |       expect(mapped?.message).not.toMatch(/Priya|priya@|secret/);
+            331 |       expect(global.fetch).toHaveBeenCalledTimes(httpStatus === 429 ? 3 : 1);
+          > 332 |       expect(jest.getTimerCount()).toBe(0);
+                |                   ^
+            333 |     } finally {
+            334 |       jest.useRealTimers();
+            335 |     }
+      
+            Error: 
+            at FakeTimers._checkFakeTimers (node_modules/@jest/fake-timers/build/index.js:654:7)
+            at src/__tests__/workzen-live-contract.test.ts:332:19
+
+      330 |       expect(mapped?.message).not.toMatch(/Priya|priya@|secret/);
+      331 |       expect(global.fetch).toHaveBeenCalledTimes(httpStatus === 429 ? 3 : 1);
+    > 332 |       expect(jest.getTimerCount()).toBe(0);
+          |                   ^
+      333 |     } finally {
+      334 |       jest.useRealTimers();
+      335 |     }
+
+      at FakeTimers._checkFakeTimers (node_modules/@jest/fake-timers/build/index.js:652:28)
+      at src/__tests__/workzen-live-contract.test.ts:332:19
+
+  ● error mapping to safe frontend responses › HTTP 403 SCREEN_LIVE_ROLE_NOT_ALLOWED becomes POLICY_FORBIDS_VIEWING (403)
+
+    thrown: "Exceeded timeout of 5000 ms for a test.
+    Add a timeout value to this test to increase the timeout, if this is a long-running test. See https://jestjs.io/docs/api#testname-fn-timeout."
+
+      at _getError (node_modules/jest-circus/build/jestAdapterInit.js:1985:12)
+          at Array.map (<anonymous>)
+
+    Cause:
+        thrown: "Exceeded timeout of 5000 ms for a test.
+        Add a timeout value to this test to increase the timeout, if this is a long-running test. See https://jestjs.io/docs/api#testname-fn-timeout."
+
+          310 |   ];
+          311 |
+        > 312 |   it.each(table)('HTTP %i %s becomes %s (%i)', async (httpStatus, workzenCode, liveCode, liveStatus) => {
+              |                 ^
+          313 |     // A fresh response for every attempt: reads retry transient statuses (429), and a body can be read only once.
+          314 |     global.fetch = jest.fn(async () => json({ error: { code: workzenCode, message: 'Priya Sharma priya@example.test is secret' }, requestId: 'rid-1' }, httpStatus)) as unknown as typeof fetch;
+          315 |     const adapter = await import('../services/workzen-api.adapter');
+
+          at eachBind (node_modules/jest-each/build/index.js:54:13)
+          at src/__tests__/workzen-live-contract.test.ts:312:17
+          at Object.<anonymous> (src/__tests__/workzen-live-contract.test.ts:282:1)
+
+A worker process has failed to exit gracefully and has been force exited. This is likely caused by tests leaking due to improper teardown. Try running with --detectOpenHandles to find leaks. Active timers can also cause this, ensure that .unref() was called on them.
+Test Suites: 1 failed, 4 skipped, 13 passed, 14 of 18 total
+Tests:       1 failed, 91 skipped, 412 passed, 504 total
+Snapshots:   0 total
+Time:        354.749 s
+Ran all test suites.
