@@ -23,6 +23,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.restoreAllMocks();
   global.fetch = ORIGINAL_FETCH;
 });
 
@@ -185,17 +186,20 @@ describe('WorkZen live-screen contract', () => {
   it('reads WorkZen employee mappings with page, limit and the exact external id, which is what live screens relies on', async () => {
     const fetchMock = mockFetch(
       json({ data: [{ externalEmployeeId: '42', status: 'ACTIVE' }], meta: { page: 1, limit: 100, total: 1, totalPages: 1 } }),
-      json({ data: [] }),
+      json({ data: [], meta: { page: 1, limit: 100, total: 0, totalPages: 0 } }),
     );
     const adapter = await import('../services/workzen-api.adapter');
     const page = await adapter.fetchEmployees(TOKEN, { page: 1, limit: 100, externalEmployeeId: '42' });
     expect(page.data[0]).toMatchObject({ externalEmployeeId: '42', status: 'ACTIVE' });
+    expect(page.meta).toEqual({ page: 1, limit: 100, total: 1, totalPages: 1 });
     const url = new URL(callAt(fetchMock)[0]);
     expect(url.pathname).toBe('/api/v1/integration/v1/employees');
     expect(url.searchParams.get('page')).toBe('1');
     expect(url.searchParams.get('limit')).toBe('100');
     expect(url.searchParams.get('externalEmployeeId')).toBe('42');
     expect(sentHeaders(callAt(fetchMock))).toMatchObject({ Authorization: `Bearer ${TOKEN}` });
+    expect(await adapter.fetchEmployees(TOKEN, { page: 1, limit: 100, externalEmployeeId: 'missing' }))
+      .toEqual({ data: [], meta: { page: 1, limit: 100, total: 0, totalPages: 0 } });
   });
 
   it('starts a session with only the two documented fields', async () => {
@@ -311,27 +315,34 @@ describe('error mapping to safe frontend responses', () => {
 
   it.each(table)('HTTP %i %s becomes %s (%i)', async (httpStatus, workzenCode, liveCode, liveStatus) => {
     // A fresh response for every attempt: reads retry transient statuses (429), and a body can be read only once.
-    global.fetch = jest.fn(async () => json({ error: { code: workzenCode, message: 'Priya Sharma priya@example.test is secret' }, requestId: 'rid-1' }, httpStatus)) as unknown as typeof fetch;
+    // Retry-After: 0 exercises all retries with real timers, leaving Response.json's asynchronous body reads alone.
+    global.fetch = jest.fn(async () => json(
+      { error: { code: workzenCode, message: 'Priya Sharma priya@example.test is secret' }, requestId: 'rid-1' },
+      httpStatus,
+      { 'retry-after': '0' },
+    )) as unknown as typeof fetch;
     const adapter = await import('../services/workzen-api.adapter');
     const { toLiveScreensError } = await import('../services/workzen-live.errors');
+    const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+    const clearTimeoutSpy = jest.spyOn(global, 'clearTimeout');
 
-    jest.useFakeTimers();
-    try {
-      const pending = adapter.fetchLiveEmployees(TOKEN, '7').catch((err: unknown) => err);
-      // Exercise retries without spending the test timeout on real backoff delays.
-      await jest.runAllTimersAsync();
-      const caught = await pending;
-      const mapped = toLiveScreensError(caught);
+    const caught = await adapter.fetchLiveEmployees(TOKEN, '7').catch((err: unknown) => err);
+    const mapped = toLiveScreensError(caught);
 
-      expect(mapped).not.toBeNull();
-      expect(mapped?.code).toBe(liveCode);
-      expect(mapped?.status).toBe(liveStatus);
-      // WorkZen's own message text (which can hold names or emails) never reaches the frontend.
-      expect(mapped?.message).not.toMatch(/Priya|priya@|secret/);
-      expect(global.fetch).toHaveBeenCalledTimes(httpStatus === 429 ? 3 : 1);
-      expect(jest.getTimerCount()).toBe(0);
-    } finally {
-      jest.useRealTimers();
+    expect(mapped).not.toBeNull();
+    expect(mapped?.code).toBe(liveCode);
+    expect(mapped?.status).toBe(liveStatus);
+    // WorkZen's own message text (which can hold names or emails) never reaches the frontend.
+    expect(mapped?.message).not.toMatch(/Priya|priya@|secret/);
+    const attempts = httpStatus === 429 ? 3 : 1;
+    expect(global.fetch).toHaveBeenCalledTimes(attempts);
+    // Every attempt's abort timer must be cleared, so it cannot leak into the next table case.
+    const requestTimers = setTimeoutSpy.mock.calls.flatMap(([, delay], index) =>
+      delay === 10_000 ? [setTimeoutSpy.mock.results[index].value] : [],
+    );
+    expect(requestTimers).toHaveLength(attempts);
+    for (const timer of requestTimers) {
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(timer);
     }
   });
 

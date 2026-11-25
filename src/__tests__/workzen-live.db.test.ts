@@ -45,6 +45,7 @@ class FakeWorkzen {
   mappings: Array<{ token: string; externalEmployeeId: string; status: string }> = [];
   /** Fails only the employees (mapping) endpoint. */
   employeesFailWith: { status: number; code: string } | null = null;
+  stopFailWith: { status: number; code: string } | null = null;
   indicatorConfirmed = false;
   startedAtOverride: string | null = null;
   verifiers: string[] = [];
@@ -78,6 +79,7 @@ class FakeWorkzen {
     this.employees = [];
     this.mappings = [];
     this.employeesFailWith = null;
+    this.stopFailWith = null;
     this.indicatorConfirmed = false;
     this.startedAtOverride = null;
     this.verifiers = [];
@@ -205,7 +207,7 @@ class FakeWorkzen {
           createdAt: at,
           updatedAt: at,
         })),
-        meta: { page, limit, total: rows.length, totalPages: Math.max(1, Math.ceil(rows.length / limit)) },
+        meta: { page, limit, total: rows.length, totalPages: Math.ceil(rows.length / limit) },
       });
     }
 
@@ -238,6 +240,7 @@ class FakeWorkzen {
         return jsonResponse({ data: { ticket: TICKET, expiresAt: new Date(Date.now() + 60_000).toISOString(), websocketPath: '/api/v1/ws/screen-live', viewerId: 'viewer-1' } }, 201);
       }
       if (method === 'POST' && sessionPath[2] === 'stop') {
+        if (this.stopFailWith) return workzenError(this.stopFailWith.status, this.stopFailWith.code);
         const was = s.status === 'ACTIVE';
         s.status = 'ENDED';
         return jsonResponse({ data: { session: this.view(s), stopped: was } });
@@ -1109,7 +1112,7 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
 
     it('finds an employee on a later page of WorkZen mappings', async () => {
       await linkOwner();
-      // 130 other mappings fill the first two pages (100 per page), pushing the real employee onto page 2.
+      // 130 other mappings fill page 1 (100 per page), pushing the real employee onto page 2.
       for (let i = 0; i < 130; i += 1) mapAtWorkzen('at-A', 500_000 + i);
       mapAtWorkzen('at-A', ids.mappedA);
       const response = await api('/employees', tokens.ownerA);
@@ -1135,13 +1138,77 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
       expect(fake.callsTo('POST', '/stop')).toHaveLength(1);
     });
 
-    it('does not stop a running session on a WorkZen outage while checking the mapping', async () => {
+    it('tolerates a short mapping outage but lets the lease expire even when renewal remains reachable', async () => {
       await linkOwner();
       const id = (await startFor(ids.mappedA)).body.data.session.id as string;
+      const row = (await M.WorkzenLiveSession.findByPk(id))!;
+      // Only the mapping endpoint fails: renewal, reads, stops and tickets are still reachable.
       fake.employeesFailWith = { status: 500, code: 'INTERNAL' };
       await service.runLiveScreensMaintenance();
       expect((await M.WorkzenLiveSession.findByPk(id))!.status).toBe('ACTIVE');
       expect(fake.callsTo('POST', '/stop')).toHaveLength(0);
+      expect(fake.sessions.get(row.workzenSessionId)!.status).toBe('ACTIVE');
+
+      // Repeated passes must not extend the lease on an unverified mapping.
+      for (let i = 0; i < 3; i += 1) {
+        fake.advance(20_000);
+        await service.runLiveScreensMaintenance();
+      }
+      expect(fake.callsTo('POST', '/renew')).toHaveLength(0);
+      expect(fake.leaseLapsed(`at-A|${ids.ownerA}`)).toBe(true);
+      expect(fake.sessions.get(row.workzenSessionId)!.status).toBe('ENDED');
+      expect(fake.isLinked('at-A', String(ids.ownerA))).toBe(true);
+      fake.indicatorConfirmed = true;
+      const ticket = await api(`/sessions/${id}/ticket`, tokens.ownerA, 'POST', {});
+      expect(ticket.status).toBe(409);
+      expect(ticket.body.code).toBe('LINK_LAPSED');
+      expect(fake.callsTo('POST', '/viewer-tickets')).toHaveLength(0);
+
+      // Recovery renews the link, but cannot resurrect the session that WorkZen already ended.
+      fake.employeesFailWith = null;
+      await service.runLiveScreensMaintenance();
+      expect(fake.callsTo('POST', '/renew')).toHaveLength(1);
+      expect((await api(`/sessions/${id}`, tokens.ownerA)).body.data.session.status).toBe('ENDED');
+      const endedTicket = await api(`/sessions/${id}/ticket`, tokens.ownerA, 'POST', {});
+      expect(endedTicket.status).toBe(409);
+      expect(endedTicket.body.code).toBe('SESSION_ENDED');
+      expect(fake.callsTo('POST', '/viewer-tickets')).toHaveLength(0);
+    });
+
+    it('withholds renewal during a mapping outage even after a failed stop leaves the session STOPPING', async () => {
+      await linkOwner();
+      const id = (await startFor(ids.mappedA)).body.data.session.id as string;
+      const row = (await M.WorkzenLiveSession.findByPk(id))!;
+      fake.unmap('at-A', ids.mappedA);
+      fake.stopFailWith = { status: 500, code: 'INTERNAL' };
+      await service.runLiveScreensMaintenance();
+      expect((await M.WorkzenLiveSession.findByPk(id))!.status).toBe('STOPPING');
+      expect(fake.callsTo('POST', '/stop')).toHaveLength(1);
+      expect(fake.sessions.get(row.workzenSessionId)!.status).toBe('ACTIVE');
+      fake.indicatorConfirmed = true;
+      const ticket = await api(`/sessions/${id}/ticket`, tokens.ownerA, 'POST', {});
+      expect(ticket.status).toBe(409);
+      expect(ticket.body.code).toBe('SESSION_STOPPING');
+      expect(fake.callsTo('POST', '/viewer-tickets')).toHaveLength(0);
+
+      // Pending stops must still be checked when mapping reads fail on subsequent passes.
+      fake.employeesFailWith = { status: 500, code: 'INTERNAL' };
+      for (let i = 1; i <= 3; i += 1) {
+        fake.advance(20_000);
+        await service.runLiveScreensMaintenance(new Date(Date.now() + i * 20_000));
+      }
+      expect(fake.callsTo('POST', '/renew')).toHaveLength(0);
+      expect(fake.sessions.get(row.workzenSessionId)!.status).toBe('ENDED');
+
+      expect((await M.WorkzenLiveSession.findByPk(id))!.status).toBe('STOPPING');
+      // Once eligibility can be confirmed again, renewal allows delivery of the queued stop.
+      fake.employeesFailWith = null;
+      fake.stopFailWith = null;
+      mapAtWorkzen('at-A', ids.mappedA);
+      await service.runLiveScreensMaintenance(new Date(Date.now() + 80_000));
+      expect(fake.callsTo('POST', '/renew')).toHaveLength(1);
+      expect((await M.WorkzenLiveSession.findByPk(id))!).toMatchObject({ status: 'ENDED', endReason: 'EMPLOYEE_NOT_ELIGIBLE', nextStopAt: null });
+      expect(fake.sessions.get(row.workzenSessionId)!.status).toBe('ENDED');
     });
 
     it('lists nobody, rather than everybody, when WorkZen cannot return the mappings', async () => {
@@ -1149,7 +1216,12 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
       fake.employeesFailWith = { status: 500, code: 'INTERNAL' };
       const response = await api('/employees', tokens.ownerA);
       expect(response.status).toBe(502);
-      expect(response.body.code).toBe('WORKZEN_ERROR');
+      expect(response.body.code).toBe('WORKZEN_UNAVAILABLE');
+      expect(response.body.data).toBeUndefined();
+      expect(response.text).not.toContain(WORKZEN_MESSAGE);
+      const started = await startFor(ids.mappedA);
+      expect(started.status).toBe(502);
+      expect(started.body.code).toBe('WORKZEN_UNAVAILABLE');
       expect(fake.callsTo('POST', '/screen-live/sessions')).toHaveLength(0);
     });
 
@@ -1181,12 +1253,23 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
     it('revokes the session when the Owner link is withdrawn, even though the mapping is still ACTIVE', async () => {
       await linkOwner();
       const id = (await startFor(ids.mappedA)).body.data.session.id as string;
+      const row = (await M.WorkzenLiveSession.findByPk(id))!;
       const withdrawn = await api('/link', tokens.ownerA, 'DELETE');
       expect(withdrawn.status).toBe(200);
-      expect((await M.WorkzenLiveSession.findByPk(id))!.status).toBe('STOPPING');
-      expect((await api(`/sessions/${id}/ticket`, tokens.ownerA, 'POST', {})).body.code).toBe('REVOCATION_PENDING');
+      expect((await M.WorkzenLiveSession.findByPk(id))!).toMatchObject({ status: 'ENDED', endReason: 'OWNER_UNLINKED', nextStopAt: null });
+      expect((await M.WorkzenLiveSession.findByPk(id))!.endedAt).not.toBeNull();
+      expect((await M.WorkzenViewerLink.findByPk(row.viewerLinkId))!.status).toBe('REVOKED');
+      expect(fake.isLinked('at-A', String(ids.ownerA))).toBe(false);
+      expect(fake.sessions.get(row.workzenSessionId)!.status).toBe('ENDED');
+      expect(fake.callsTo('DELETE', '/viewer-links/users/')).toHaveLength(1);
+      fake.indicatorConfirmed = true;
+      const ticket = await api(`/sessions/${id}/ticket`, tokens.ownerA, 'POST', {});
+      expect(ticket.status).toBe(409);
+      expect(ticket.body.code).toBe('LINK_REQUIRED');
+      expect(fake.callsTo('POST', '/viewer-tickets')).toHaveLength(0);
       await service.runLiveScreensMaintenance();
       expect((await M.WorkzenLiveSession.findByPk(id))!.status).toBe('ENDED');
+      expect(fake.sessions.get(row.workzenSessionId)!.status).toBe('ENDED');
     });
   });
 

@@ -681,7 +681,8 @@ async function ineligibilityReason(link: WorkzenViewerLink, enabled: boolean): P
 /**
  * An ACTIVE session whose employee can no longer be viewed from Flowtrium's side is stopped. A WorkZen answer that the
  * mapping is no longer ACTIVE stops it; a WorkZen call that fails is thrown, so the pass leaves the session for the
- * next check instead of guessing (WorkZen still enforces eligibility itself, and the link checks cover disconnection).
+ * next check instead of guessing. Lease renewal also requires these checks to succeed, so a mapping outage cannot
+ * keep an existing stream alive indefinitely even when the renewal endpoint remains reachable.
  */
 async function sessionStillAllowed(session: WorkzenLiveSession): Promise<LiveRevokeReason | null> {
   if (session.expiresAt.getTime() <= Date.now()) return 'SESSION_EXPIRED';
@@ -721,6 +722,15 @@ export async function runLiveScreensMaintenance(now = new Date()): Promise<Maint
           await withLiveScreensGrant(link.organizationId, async () => {
             const current = await WorkzenViewerLink.findOne({ where: { id: link.id, status: LinkStatus.ACTIVE } });
             if (!current) return;
+            // WorkZen's stream revalidation does not recheck employee mappings. Vouch for the link only while every
+            // open session has current eligibility. Include pending stops so a failed stop cannot bypass this gate
+            // on the next pass. A failed mapping read throws before renewal, leaving remote lease expiry as backstop.
+            const openSessions = await WorkzenLiveSession.findAll({
+              where: { viewerLinkId: link.id, status: { [Op.in]: [SessionStatus.ACTIVE, SessionStatus.STOPPING] } },
+            });
+            for (const session of openSessions) {
+              if (await sessionStillAllowed(session)) return;
+            }
             await remote(link.organizationId, (token) => adapter.renewViewerLink(token, String(link.userId)));
             await current.update({ lastVerifiedAt: now });
           });
