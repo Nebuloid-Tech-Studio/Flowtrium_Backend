@@ -1,0 +1,10 @@
+9:FAIL src/__tests__/workzen-live.db.test.ts (34.652 s)
+70:      ✕ lists nobody, rather than everybody, when WorkZen cannot return the mappings (45 ms)
+74:      ✕ revokes the session when the Owner link is withdrawn, even though the mapping is still ACTIVE (100 ms)
+80:    expect(received).toBe(expected) // Object.is equality
+82:    Expected: "WORKZEN_ERROR"
+83:    Received: "WORKZEN_UNAVAILABLE"
+87:    > 1152 |       expect(response.body.code).toBe('WORKZEN_ERROR');
+97:    expect(received).toBe(expected) // Object.is equality
+99:    Expected: "STOPPING"
+100:    Received: "ENDED"
