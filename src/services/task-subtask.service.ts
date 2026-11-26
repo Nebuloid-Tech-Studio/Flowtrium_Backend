@@ -12,6 +12,7 @@ import { TaskAuthorizationService } from './task-authorization.service';
 import { TaskMember } from '../models/task-member.model';
 import { notifySubtaskAssigned } from './task-notifications.service';
 import { subtaskAssignmentChange } from './subtask-assignment-change';
+import { subtaskStatusEditAllowed } from './subtask-review-status';
 import * as taskReviewService from './task-review.service';
 import { canAssignTo, getAssignableUsers } from './user.service';
 import { Project } from '../models/project.model';
@@ -450,7 +451,16 @@ export async function updateSubtask(
       updates.statusId = willComplete
         ? (await getCompletedStatus(organizationId)).id
         : await resolveTaskStatus(organizationId);
-    } else if (data.statusId !== undefined) {
+    } else if (
+      data.statusId !== undefined &&
+      subtaskStatusEditAllowed({
+        currentStatusId: record.statusId,
+        currentStatusName: record.taskStatus?.name,
+        requestedStatusId: data.statusId,
+        completionRequested: false,
+      })
+    ) {
+      // A generic edit cannot move a subtask out of Under Review: review status belongs to the review actions.
       updates.statusId = data.statusId;
     }
 
