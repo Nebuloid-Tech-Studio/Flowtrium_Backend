@@ -9,6 +9,7 @@ import { AttachmentType, DeliverableApprovalState, Role, TaskActivityAction } fr
 import { BlockingDeliverableInfo } from '../utils/task-service-error';
 import { TaskAuthorizationService } from './task-authorization.service';
 import { createActivityLog, getAssignedStatus, getUnderReviewStatus } from './task-activity.service';
+import { canDecideDesignVersion } from './design-decision-rights';
 import { Task } from '../models/task.model';
 import { TaskComment } from '../models/task-comment.model';
 import { StorageProvider, driveIdOf, getStorageProvider, getOrganizationStorageProvider, generateStorageKey } from './storage.service';
@@ -409,7 +410,7 @@ export async function listVersions(
     throw new Error('Forbidden');
   }
 
-  await loadDeliverable(organizationId, taskId, deliverableId);
+  const deliverable = await loadDeliverable(organizationId, taskId, deliverableId);
 
   const rows = await TaskDeliverableVersion.findAll({
     where: { organizationId, deliverableId },
@@ -417,7 +418,21 @@ export async function listVersions(
     order: [['versionNumber', 'ASC']],
   });
 
-  return rows.map((row) => toVersionJson(row, taskId) as Record<string, unknown>);
+  // Each version says whether this viewer may decide it, using the rule the decision endpoint enforces.
+  const isOwner = userRole === Role.OWNER;
+  const canApproveStage = taskAuthorization.canApproveStage(ctx, 'manager');
+  return rows.map((row) => {
+    const canDecide = canDecideDesignVersion({
+      requiresApproval: deliverable.requiresApproval,
+      pending: row.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL,
+      latest: row.versionNumber === deliverable.latestVersionNumber,
+      canApproveStage,
+      isAssignee: ctx.isAssignee,
+      isOwner,
+      isUploader: row.uploadedBy === userId,
+    });
+    return { ...(toVersionJson(row, taskId) as Record<string, unknown>), canDecide };
+  });
 }
 
 export async function getVersion(
