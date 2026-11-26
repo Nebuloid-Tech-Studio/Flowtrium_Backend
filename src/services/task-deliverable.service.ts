@@ -672,6 +672,7 @@ export async function returnTaskForRevision(
   taskId: string,
   userId: number,
   tx: Transaction,
+  options: { repair?: boolean } = {},
 ): Promise<void> {
   const task = await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
   if (!task) return;
@@ -717,6 +718,7 @@ export async function returnTaskForRevision(
       reopened: false,
       source: 'DESIGN',
       decision: blocking.approvalStatus,
+      repair: options.repair === true,
       deliverableId: blocking.id,
       versionId: version?.id ?? null,
       versionNumber: blocking.latestVersionNumber,
@@ -728,7 +730,8 @@ export async function returnTaskForRevision(
     tx,
   );
   // The reviewer's reason is also kept as a task comment, as a task-level rejection does, so the assignee reads it on the task.
-  if (reason && reason.trim()) {
+  // A historical repair does not add a second comment: the reviewer's reason is already on the design and in the log.
+  if (!options.repair && reason && reason.trim()) {
     await TaskComment.create({ organizationId, taskId, userId, comment: reason }, { transaction: tx });
   }
 }

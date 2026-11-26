@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "jest",
     "db:bootstrap": "ts-node src/bootstrap/run.ts",
-    "cleanup:orphan-tasks": "ts-node src/scripts/cleanup-orphan-tasks.ts"
+    "cleanup:orphan-tasks": "ts-node src/scripts/cleanup-orphan-tasks.ts",
+    "repair:stuck-design-reviews": "ts-node src/scripts/repair-stuck-design-reviews.ts"
   },
   "dependencies": {
     "@types/nodemailer": "^8.0.2",
