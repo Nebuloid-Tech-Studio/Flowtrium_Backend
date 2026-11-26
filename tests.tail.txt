@@ -1,0 +1,120 @@
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"design.png","mimeType":"image/png","fileSize":2048,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-design.png","name":"design.png"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"photo.jpg","mimeType":"image/jpeg","fileSize":100,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-photo.jpg","name":"photo.jpg"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"design.png","mimeType":"image/png","fileSize":200,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-design.png","name":"design.png"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"test.txt","mimeType":"text/plain","fileSize":100,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-test.txt","name":"test.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"root-flowtrium","fileName":"legacy.txt","mimeType":"text/plain","fileSize":50,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-legacy.txt","name":"legacy.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"test.txt","mimeType":"text/plain","fileSize":10,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-test.txt","name":"test.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"test.txt","mimeType":"text/plain","fileSize":10,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-test.txt","name":"test.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [AttachmentDownload] request received: {"taskId":"t-1","attachmentId":"a-1","isPreview":false,"userId":1,"orgId":"org-1"}
+
+      at download (src/controllers/task-attachment.controller.ts:83:13)
+
+    console.log
+      [AttachmentDownload] streaming drive file: {"mimeType":"image/png","fileName":"test.png","disposition":"attachment"}
+
+      at download (src/controllers/task-attachment.controller.ts:101:15)
+
+    console.log
+      [AttachmentDownload] request received: {"taskId":"t-1","attachmentId":"a-1","isPreview":true,"userId":1,"orgId":"org-1"}
+
+      at download (src/controllers/task-attachment.controller.ts:83:13)
+
+    console.log
+      [AttachmentDownload] streaming drive file: {"mimeType":"image/png","fileName":"test.png","disposition":"inline"}
+
+      at download (src/controllers/task-attachment.controller.ts:101:15)
+
+    console.log
+      [DeliverableDownload] request received: {"taskId":"t-1","deliverableId":"d-1","versionId":"v-1","isPreview":true,"userId":1,"orgId":"org-1"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:194:13)
+
+    console.log
+      [DeliverableDownload] streaming drive file: {"mimeType":"image/jpeg","fileName":"design.jpg","disposition":"inline"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:214:15)
+
+    console.log
+      [DeliverableDownload] request received: {"taskId":"t-1","deliverableId":"d-1","versionId":"v-1","isPreview":false,"userId":1,"orgId":"org-1"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:194:13)
+
+    console.log
+      [DeliverableDownload] streaming drive file: {"mimeType":"image/jpeg","fileName":"design.jpg","disposition":"attachment"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:214:15)
+
+    console.log
+      [AttachmentDownload] request received: {"taskId":"t-1","attachmentId":"a-1","isPreview":true,"userId":1,"orgId":"org-1"}
+
+      at download (src/controllers/task-attachment.controller.ts:83:13)
+
+    console.log
+      [AttachmentDownload] streaming drive file: {"mimeType":"image/webp","fileName":"photo.webp","disposition":"inline"}
+
+      at download (src/controllers/task-attachment.controller.ts:101:15)
