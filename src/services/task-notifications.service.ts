@@ -54,6 +54,39 @@ export function notifyTaskAssigned(organizationId: string, taskId: string, assig
   });
 }
 
+/**
+ * Tells someone a subtask was given to them. The subtask's own id is the notification's task, so the notifications list
+ * can route to the subtask and find its parent. Reuses the task-assignment type, so muting still applies.
+ */
+export function notifySubtaskAssigned(organizationId: string, subtaskId: string, assigneeId: number, actorId: number) {
+  return safely(async () => {
+    const subtask = await Task.findOne({
+      where: { id: subtaskId, organizationId, parentTaskId: { [Op.ne]: null } },
+      attributes: ['id', 'title', 'projectId', 'parentTaskId'],
+      include: [{ model: Project, as: 'project', attributes: ['id', 'name'] }],
+    });
+    if (!subtask || !subtask.parentTaskId) return;
+    const parent = await Task.findOne({
+      where: { id: subtask.parentTaskId, organizationId },
+      attributes: ['id', 'title'],
+    });
+    const projectName = (subtask as unknown as { project?: { name?: string } }).project?.name;
+    const message = [parent?.title ? `Task: ${parent.title}` : null, projectName ? `Project: ${projectName}` : null]
+      .filter(Boolean)
+      .join(' · ');
+    await notify({
+      organizationId,
+      recipients: [assigneeId],
+      actorId,
+      type: 'TASK_ASSIGNED',
+      title: `You were assigned subtask "${subtask.title}"`,
+      message: message || null,
+      taskId: subtask.id,
+      projectId: subtask.projectId,
+    });
+  });
+}
+
 /** Tells the people who can approve: the task's assigner, the project's manager, and the organization's Owners. */
 export function notifyReviewRequested(organizationId: string, taskId: string, actorId: number) {
   return safely(async () => {

@@ -9,6 +9,9 @@ import { Department } from '../models/department.model';
 import { Role, TaskActivityAction, TaskPriority, TaskType } from '../types';
 import { destroyTasksWithDependents, removeStoredFiles } from './task-deletion.service';
 import { TaskAuthorizationService } from './task-authorization.service';
+import { TaskMember } from '../models/task-member.model';
+import { notifySubtaskAssigned } from './task-notifications.service';
+import { subtaskAssignmentChange } from './subtask-assignment-change';
 import * as taskReviewService from './task-review.service';
 import { canAssignTo, getAssignableUsers } from './user.service';
 import { Project } from '../models/project.model';
@@ -287,7 +290,7 @@ export async function createSubtask(
 
   const statusId = await validateStatus(organizationId, data.statusId);
 
-  return sequelize.transaction(async (tx: Transaction) => {
+  const created = await sequelize.transaction(async (tx: Transaction) => {
     let sortOrder = data.sortOrder;
     if (sortOrder === undefined) {
       const max = (await Task.max('sortOrder', {
@@ -343,6 +346,12 @@ export async function createSubtask(
     const saved = await getSubtaskWithIncludes(record.id, organizationId, tx);
     return saved ? toSubtaskListRow(saved) : toSubtaskListRow(record);
   });
+
+  // Told only once the subtask is saved. Giving it to yourself sends nothing (notify skips the actor).
+  if (data.assigneeId) {
+    void notifySubtaskAssigned(organizationId, created.id, data.assigneeId, userId);
+  }
+  return created;
 }
 
 export async function getSubtask(
@@ -419,8 +428,9 @@ export async function updateSubtask(
 
   const wasCompleted = record.taskStatus?.isCompleted === true;
   const willComplete = data.completed === true;
+  const assignment = subtaskAssignmentChange(record.assigneeId ?? null, data.assigneeId);
 
-  return sequelize.transaction(async (tx: Transaction) => {
+  const updated = await sequelize.transaction(async (tx: Transaction) => {
     const updates: Record<string, unknown> = {};
     if (data.title !== undefined) updates.title = data.title;
     if (data.description !== undefined) updates.description = data.description;
@@ -459,6 +469,10 @@ export async function updateSubtask(
       );
     }
 
+    // The previous assignee loses the subtask: their membership ends, so it leaves their list and their access.
+    if (assignment.releaseUserId !== null) {
+      await TaskMember.destroy({ where: { taskId: record.id, userId: assignment.releaseUserId }, transaction: tx });
+    }
     if (data.assigneeId !== undefined && data.assigneeId !== null) {
       await ensureTaskMember(organizationId, record.id, data.assigneeId, tx);
       if (data.assigneeId !== record.assigneeId) {
@@ -469,6 +483,12 @@ export async function updateSubtask(
     const saved = await getSubtaskWithIncludes(record.id, organizationId, tx);
     return saved ? toSubtaskListRow(saved) : toSubtaskListRow(record);
   });
+
+  // Told only when the assignee actually changed. Unrelated edits send nothing.
+  if (assignment.notifyUserId !== null) {
+    void notifySubtaskAssigned(organizationId, record.id, assignment.notifyUserId, userId);
+  }
+  return updated;
 }
 
 export async function deleteSubtask(

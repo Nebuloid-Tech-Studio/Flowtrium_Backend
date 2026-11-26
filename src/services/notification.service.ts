@@ -2,6 +2,7 @@ import { Op } from 'sequelize';
 import { Notification } from '../models/notification.model';
 import { User } from '../models/user.model';
 import { UserPreference } from '../models/user-preference.model';
+import { Task } from '../models/task.model';
 
 export type NotificationType =
   | 'TASK_ASSIGNED'
@@ -97,6 +98,13 @@ export async function listNotifications(userId: number, page = 1, limit = 20, un
     : [];
   const actorName = new Map(actors.map((u) => [u.id, u.name]));
 
+  // A subtask notification points at the subtask. Its parent is read here so the link can open the subtask directly.
+  const taskIds = [...new Set(rows.map((n) => n.taskId).filter((id): id is string => !!id))];
+  const subtasks = taskIds.length
+    ? await Task.findAll({ where: { id: taskIds, parentTaskId: { [Op.ne]: null } }, attributes: ['id', 'parentTaskId'] })
+    : [];
+  const parentOf = new Map(subtasks.map((t) => [t.id, t.parentTaskId]));
+
   return {
     notifications: rows.map((n) => ({
       id: n.id,
@@ -104,6 +112,7 @@ export async function listNotifications(userId: number, page = 1, limit = 20, un
       title: n.title,
       message: n.message,
       taskId: n.taskId,
+      parentTaskId: n.taskId ? parentOf.get(n.taskId) ?? null : null,
       projectId: n.projectId,
       actorName: n.actorId ? actorName.get(n.actorId) ?? null : null,
       read: n.readAt !== null,
