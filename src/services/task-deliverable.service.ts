@@ -655,20 +655,22 @@ async function assertDecisionAllowed(
 }
 
 /**
- * A rejected design sends its parent task back for revision, the same way a task-level rejection does, so the task no
- * longer reads as under review. The task is left alone while another design still awaits a decision, when it is not
- * under review (already completed, or already sent back), and never on a task that is not in the review step. The
- * revision is written to the activity log with the same REJECTED transition, so the review timeline and the approval
- * rules read it as a return for revision. The employee resubmits through the normal review submission.
+ * Keeps the parent task in step with its designs after every design decision.
+ *
+ * When no required design awaits a decision and at least one required design was rejected or sent back for changes,
+ * the task still under review is returned for revision: the same Assigned status and REJECTED transition a task-level
+ * rejection uses, so the timeline and approval rules read it as a return. This is state-based, so it is correct whichever
+ * decision arrives last, including an approval that completes the set after a rejection.
+ *
+ * The task row is locked before the designs are counted. Concurrent decisions on different designs therefore run one
+ * after another, and each one sees the others' committed decisions. Nothing happens while a design still awaits a
+ * decision, when the task is not under review, or when the task no longer exists. Progress is left unchanged, as in a
+ * task-level rejection. Resubmitting through the normal review submission returns the task to Under Review.
  */
 export async function returnTaskForRevision(
   organizationId: string,
   taskId: string,
   userId: number,
-  deliverableId: string,
-  versionId: string,
-  versionNumber: number,
-  reason: string | null,
   tx: Transaction,
 ): Promise<void> {
   const task = await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
@@ -677,11 +679,29 @@ export async function returnTaskForRevision(
   const underReview = await getUnderReviewStatus(organizationId);
   if (task.statusId !== underReview.id) return;
 
-  const stillAwaiting = await TaskDeliverable.count({
+  const awaiting = await TaskDeliverable.count({
     where: { organizationId, taskId, requiresApproval: true, approvalStatus: DeliverableApprovalState.PENDING_APPROVAL },
     transaction: tx,
   });
-  if (stillAwaiting > 0) return;
+  if (awaiting > 0) return;
+
+  const blocking = await TaskDeliverable.findOne({
+    where: {
+      organizationId,
+      taskId,
+      requiresApproval: true,
+      approvalStatus: { [Op.in]: [DeliverableApprovalState.REJECTED, DeliverableApprovalState.CHANGES_REQUESTED] },
+    },
+    order: [['updatedAt', 'DESC']],
+    transaction: tx,
+  });
+  if (!blocking) return;
+
+  const version = await TaskDeliverableVersion.findOne({
+    where: { deliverableId: blocking.id, versionNumber: blocking.latestVersionNumber },
+    transaction: tx,
+  });
+  const reason = version?.decisionComment ?? null;
 
   const assigned = await getAssignedStatus(organizationId);
   await task.update({ statusId: assigned.id, updatedBy: userId }, { transaction: tx });
@@ -696,9 +716,10 @@ export async function returnTaskForRevision(
       reason,
       reopened: false,
       source: 'DESIGN',
-      deliverableId,
-      versionId,
-      versionNumber,
+      decision: blocking.approvalStatus,
+      deliverableId: blocking.id,
+      versionId: version?.id ?? null,
+      versionNumber: blocking.latestVersionNumber,
       fromStatusId: underReview.id,
       toStatusId: assigned.id,
       fromName: underReview.name,
@@ -785,9 +806,8 @@ async function applyDecision(
       tx,
     );
 
-    if (nextStatus === DeliverableApprovalState.REJECTED) {
-      await returnTaskForRevision(organizationId, taskId, userId, deliverableId, version.id, version.versionNumber, comment, tx);
-    }
+    // Every decision re-checks the parent task: a rejection, a request for changes, or an approval that completes the set.
+    await returnTaskForRevision(organizationId, taskId, userId, tx);
 
     void notifyDesignDecision(organizationId, taskId, userId, version.uploadedBy, nextStatus, comment);
     return version;
