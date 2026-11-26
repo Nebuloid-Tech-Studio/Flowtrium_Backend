@@ -8,7 +8,9 @@ import { User } from '../models/user.model';
 import { AttachmentType, DeliverableApprovalState, Role, TaskActivityAction } from '../types';
 import { BlockingDeliverableInfo } from '../utils/task-service-error';
 import { TaskAuthorizationService } from './task-authorization.service';
-import { createActivityLog } from './task-activity.service';
+import { createActivityLog, getAssignedStatus, getUnderReviewStatus } from './task-activity.service';
+import { Task } from '../models/task.model';
+import { TaskComment } from '../models/task-comment.model';
 import { StorageProvider, driveIdOf, getStorageProvider, getOrganizationStorageProvider, generateStorageKey } from './storage.service';
 import { GoogleDriveStorageProvider, DriveFileStream } from './google-drive-storage.provider';
 
@@ -652,6 +654,64 @@ async function assertDecisionAllowed(
   }
 }
 
+/**
+ * A rejected design sends its parent task back for revision, the same way a task-level rejection does, so the task no
+ * longer reads as under review. The task is left alone while another design still awaits a decision, when it is not
+ * under review (already completed, or already sent back), and never on a task that is not in the review step. The
+ * revision is written to the activity log with the same REJECTED transition, so the review timeline and the approval
+ * rules read it as a return for revision. The employee resubmits through the normal review submission.
+ */
+export async function returnTaskForRevision(
+  organizationId: string,
+  taskId: string,
+  userId: number,
+  deliverableId: string,
+  versionId: string,
+  versionNumber: number,
+  reason: string | null,
+  tx: Transaction,
+): Promise<void> {
+  const task = await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
+  if (!task) return;
+
+  const underReview = await getUnderReviewStatus(organizationId);
+  if (task.statusId !== underReview.id) return;
+
+  const stillAwaiting = await TaskDeliverable.count({
+    where: { organizationId, taskId, requiresApproval: true, approvalStatus: DeliverableApprovalState.PENDING_APPROVAL },
+    transaction: tx,
+  });
+  if (stillAwaiting > 0) return;
+
+  const assigned = await getAssignedStatus(organizationId);
+  await task.update({ statusId: assigned.id, updatedBy: userId }, { transaction: tx });
+  await createActivityLog(
+    organizationId,
+    taskId,
+    userId,
+    TaskActivityAction.STATUS_CHANGED,
+    {
+      transition: 'REJECTED',
+      stage: 'manager',
+      reason,
+      reopened: false,
+      source: 'DESIGN',
+      deliverableId,
+      versionId,
+      versionNumber,
+      fromStatusId: underReview.id,
+      toStatusId: assigned.id,
+      fromName: underReview.name,
+      toName: assigned.name,
+    },
+    tx,
+  );
+  // The reviewer's reason is also kept as a task comment, as a task-level rejection does, so the assignee reads it on the task.
+  if (reason && reason.trim()) {
+    await TaskComment.create({ organizationId, taskId, userId, comment: reason }, { transaction: tx });
+  }
+}
+
 async function applyDecision(
   userRole: Role,
   userId: number,
@@ -724,6 +784,10 @@ async function applyDecision(
       },
       tx,
     );
+
+    if (nextStatus === DeliverableApprovalState.REJECTED) {
+      await returnTaskForRevision(organizationId, taskId, userId, deliverableId, version.id, version.versionNumber, comment, tx);
+    }
 
     void notifyDesignDecision(organizationId, taskId, userId, version.uploadedBy, nextStatus, comment);
     return version;
