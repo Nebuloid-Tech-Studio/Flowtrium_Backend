@@ -1,0 +1,83 @@
+ts-jest[config] (WARN) 
+    The "ts-jest" config option "isolatedModules" is deprecated and will be removed in v30.0.0. Please use "isolatedModules: true" in /home/runner/work/Flowtrium_Backend/Flowtrium_Backend/tsconfig.json instead, see https://www.typescriptlang.org/tsconfig/#isolatedModules
+  
+  console.log
+    Bootstrap completed — all modules, permissions, roles, and role-permissions are present.
+
+      at bootstrapData (src/bootstrap/index.ts:88:11)
+
+PASS src/__tests__/workzen-live.db.test.ts (34.009 s)
+  WorkZen live screens against PostgreSQL (fake WorkZen)
+    feature access
+      ✓ defaults to denied, grants only the selected organization through Super Admin, and leaves Tracking unchanged (220 ms)
+      ✓ revokes only the selected organization, denies tickets immediately, and queues an unreachable WorkZen (1898 ms)
+      ✓ serializes revocation with an in-flight granted operation (352 ms)
+      ✓ answers 404 to an Owner while the flag is off, and 401 to a caller with no session (562 ms)
+      ✓ is OFF by default: unset, empty or anything but "true" keeps every route hidden (33 ms)
+      ✓ lets only Owners in: managers and employees get 403 on every route (95 ms)
+      ✓ needs effective Tracking access: an Owner without the WORKZEN licence is refused (23 ms)
+      ✓ needs the Tracking grant when Tracking is in per-organization mode (46 ms)
+    scope handling
+      ✓ never adds screens:live to a connection by itself, and refuses the link without it (38 ms)
+      ✓ has one explicit, Owner-started path to request the wider permission, keeping existing scopes (26 ms)
+    owner identity link
+      ✓ sends the authenticated Owner, ignores any identity in the request, and stores the verifier encrypted (32 ms)
+      ✓ stays pending until WorkZen has the approval, then activates and clears the verifier (61 ms)
+      ✓ expires an old request locally and refuses to complete it (33 ms)
+      ✓ does not let a second request while one link is already active, and gives each Owner their own link (75 ms)
+      ✓ lets the Owner withdraw the link, which ends it at WorkZen (51 ms)
+    employees and sessions
+      ✓ records a local start time when WorkZen returns an invalid start timestamp (51 ms)
+      ✓ lists only people of this organization with an ACTIVE WorkZen mapping, whatever the live list returns (52 ms)
+      ✓ needs a link before anything can be listed or started (25 ms)
+      ✓ starts a session only for a confirmed, same-organization employee, and validates the input (110 ms)
+      ✓ keeps sessions to their Owner and organization (118 ms)
+      ✓ does not ask for a ticket until the employee indicator is confirmed, and never stores the ticket (77 ms)
+      ✓ stops a session at WorkZen, ends it locally and refuses further tickets (127 ms)
+      ✓ turns WorkZen 409 SCREEN_LIVE_AGENT_OFFLINE into 409 EMPLOYEE_APP_OFFLINE, without WorkZen's own text (47 ms)
+      ✓ turns WorkZen 409 SCREEN_LIVE_INDICATOR_UNSUPPORTED into 409 EMPLOYEE_APP_OUTDATED, without WorkZen's own text (46 ms)
+      ✓ turns WorkZen 403 SCREEN_LIVE_POLICY_DISABLED into 403 MONITORING_POLICY_DISABLED, without WorkZen's own text (46 ms)
+      ✓ turns WorkZen 403 EMPLOYEE_MONITORING_POLICY_DISABLED into 403 EMPLOYEE_MONITORING_DISABLED, without WorkZen's own text (39 ms)
+      ✓ turns WorkZen 409 SCREEN_LIVE_TIME_SESSION_ENDED into 409 EMPLOYEE_NOT_TRACKING, without WorkZen's own text (51 ms)
+      ✓ turns WorkZen 403 INTEGRATION_SCOPE_DENIED into 403 SCOPE_MISSING, without WorkZen's own text (47 ms)
+      ✓ turns WorkZen 403 VIEWER_LINK_REQUIRED into 409 LINK_REQUIRED, without WorkZen's own text (46 ms)
+    revocation and continuity
+      ✓ withdraws the link and stops sessions when the Owner is no longer an Owner (60 ms)
+      ✓ withdraws the link when the Tracking entitlement is removed (73 ms)
+      ✓ withdraws the link when the Owner is deactivated (59 ms)
+      ✓ withdraws every link and stops every session when the feature flag is turned off (90 ms)
+      ✓ withdraws links and stops sessions BEFORE the WorkZen connection is revoked, when the organization disconnects (63 ms)
+      ✓ withdraws the link when the live-screen scope disappears from the connection (55 ms)
+      ✓ notices a link that was revoked on the WorkZen side and ends everything locally (71 ms)
+      ✓ stops a session whose WorkZen mapping is no longer ACTIVE, and one that has expired (89 ms)
+      ✓ fails closed when WorkZen cannot be reached: tickets stop at once, delivery retries with capped backoff (19907 ms)
+      ✓ runs on its own timer, without any request (113 ms)
+      ✓ renews the lease of every healthy link on every pass, and never renews one that is ineligible (80 ms)
+      ✓ keeps WorkZen's stream alive across a long time only because the lease keeps being renewed (104 ms)
+      ✓ lets WorkZen end the stream by itself when WorkZen cannot be told, and recovers with the next renewal (1618 ms)
+      ✓ treats a WorkZen refusal to renew as a link that is gone (71 ms)
+      ✓ keeps the link when a renewal merely fails, so a short WorkZen outage costs nothing (860 ms)
+      ✓ expires an unused link request on the sweep (35 ms)
+    WorkZen employee mappings (production scenario: remote ACTIVE, local table empty)
+      ✓ lists the employees WorkZen maps as ACTIVE even though the local mapping table is empty (47 ms)
+      ✓ starts a session for an employee WorkZen maps as ACTIVE, with no local mapping row (46 ms)
+      ✓ keeps an employee listed with APP_UPDATE_REQUIRED instead of dropping them when the desktop agent is old (42 ms)
+      ✓ does not list or start an employee whose WorkZen mapping is not ACTIVE (50 ms)
+      ✓ finds an employee on a later page of WorkZen mappings (44 ms)
+      ✓ removes an employee from the list and blocks new sessions once the mapping is removed at WorkZen (66 ms)
+      ✓ stops a running session when its mapping is removed at WorkZen (69 ms)
+      ✓ tolerates a short mapping outage but lets the lease expire even when renewal remains reachable (136 ms)
+      ✓ withholds renewal during a mapping outage even after a failed stop leaves the session STOPPING (187 ms)
+      ✓ lists nobody, rather than everybody, when WorkZen cannot return the mappings (61 ms)
+      ✓ never lists or starts another organization's employee, even when WorkZen maps them under this connection (61 ms)
+      ✓ keeps tenants separate: Tenant B's Owner sees only Tenant B's mapped employees (39 ms)
+      ✓ does not let Tenant A's Owner start a session through Tenant B's connection (40 ms)
+      ✓ revokes the session when the Owner link is withdrawn, even though the mapping is still ACTIVE (75 ms)
+    housekeeping
+      ✓ removes link and session rows when an organization or a user is purged (11 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       60 passed, 60 total
+Snapshots:   0 total
+Time:        34.21 s
+Ran all test suites matching src/__tests__/workzen-live.db.test.ts.
