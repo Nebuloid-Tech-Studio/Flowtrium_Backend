@@ -14,6 +14,8 @@ export const REOPEN_REQUIRED = 'This was completed through review. Only the Owne
 export const PROJECT_COMPLETED_LOCKED =
   'This project is completed. Reopen the project before adding or reopening its tasks.';
 
+export const PROJECT_ARCHIVED_LOCKED = 'This project is archived. Restore the project before adding tasks.';
+
 export const STATUS_RULE_MESSAGES = [
   STATUS_REVIEW_BLOCKED,
   LEAVE_REVIEW_BLOCKED,
@@ -21,6 +23,7 @@ export const STATUS_RULE_MESSAGES = [
   COMPLETE_NEEDS_DESIGN_APPROVAL,
   REOPEN_REQUIRED,
   PROJECT_COMPLETED_LOCKED,
+  PROJECT_ARCHIVED_LOCKED,
 ];
 
 export type ReviewPhase = 'none' | 'in_review' | 'revision' | 'completed';

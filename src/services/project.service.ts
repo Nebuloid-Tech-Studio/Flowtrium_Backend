@@ -23,7 +23,10 @@ import { getProjectCreationDefaults } from './project-defaults.service';
 import { progressFromUnits, unitTotalsFromTask } from './task-progress.service';
 import { TaskAuthorizationService } from './task-authorization.service';
 import { countProjectFiles } from './asset-library';
+import { ProjectLifecycle } from './project-summary-rules';
+import { completedStatusIds, lifecycleWhere, projectStateFrom, projectStateOf } from './project-state';
 import {
+  NO_OPEN_PROJECT_STATUS,
   PROJECT_ALREADY_COMPLETED,
   ProjectCompletionBlockedError,
   hasBlockers,
@@ -35,6 +38,7 @@ interface ProjectQuery {
   limit?: number;
   search?: string;
   status?: string;
+  lifecycle?: ProjectLifecycle;
   statusId?: string;
   priority?: string;
   projectType?: string;
@@ -413,7 +417,11 @@ export async function getProjects(
     where.departmentId = query.departmentId;
   }
 
-  if (query.archived === true) {
+  const completedIds = await completedStatusIds(organizationId);
+  if (query.lifecycle) {
+    // Composed with AND, so it cannot replace the viewer's scope, the search or the status filter.
+    where[Op.and] = [lifecycleWhere(query.lifecycle, completedIds)];
+  } else if (query.archived === true) {
     where.archivedAt = { [Op.ne]: null };
   } else {
     where.archivedAt = null;
@@ -475,6 +483,7 @@ export async function getProjects(
     const projectTasks = tasksByProject.get(p.id) || [];
     (p as any).progress = progressFromUnits(unitsForProjectRows(projectTasks));
     p.setDataValue('fileCount' as any, fileCounts.get(p.id)?.fileCount ?? 0);
+    p.setDataValue('lifecycle' as any, projectStateFrom(p, completedIds).lifecycle);
   }
 
   return {
@@ -528,6 +537,7 @@ export async function getProjectById(
     include: [{ model: TaskStatus, as: 'taskStatus', attributes: ['id', 'isCompleted'] }],
   });
   project.setDataValue('progress', progressFromUnits(unitsForProjectRows(projectTasks)));
+  project.setDataValue('lifecycle' as any, (await projectStateOf(organizationId, project)).lifecycle);
 
   return project;
 }
@@ -586,7 +596,8 @@ export async function updateProject(
     previousStatus = locked.status;
     before = locked.toJSON() as Record<string, unknown>;
 
-    const wasCompleted = locked.status === ProjectStatusEnum.COMPLETED;
+    // Completed by its status or by a custom status marked completed: both lock, and both are reopened.
+    const wasCompleted = (await projectStateOf(organizationId, locked, tx)).completed;
     if (status === ProjectStatusEnum.COMPLETED && wasCompleted && Object.keys(rest).length === 0) {
       throw new Error(PROJECT_ALREADY_COMPLETED);
     }
@@ -627,13 +638,17 @@ export async function updateProject(
         where: { id: locked.statusId, organizationId },
         transaction: tx,
       });
-      if (!rest.statusId && currentCustom?.isCompleted) {
+      // A custom completed status would keep the project completed, so it moves to an open one. Sending the current
+      // status back, as an edit may, is not a choice of status.
+      const keepsStatus = !rest.statusId || rest.statusId === locked.statusId;
+      if (keepsStatus && currentCustom?.isCompleted) {
         const open = await ProjectStatus.findOne({
-          where: { organizationId, isCompleted: false, isArchived: false },
-          order: [['isDefault', 'DESC'], ['sortOrder', 'ASC']],
+          where: { organizationId, isCompleted: false },
+          order: [['isArchived', 'ASC'], ['isDefault', 'DESC'], ['sortOrder', 'ASC']],
           transaction: tx,
         });
-        if (open) statusChanges.statusId = open.id;
+        if (!open) throw new Error(NO_OPEN_PROJECT_STATUS);
+        statusChanges.statusId = open.id;
       }
     } else if (actualCompletionDate !== undefined && wasCompleted) {
       statusChanges.actualCompletionDate = actualCompletionDate;

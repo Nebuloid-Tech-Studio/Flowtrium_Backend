@@ -11,10 +11,19 @@ import sequelize from '../config/database';
 import { OrganizationSetting } from '../models/organization.model';
 import { Role as RoleEnum } from '../types';
 import { managedOrCoManagedProjectIds } from './project-co-manager.service';
-import { ProjectCounts, SummaryProject, isArchived, isFinished, summarizeProjects } from './project-summary-rules';
+import {
+  ProjectCounts,
+  ProjectLifecycle,
+  SummaryProject,
+  lifecycleCounts,
+  lifecycleOf,
+  summarizeProjects,
+} from './project-summary-rules';
 
 export interface ProjectSummary extends ProjectCounts {
   pendingApprovals: number;
+  /** How many projects each tab of the Projects page holds. */
+  tabs: Record<ProjectLifecycle, number>;
 }
 
 /** "Today" as the organization sees it; deadlines are plain dates. */
@@ -95,11 +104,12 @@ export async function projectSummary(
           { replacements: { organizationId, projectIds: listedProjectIds }, type: QueryTypes.SELECT },
         );
 
-  const openIds = rows.filter((p) => !isArchived(p) && !isFinished(p)).map((p) => p.id);
+  const openIds = rows.filter((p) => lifecycleOf(p) === 'ongoing').map((p) => p.id);
   const isStaff = role !== RoleEnum.OWNER && role !== RoleEnum.MANAGER;
 
   return {
     ...summarizeProjects(rows, await organizationToday(organizationId)),
+    tabs: lifecycleCounts(rows),
     pendingApprovals: await countPendingApprovals(organizationId, openIds, isStaff ? userId : null),
   };
 }

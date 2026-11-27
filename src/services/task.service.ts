@@ -7,7 +7,7 @@ import { User } from '../models/user.model';
 import { Project } from '../models/project.model';
 import { ProjectMember } from '../models/project-member.model';
 import { TaskMember } from '../models/task-member.model';
-import { ProjectStatus as ProjectStatusEnum, Role, TaskActivityAction, TaskPriority } from '../types';
+import { Role, TaskActivityAction, TaskPriority } from '../types';
 import {
   TaskAuthorizationService,
   TaskAccessContext,
@@ -27,6 +27,7 @@ import { STATUS_REVIEW_BLOCKED } from './task-status-rules';
 import { assertCompletionAllowed, assertStatusChangeAllowed, lockTaskForStatus } from './task-status-guard.service';
 import { tasksNeedingRevision } from './task-revision-state';
 import { lockOpenProject } from './project-lock';
+import { completedStatusIds, projectStateFrom } from './project-state';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -96,7 +97,12 @@ const ACTIVE_PROJECT_JOIN = [{ model: Project, as: 'project', required: true, at
 
 const GLOBAL_TASK_LIST_INCLUDE = [
   ...TASK_LIST_INCLUDE,
-  { model: Project, as: 'project', required: true, attributes: ['id', 'name', 'managerId', 'status'] },
+  {
+    model: Project,
+    as: 'project',
+    required: true,
+    attributes: ['id', 'name', 'managerId', 'status', 'statusId', 'archivedAt'],
+  },
 ];
 
 const TASK_LIST_COUNTS: ProjectionAlias[] = [
@@ -304,6 +310,8 @@ async function resolveListPermissions(
     roleByProject = new Map(memberships.map((m) => [m.projectId, m.roleInProject || '']));
   }
 
+  const completedIds = await completedStatusIds(organizationId);
+
   const taskIds = rows.map((task) => task.id);
   const memberTaskRows = await TaskMember.findAll({
     where: { userId, taskId: { [Op.in]: taskIds } },
@@ -329,7 +337,8 @@ async function resolveListPermissions(
       isProjectMember,
       isTaskMember: memberTaskSet.has(task.id),
       isAssignee: task.assigneeId === userId,
-      projectCompleted: project?.status === ProjectStatusEnum.COMPLETED,
+      projectCompleted: !!project && projectStateFrom(project, completedIds).completed,
+      projectArchived: !!project && projectStateFrom(project, completedIds).archived,
     };
     permissions.set(task.id, taskAuthorization.getPermissions(ctx));
   }
@@ -480,9 +489,10 @@ export async function createTask(
 ) {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, projectId });
 
-  if (!taskAuthorization.canCreateTask(ctx)) {
+  if (!taskAuthorization.holdsTaskCreationRight(ctx)) {
     throw new Error('Forbidden');
   }
+  taskAuthorization.assertProjectTakesNewTasks(ctx);
 
   // Tasks inherit their Department from their Project.
   const departmentId = ctx.project?.departmentId ?? null;
@@ -513,7 +523,7 @@ export async function createTask(
   }
 
   const created = await sequelize.transaction(async (t: Transaction) => {
-    await lockOpenProject(organizationId, projectId, t);
+    await lockOpenProject(organizationId, projectId, t, { newTask: true });
     const task = await Task.create(
       {
         organizationId,

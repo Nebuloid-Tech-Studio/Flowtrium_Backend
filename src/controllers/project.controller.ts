@@ -1,7 +1,13 @@
 import { Response, NextFunction } from 'express';
 import * as projectService from '../services/project.service';
 import { projectSummary } from '../services/project-summary.service';
-import { PROJECT_ALREADY_COMPLETED, ProjectCompletionBlockedError } from '../services/project-completion';
+import { PROJECT_LIFECYCLES, ProjectLifecycle } from '../services/project-summary-rules';
+import { listTaskCreationProjects } from '../services/task-creation-options.service';
+import {
+  NO_OPEN_PROJECT_STATUS,
+  PROJECT_ALREADY_COMPLETED,
+  ProjectCompletionBlockedError,
+} from '../services/project-completion';
 import { sendSuccess, sendError } from '../utils/response';
 import { AuthRequest } from '../types';
 
@@ -54,6 +60,9 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction):
       limit: limit ? Number(limit) : undefined,
       search: search as string | undefined,
       status: status as string | undefined,
+      lifecycle: PROJECT_LIFECYCLES.includes(req.query.lifecycle as ProjectLifecycle)
+        ? (req.query.lifecycle as ProjectLifecycle)
+        : undefined,
       statusId: statusId as string | undefined,
       priority: priority as string | undefined,
       projectType: projectType as string | undefined,
@@ -65,6 +74,15 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction):
       order: order as 'ASC' | 'DESC' | undefined,
     });
     sendSuccess(res, result, 'Projects fetched successfully');
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function taskCreationOptions(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const options = await listTaskCreationProjects(req.user!.role, req.user!.userId, req.user!.orgId);
+    sendSuccess(res, options, 'Projects for new tasks fetched successfully');
   } catch (err) {
     next(err);
   }
@@ -105,7 +123,7 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
       res.status(409).json({ success: false, code: err.code, message: err.message, blockers: err.blockers });
       return;
     }
-    if (err instanceof Error && err.message === PROJECT_ALREADY_COMPLETED) {
+    if (err instanceof Error && [PROJECT_ALREADY_COMPLETED, NO_OPEN_PROJECT_STATUS].includes(err.message)) {
       sendError(res, err.message, 409);
       return;
     }

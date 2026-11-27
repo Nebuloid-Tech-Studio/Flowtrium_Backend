@@ -6,6 +6,7 @@ jest.mock('../config/database', () => ({ __esModule: true, default: { transactio
 jest.mock('../models/task.model', () => ({ Task: { findOne: jest.fn(), findAll: jest.fn() } }));
 jest.mock('../models/task-member.model', () => ({ TaskMember: { destroy: jest.fn(), findOne: jest.fn() } }));
 jest.mock('../models/project.model', () => ({ Project: {} }));
+jest.mock('../models/project-status.model', () => ({ ProjectStatus: {} }));
 jest.mock('../models/project-member.model', () => ({ ProjectMember: { findOne: jest.fn() } }));
 jest.mock('../models/user.model', () => ({ User: { findAll: jest.fn() } }));
 jest.mock('../models/role.model', () => ({ Role: {} }));

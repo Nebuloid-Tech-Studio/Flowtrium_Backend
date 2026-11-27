@@ -4,6 +4,7 @@
 
 jest.mock('../config/database', () => ({ __esModule: true, default: { transaction: jest.fn() } }));
 jest.mock('../models/project.model', () => ({ Project: {} }));
+jest.mock('../models/project-status.model', () => ({ ProjectStatus: {} }));
 jest.mock('../models/project-member.model', () => ({ ProjectMember: { findOne: jest.fn() } }));
 jest.mock('../models/task.model', () => ({ Task: { findOne: jest.fn() } }));
 jest.mock('../models/task-member.model', () => ({ TaskMember: { findOne: jest.fn() } }));

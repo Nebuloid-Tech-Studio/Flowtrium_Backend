@@ -17,12 +17,30 @@ export interface ProjectCounts {
 
 export const UPCOMING_DAYS = 7;
 
-export function isFinished(project: SummaryProject): boolean {
+export function isFinished(project: Pick<SummaryProject, 'status' | 'customCompleted'>): boolean {
   return project.status === 'COMPLETED' || project.customCompleted;
 }
 
-export function isArchived(project: SummaryProject): boolean {
+export function isArchived(project: Pick<SummaryProject, 'status' | 'archived'>): boolean {
   return project.archived || project.status === 'ARCHIVED';
+}
+
+export type ProjectLifecycle = 'ongoing' | 'completed' | 'archived';
+
+export const PROJECT_LIFECYCLES: ProjectLifecycle[] = ['ongoing', 'completed', 'archived'];
+
+type Classified = Pick<SummaryProject, 'status' | 'customCompleted' | 'archived'>;
+
+/** The one tab a project belongs to. An archived project is listed as archived, even if it was completed first. */
+export function lifecycleOf(project: Classified): ProjectLifecycle {
+  if (isArchived(project)) return 'archived';
+  return isFinished(project) ? 'completed' : 'ongoing';
+}
+
+export function lifecycleCounts(projects: Classified[]): Record<ProjectLifecycle, number> {
+  const counts = { ongoing: 0, completed: 0, archived: 0 };
+  for (const project of projects) counts[lifecycleOf(project)] += 1;
+  return counts;
 }
 
 const daysBetween = (from: string, to: string) =>

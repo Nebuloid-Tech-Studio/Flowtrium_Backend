@@ -28,6 +28,8 @@ router.post('/', requirePermission('CREATE_PROJECTS', AccessLevel.CREATE_UPDATE)
 router.get('/', projectController.list);
 // The page's cards, counted across every project the viewer may open. Declared before "/:id".
 router.get('/summary', projectController.summary);
+// The projects offered in the new task form. Declared before "/:id".
+router.get('/task-creation-options', projectController.taskCreationOptions);
 router.get('/:id', projectIdParam, validate, projectController.getById);
 router.patch('/:id', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...updateProjectValidation], validate, projectController.update);
 router.delete('/:id', requirePermission('DELETE_PROJECTS', AccessLevel.FULL), projectIdParam, validate, projectController.remove);

@@ -292,10 +292,13 @@ export async function createSubtask(
 ) {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
-  // Whoever manages the task, or the person it is assigned to, may split it into subtasks.
-  if (!taskAuthorization.canCreateTask(ctx) && !taskAuthorization.canAddSubtasks(ctx)) {
+  // Whoever manages the task, or the person it is assigned to, may split it into subtasks. That is decided as if the
+  // project were open, so a closed project is explained only to someone who could otherwise add the subtask.
+  const rights = { ...ctx, projectCompleted: false, projectArchived: false };
+  if (!taskAuthorization.canCreateTask(rights) && !taskAuthorization.canAddSubtasks(rights)) {
     throw new Error('Forbidden');
   }
+  taskAuthorization.assertProjectTakesNewTasks(ctx);
 
   const parent = ctx.task!;
   if (parent.taskType === TaskType.SUBTASK) {
@@ -315,7 +318,7 @@ export async function createSubtask(
   }
 
   const created = await sequelize.transaction(async (tx: Transaction) => {
-    await lockOpenProject(organizationId, parent.projectId, tx);
+    await lockOpenProject(organizationId, parent.projectId, tx, { newTask: true });
     let sortOrder = data.sortOrder;
     if (sortOrder === undefined) {
       const max = (await Task.max('sortOrder', {

@@ -5,7 +5,9 @@ import { Task } from '../models/task.model';
 import { TaskMember } from '../models/task-member.model';
 import { User } from '../models/user.model';
 import { Role as RoleModel } from '../models/role.model';
-import { Role as RoleEnum, ProjectStatus as ProjectStatusEnum } from '../types';
+import { Role as RoleEnum } from '../types';
+import { projectStateOf } from './project-state';
+import { PROJECT_ARCHIVED_LOCKED, PROJECT_COMPLETED_LOCKED } from './task-status-rules';
 import {
   coManagedProjectIds,
   coManagerPermissionsFor,
@@ -59,6 +61,8 @@ export interface TaskAccessContext {
   assignedById?: number | null;
   assignerIsOwner?: boolean;
   projectCompleted?: boolean;
+  /** An archived project takes no new tasks. */
+  projectArchived?: boolean;
   /** Set when this person is a co-manager of the project: each permission is granted separately. */
   coManager?: CoManagerPermissions | null;
 }
@@ -122,6 +126,8 @@ export class TaskAuthorizationService {
       ? await coManagerPermissionsFor(organizationId, resolvedProjectId, userId)
       : null;
 
+    const state = project ? await projectStateOf(organizationId, project) : null;
+
     return {
       coManager,
       userRole,
@@ -135,7 +141,8 @@ export class TaskAuthorizationService {
       isAssignee,
       assignedById,
       assignerIsOwner,
-      projectCompleted: project?.status === ProjectStatusEnum.COMPLETED,
+      projectCompleted: state?.completed === true,
+      projectArchived: state?.archived === true,
     };
   }
 
@@ -269,7 +276,12 @@ export class TaskAuthorizationService {
   }
 
   public canCreateTask(ctx: TaskAccessContext): boolean {
-    if (ctx.projectCompleted || !this.holdsManagementRole(ctx)) return false;
+    return !ctx.projectCompleted && !ctx.projectArchived && this.holdsTaskCreationRight(ctx);
+  }
+
+  /** Whether this person may add tasks to this project, leaving aside whether the project is open. */
+  public holdsTaskCreationRight(ctx: TaskAccessContext): boolean {
+    if (!this.holdsManagementRole(ctx)) return false;
     return this.isOrgAdmin(ctx) || this.isManager(ctx) || this.hasCoPermission(ctx, 'canCreateTasks');
   }
 
@@ -335,8 +347,17 @@ export class TaskAuthorizationService {
   }
 
   public canAddSubtasks(ctx: TaskAccessContext): boolean {
-    if (ctx.projectCompleted) return false;
+    if (ctx.projectCompleted || ctx.projectArchived) return false;
     return this.canManageSubtasks(ctx) || ctx.isAssignee;
+  }
+
+  /**
+   * Refuses new work in a closed project, giving the reason. Call it only after the person's right to add work has been
+   * checked, so that someone without that right still gets "Forbidden" and learns nothing about the project.
+   */
+  public assertProjectTakesNewTasks(ctx: TaskAccessContext): void {
+    if (ctx.projectCompleted) throw new Error(PROJECT_COMPLETED_LOCKED);
+    if (ctx.projectArchived) throw new Error(PROJECT_ARCHIVED_LOCKED);
   }
 
   public canUpdateSubtask(ctx: TaskAccessContext): boolean {

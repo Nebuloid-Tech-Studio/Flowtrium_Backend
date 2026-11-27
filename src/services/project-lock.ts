@@ -10,24 +10,31 @@
  */
 import { Transaction } from 'sequelize';
 import { Project } from '../models/project.model';
-import { ProjectStatus as ProjectStatusEnum } from '../types';
-import { PROJECT_COMPLETED_LOCKED } from './task-status-rules';
+import { projectStateOf } from './project-state';
+import { PROJECT_ARCHIVED_LOCKED, PROJECT_COMPLETED_LOCKED } from './task-status-rules';
 
 export async function lockOpenProject(
   organizationId: string,
   projectId: string,
   transaction: Transaction,
+  /** Set when a task or subtask is being added: archived projects take none either. */
+  options: { newTask?: boolean } = {},
 ): Promise<void> {
   const project = await Project.findOne({
     where: { id: projectId, organizationId },
-    attributes: ['id', 'status'],
+    attributes: ['id', 'status', 'statusId', 'archivedAt'],
     transaction,
     lock: transaction.LOCK.SHARE,
   });
   if (!project) {
     throw new Error('Project not found');
   }
-  if (project.status === ProjectStatusEnum.COMPLETED) {
+  // Read after the lock, and separately: a row lock cannot cover the nullable side of a join.
+  const state = await projectStateOf(organizationId, project, transaction);
+  if (state.completed) {
     throw new Error(PROJECT_COMPLETED_LOCKED);
+  }
+  if (options.newTask && state.archived) {
+    throw new Error(PROJECT_ARCHIVED_LOCKED);
   }
 }

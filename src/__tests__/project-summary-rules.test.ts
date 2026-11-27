@@ -1,6 +1,11 @@
 // The Projects page cards: completed and archived projects are never active, late or coming due.
 
-import { summarizeProjects, type SummaryProject } from '../services/project-summary-rules';
+import {
+  lifecycleCounts,
+  lifecycleOf,
+  summarizeProjects,
+  type SummaryProject,
+} from '../services/project-summary-rules';
 
 const TODAY = '2026-11-27';
 const project = (overrides: Partial<SummaryProject> = {}): SummaryProject => ({
@@ -9,6 +14,35 @@ const project = (overrides: Partial<SummaryProject> = {}): SummaryProject => ({
   archived: false,
   dueDate: null,
   ...overrides,
+});
+
+describe('which tab a project belongs to', () => {
+  it('treats a custom completed status like the Completed status', () => {
+    expect(lifecycleOf(project({ status: 'COMPLETED' }))).toBe('completed');
+    expect(lifecycleOf(project({ status: 'ACTIVE', customCompleted: true }))).toBe('completed');
+  });
+
+  it('keeps active, on hold, delayed, draft and overdue projects ongoing', () => {
+    for (const status of ['ACTIVE', 'ON_HOLD', 'DELAYED', 'DRAFT', '']) {
+      expect(lifecycleOf(project({ status, dueDate: '2020-01-01' }))).toBe('ongoing');
+    }
+  });
+
+  it('lists an archived project as archived, even when it was completed', () => {
+    expect(lifecycleOf(project({ status: 'COMPLETED', archived: true }))).toBe('archived');
+    expect(lifecycleOf(project({ status: 'ARCHIVED' }))).toBe('archived');
+  });
+
+  it('counts every project in exactly one tab', () => {
+    expect(
+      lifecycleCounts([
+        project(),
+        project({ status: 'ON_HOLD' }),
+        project({ customCompleted: true }),
+        project({ archived: true, customCompleted: true }),
+      ]),
+    ).toEqual({ ongoing: 2, completed: 1, archived: 1 });
+  });
 });
 
 describe('project summary counts', () => {

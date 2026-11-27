@@ -10,6 +10,8 @@ import { DeliverableApprovalState, TaskType } from '../types';
 
 export const PROJECT_COMPLETION_BLOCKED = 'PROJECT_COMPLETION_BLOCKED';
 export const PROJECT_ALREADY_COMPLETED = 'This project is already completed.';
+export const NO_OPEN_PROJECT_STATUS =
+  'This project cannot be reopened because every project status is marked completed. Add an open status in settings.';
 
 export interface OpenWork {
   id: string;

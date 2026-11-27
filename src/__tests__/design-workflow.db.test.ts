@@ -1422,7 +1422,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     it('accepts new work again only after an explicit reopen, and never by moving a task in', async () => {
       const id = await newProject('Closed');
       expect((await complete(id)).status).toBe(200);
-      expect((await createTask(id)).status).toBe(403);
+      const refused = await createTask(id);
+      expect(refused.status).toBe(400);
+      expect(refused.body.message).toBe(REFUSED);
 
       const elsewhere = await newTask('employee', 'Elsewhere');
       const moved = await api('owner', 'PATCH', `/api/tasks/${elsewhere}`, { projectId: id });
@@ -1515,12 +1517,14 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         delayedProjects: 2,
         upcomingDeadlines: 2,
         pendingApprovals: 3,
+        tabs: { ongoing: 14, completed: 1, archived: 1 },
       });
       expect(await summaryOf('owner')).toEqual(ownerBefore);
     });
 
     it('follows role permissions', async () => {
       expect(await summaryOf('outsider')).toEqual({
+        tabs: { ongoing: 0, completed: 0, archived: 0 },
         activeProjects: 0,
         delayedProjects: 0,
         upcomingDeadlines: 0,
@@ -1569,6 +1573,190 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         activeProjects: before.activeProjects,
         delayedProjects: before.delayedProjects,
       });
+    });
+  });
+
+  describe('project tabs, task creation choices and closed projects', () => {
+    const COMPLETED_MESSAGE =
+      'This project is completed. Reopen the project before adding or reopening its tasks.';
+    const ARCHIVED_MESSAGE = 'This project is archived. Restore the project before adding tasks.';
+    const createIn = (who: Who, inProject: string) =>
+      api(who, 'POST', `/api/projects/${inProject}/tasks`, { title: 'New work', deadline: '2030-01-01' });
+    const listed = async (who: Who | 'otherOwner', query: string) => {
+      const res = await api(who, 'GET', `/api/projects?${query}`);
+      expect(res.status).toBe(200);
+      return res.body.data as { projects: any[]; pagination: { total: number } };
+    };
+    const idsIn = async (query: string) => (await listed('owner', `${query}&limit=500`)).projects.map((p) => p.id);
+    const choicesFor = async (who: Who) => {
+      const res = await api(who, 'GET', '/api/projects/task-creation-options');
+      expect(res.status).toBe(200);
+      return res.body.data as { projects: Array<{ id: string }>; emptyReason: string | null };
+    };
+
+    let deliveredStatusId = '';
+    beforeAll(async () => {
+      deliveredStatusId = (
+        await M.ProjectStatus.create({
+          organizationId: orgA,
+          name: 'Delivered',
+          color: '#000000',
+          sortOrder: 10,
+          isCompleted: true,
+          createdBy: ids.owner,
+        })
+      ).id;
+    });
+
+    /** A project closed only through a custom status: its own status still says Active. */
+    async function deliveredProject(name: string) {
+      const id = await newProject(name);
+      const taskId = await newTask('employee', `${name} task`, id);
+      await M.Task.update({ statusId: statusIds.Completed }, { where: { id: taskId } });
+      await M.Project.update({ statusId: deliveredStatusId }, { where: { id } });
+      return { id, taskId };
+    }
+
+    it('closes the custom completed status loophole for tasks, subtasks and the lock', async () => {
+      const { id, taskId } = await deliveredProject('Delivered work');
+
+      const refused = await createIn('manager', id);
+      expect(refused.status).toBe(400);
+      expect(refused.body.message).toBe(COMPLETED_MESSAGE);
+      await expect(
+        subtasks.createSubtask(...actor('employee'), taskId, { title: 'Late' }),
+      ).rejects.toThrow(COMPLETED_MESSAGE);
+      const { lockOpenProject } = await import('../services/project-lock');
+      await expect(db.transaction((tx) => lockOpenProject(orgA, id, tx))).rejects.toThrow(COMPLETED_MESSAGE);
+      expect(await M.Task.count({ where: { projectId: id } })).toBe(1);
+
+      expect(await idsIn('lifecycle=completed')).toContain(id);
+      expect(await idsIn('lifecycle=ongoing')).not.toContain(id);
+      expect((await api('owner', 'GET', `/api/projects/${id}`)).body.data.lifecycle).toBe('completed');
+      expect((await api('owner', 'PATCH', `/api/projects/${id}`, { status: 'COMPLETED' })).status).toBe(409);
+    });
+
+    it('reopens such a project into an open status, keeping its work', async () => {
+      const { id, taskId } = await deliveredProject('Delivered, reopened');
+      const before = (await M.Task.findByPk(taskId))!.toJSON();
+
+      expect((await api('employee', 'PATCH', `/api/projects/${id}`, { status: 'ACTIVE' })).status).toBe(403);
+      expect((await api('manager', 'PATCH', `/api/projects/${id}`, { status: 'ACTIVE' })).status).toBe(200);
+
+      expect((await M.Project.findByPk(id))!.statusId).not.toBe(deliveredStatusId);
+      expect((await M.Task.findByPk(taskId))!.toJSON()).toEqual(before);
+      expect(await idsIn('lifecycle=ongoing')).toContain(id);
+      expect((await createIn('manager', id)).status).toBe(201);
+    });
+
+    it('takes no new tasks or subtasks while archived, and says so', async () => {
+      const id = await newProject('Shelved');
+      const taskId = await newTask('employee', 'Shelved task', id);
+      expect((await api('owner', 'PATCH', `/api/projects/${id}`, { status: 'ARCHIVED' })).status).toBe(200);
+
+      const refused = await createIn('manager', id);
+      expect(refused.status).toBe(400);
+      expect(refused.body.message).toBe(ARCHIVED_MESSAGE);
+      await expect(
+        subtasks.createSubtask(...actor('employee'), taskId, { title: 'Late' }),
+      ).rejects.toThrow(ARCHIVED_MESSAGE);
+    });
+
+    it('still answers Forbidden to anyone without the right, whether the project is open or closed', async () => {
+      const open = await newProject('Not theirs', ids.owner);
+      const closed = await newProject('Not theirs, closed', ids.owner);
+      await M.Project.update({ status: 'COMPLETED' }, { where: { id: closed } });
+      for (const id of [open, closed]) {
+        for (const who of ['manager', 'employee', 'outsider'] as const) {
+          const res = await createIn(who, id);
+          expect(res.status).toBe(403);
+          expect(res.body.message).not.toContain('completed');
+        }
+      }
+
+      const { id, taskId } = await deliveredProject('Colleague');
+      expect(id).toBeTruthy();
+      await expect(
+        subtasks.createSubtask(...actor('colleague'), taskId, { title: 'Not mine' }),
+      ).rejects.toThrow('Forbidden');
+    });
+
+    it('offers only open projects the person may create tasks in', async () => {
+      const { ProjectCoManager } = await import('../models/project-co-manager.model');
+      const mine = await newProject('Offered');
+      const completed = await newProject('Offered: completed');
+      await M.Project.update({ status: 'COMPLETED' }, { where: { id: completed } });
+      const delivered = (await deliveredProject('Offered: delivered')).id;
+      const archived = await newProject('Offered: archived');
+      await M.Project.update({ archivedAt: new Date() }, { where: { id: archived } });
+      const owners = await newProject('Offered: owner run', ids.owner);
+      const coWith = await newProject('Offered: co-managed', ids.owner);
+      const coWithout = await newProject('Offered: co-managed, no creation', ids.owner);
+      for (const [id, canCreateTasks] of [[coWith, true], [coWithout, false]] as const) {
+        await ProjectCoManager.create({ organizationId: orgA, projectId: id, userId: ids.manager, canCreateTasks });
+      }
+
+      const manager = (await choicesFor('manager')).projects.map((p) => p.id);
+      expect(manager).toEqual(expect.arrayContaining([mine, coWith]));
+      for (const id of [completed, delivered, archived, owners, coWithout]) expect(manager).not.toContain(id);
+
+      const owner = (await choicesFor('owner')).projects.map((p) => p.id);
+      expect(owner).toEqual(expect.arrayContaining([mine, owners, coWith, coWithout]));
+      for (const id of [completed, delivered, archived]) expect(owner).not.toContain(id);
+
+      // Every offered project accepts a task.
+      expect((await createIn('manager', coWith)).status).toBe(201);
+      expect((await createIn('manager', coWithout)).status).toBe(403);
+
+      expect(await choicesFor('employee')).toEqual({ projects: [], emptyReason: 'NOT_ALLOWED' });
+    });
+
+    it('says why there is nothing to offer', async () => {
+      const { listTaskCreationProjects } = await import('../services/task-creation-options.service');
+      const role = (await M.Role.findOne({ where: { name: 'Manager', isSystem: true } }))!.id;
+      const fresh = await M.User.create({
+        firstName: 'new',
+        lastName: 'Manager',
+        name: 'New Manager',
+        phoneNumber: `+${crypto.randomBytes(8).toString('hex')}`,
+        email: `fresh-${crypto.randomBytes(4).toString('hex')}@design.test`,
+        organizationId: orgA,
+        roleId: role,
+        status: 'ACTIVE',
+      });
+      const choices = () => listTaskCreationProjects(AppRole.MANAGER, fresh.id, orgA);
+      expect(await choices()).toEqual({ projects: [], emptyReason: 'NONE_ASSIGNED' });
+
+      const only = await newProject('Their only project', fresh.id);
+      await M.Project.update({ status: 'COMPLETED' }, { where: { id: only } });
+      expect(await choices()).toEqual({ projects: [], emptyReason: 'ALL_CLOSED' });
+    });
+
+    it('splits the list into tabs whose totals match the counts, across pages and roles', async () => {
+      await deliveredProject('Tabbed zebra');
+      const held = await newProject('Tabbed zebra on hold');
+      await M.Project.update({ status: 'ON_HOLD' }, { where: { id: held } });
+
+      for (const who of ['owner', 'manager', 'employee', 'otherOwner'] as const) {
+        const { tabs } = (await api(who, 'GET', '/api/projects/summary')).body.data;
+        for (const lifecycle of ['ongoing', 'completed', 'archived'] as const) {
+          // One per page: the total still covers every project in the tab.
+          expect((await listed(who, `lifecycle=${lifecycle}&limit=1`)).pagination.total).toBe(tabs[lifecycle]);
+        }
+      }
+
+      const ongoing = await idsIn('lifecycle=ongoing');
+      const done = await idsIn('lifecycle=completed');
+      const archived = await idsIn('lifecycle=archived');
+      const all = [...ongoing, ...done, ...archived];
+      expect(new Set(all).size).toBe(all.length);
+      expect(all.length).toBe(await M.Project.count({ where: { organizationId: orgA } }));
+
+      // Search and the status filters work inside a tab.
+      expect((await listed('owner', 'lifecycle=ongoing&search=zebra')).projects.map((p) => p.id)).toEqual([held]);
+      expect((await listed('owner', 'lifecycle=completed&search=zebra')).pagination.total).toBe(1);
+      expect((await listed('owner', 'lifecycle=ongoing&status=ON_HOLD&search=zebra')).pagination.total).toBe(1);
+      expect((await listed('owner', 'lifecycle=ongoing&status=DELAYED&search=zebra')).pagination.total).toBe(0);
     });
   });
 
