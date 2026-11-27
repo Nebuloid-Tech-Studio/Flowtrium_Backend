@@ -5,6 +5,7 @@ import type { Response } from 'express';
 import { QueryTypes } from 'sequelize';
 import sequelize from '../config/database';
 import { getStorageProvider, LocalStorageProvider } from './storage.service';
+import { isPrivateKey, privatePathOf } from './design-storage';
 
 type Row = Record<string, unknown>;
 
@@ -66,9 +67,11 @@ function addStoredFiles(archive: Archiver, files: StoredFileRow[], folder: strin
 
   const root = path.resolve(storage.rootDir);
   for (const file of files) {
-    const absolute = path.resolve(root, file.storageKey);
+    // Which rows may be exported is decided by the query; this only finds the file.
+    const isPrivate = isPrivateKey(file.storageKey);
+    const absolute = isPrivate ? privatePathOf(file.storageKey) : path.resolve(root, file.storageKey);
     // Never read outside the uploads folder, whatever the stored key says.
-    if (!absolute.startsWith(root + path.sep) || !fs.existsSync(absolute)) continue;
+    if ((!isPrivate && !absolute.startsWith(root + path.sep)) || !fs.existsSync(absolute)) continue;
     archive.file(absolute, { name: `${folder}/${file.id}-${safeName(file.originalName || 'file')}` });
   }
 }

@@ -68,6 +68,8 @@ async function start(): Promise<void> {
     startDeletionJob();
     const { startReminderJob } = await import('./jobs/reminder.job');
     startReminderJob();
+    const { startDesignDriveSyncJob } = await import('./jobs/design-drive-sync.job');
+    startDesignDriveSyncJob();
     const { startWorkzenLiveScreensJob } = await import('./jobs/workzen-live-screens.job');
     startWorkzenLiveScreensJob();
 

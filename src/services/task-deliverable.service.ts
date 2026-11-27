@@ -1,5 +1,5 @@
 import { notifyDesignDecision } from './task-notifications.service';
-import { Op, Transaction, QueryTypes } from 'sequelize';
+import { Op, Transaction } from 'sequelize';
 import path from 'path';
 import sequelize from '../config/database';
 import { TaskDeliverable } from '../models/task-deliverable.model';
@@ -19,11 +19,18 @@ import {
   workingDraft,
 } from './design-visibility';
 import { integratorsFor } from './design-submission.service';
+import {
+  isPrivateKey,
+  privatePathOf,
+  removePrivateFile,
+  removeUnreferencedDesignFiles,
+  savePrivateFile,
+} from './design-storage';
 import { TaskIntegration } from '../models/task-integration.model';
 import type { TaskAccessContext } from './task-authorization.service';
 import { Task } from '../models/task.model';
 import { TaskComment } from '../models/task-comment.model';
-import { StorageProvider, driveIdOf, getStorageProvider, getOrganizationStorageProvider, generateStorageKey } from './storage.service';
+import { driveIdOf, getStorageProvider, getOrganizationStorageProvider } from './storage.service';
 import { GoogleDriveStorageProvider, DriveFileStream } from './google-drive-storage.provider';
 
 const taskAuthorization = new TaskAuthorizationService();
@@ -69,9 +76,12 @@ export function toVersionJson(version: TaskDeliverableVersion | Record<string, u
   const j = typeof (version as any).toJSON === 'function' ? (version as any).toJSON() : version;
   let url = j.url;
   if (!url) {
-    // A draft never gets a public address: only the signed-in download route, which checks who is asking.
-    if ((driveIdOf(j) || isDraft(j)) && taskId && j.deliverableId) {
+    // Drafts and privately stored files never get a public address: only the signed-in download route, which checks
+    // who is asking.
+    if ((driveIdOf(j) || isDraft(j) || isPrivateKey(j.storageKey)) && taskId && j.deliverableId) {
       url = `/api/tasks/${taskId}/deliverables/${j.deliverableId}/versions/${j.id}/download`;
+    } else if (isPrivateKey(j.storageKey)) {
+      url = null;
     } else {
       const provider = getStorageProvider();
       url = provider.getPublicUrl ? provider.getPublicUrl(j.storageKey) : null;
@@ -213,31 +223,6 @@ async function lockTaskForDrafting(organizationId: string, taskId: string, tx: T
   }
   if (await isInReview(organizationId, task)) {
     throw new Error(DESIGNS_LOCKED_IN_REVIEW);
-  }
-}
-
-/** Removes the stored files of deleted versions, keeping any file another version still points to. */
-async function removeUnusedFiles(
-  organizationId: string,
-  removed: Array<{ storageKey: string | null; driveFileId: string | null }>,
-): Promise<void> {
-  const keys = removed
-    .map((v) => v.driveFileId || v.storageKey)
-    .filter((k): k is string => typeof k === 'string' && k.length > 0);
-  if (keys.length === 0) return;
-  const stillUsed = await TaskDeliverableVersion.findAll({
-    where: { organizationId, [Op.or]: [{ storageKey: { [Op.in]: keys } }, { driveFileId: { [Op.in]: keys } }] },
-    attributes: ['storageKey', 'driveFileId'],
-  });
-  const inUse = new Set(stillUsed.flatMap((v) => [v.storageKey, v.driveFileId]));
-  const provider = await getOrganizationStorageProvider(organizationId);
-  for (const key of keys) {
-    if (inUse.has(key)) continue;
-    try {
-      await provider.remove(key);
-    } catch (err) {
-      console.error('Failed to remove a replaced design file:', err);
-    }
   }
 }
 
@@ -485,28 +470,7 @@ export async function deleteDeliverable(
     }
 
     await record.destroy({ transaction: tx });
-  }).then(async () => {
-    const provider = await getOrganizationStorageProvider(organizationId);
-    const keys: string[] = (record as any).versions
-      ?.map((v: any) => v.driveFileId || v.storageKey)
-      .filter((k: unknown): k is string => typeof k === 'string' && k.length > 0) ?? [];
-    if (keys.length === 0) return;
-    // An integrated design shares its file with the subtask it came from: keep any file still in use.
-    const stillUsed = await TaskDeliverableVersion.findAll({
-      where: {
-        organizationId,
-        deliverableId: { [Op.ne]: record.id },
-        [Op.or]: [{ storageKey: { [Op.in]: keys } }, { driveFileId: { [Op.in]: keys } }],
-      },
-      attributes: ['storageKey', 'driveFileId'],
-    });
-    const inUse = new Set(stillUsed.flatMap((v) => [v.storageKey, v.driveFileId]));
-    for (const key of keys) {
-      if (!inUse.has(key)) {
-        await provider.remove(key);
-      }
-    }
-  });
+  }).then(() => removeUnreferencedDesignFiles(organizationId, (record as any).versions ?? []));
 }
 
 export async function listVersions(
@@ -611,7 +575,7 @@ export async function removeDraft(
     return { storageKey: draft.storageKey, driveFileId: draft.driveFileId };
   });
 
-  await removeUnusedFiles(organizationId, [removed]);
+  await removeUnreferencedDesignFiles(organizationId, [removed]);
 }
 
 export interface VersionUploadInput {
@@ -661,55 +625,15 @@ export async function createVersion(
   let mimeType: string | null = null;
   let fileSize: number | null = null;
   let versionUrl: string | null = null;
-  let driveFileId: string | null = null;
-  let provider: StorageProvider | null = null;
 
   if (file) {
     deliveryType = input.deliveryType ? (input.deliveryType as AttachmentType) : AttachmentType.FILE;
     if (deliveryType === AttachmentType.LINK) {
       throw new Error('LINK versions require a URL instead of a file');
     }
-    storageKey = generateStorageKey(file.originalname);
-    provider = await getOrganizationStorageProvider(organizationId);
-
-    let taskContext: { taskId: string; taskTitle: string; projectId: string; projectName: string; orgName: string } | undefined;
-    if (ctx.task) {
-      const orgResult = await sequelize.query<{ companyName: string }>(
-        `SELECT "companyName" FROM "organization_settings" WHERE "id" = :orgId`,
-        { replacements: { orgId: organizationId }, type: QueryTypes.SELECT },
-      );
-      taskContext = {
-        taskId,
-        taskTitle: ctx.task.title,
-        projectId: ctx.task.projectId,
-        projectName: ctx.project?.name ?? 'Project',
-        orgName: orgResult[0]?.companyName ?? 'Organization',
-      };
-    }
-
-    if ('saveAndReturnKey' in provider) {
-      driveFileId = await (provider as any).saveAndReturnKey({
-        originalName: file.originalname,
-        fileName: path.basename(storageKey),
-        storageKey,
-        mimeType: file.mimetype,
-        fileSize: file.size,
-        buffer: file.buffer,
-        taskContext,
-      });
-    } else {
-      await provider.save({
-        originalName: file.originalname,
-        fileName: path.basename(storageKey),
-        storageKey,
-        mimeType: file.mimetype,
-        fileSize: file.size,
-        buffer: file.buffer,
-      });
-    }
-    if (driveFileId) {
-      storageKey = driveFileId;
-    }
+    // Every upload is a draft, so the file goes to private storage only. Google Drive, when connected, receives a copy
+    // after the design is submitted (design-drive-sync.service).
+    storageKey = await savePrivateFile(file);
     originalName = file.originalname;
     fileName = path.basename(storageKey);
     mimeType = file.mimetype;
@@ -770,7 +694,7 @@ export async function createVersion(
           submittedBy: null,
           submittedAt: null,
           uploadedBy: userId,
-          driveFileId,
+          driveFileId: null,
         },
         { transaction: tx },
       );
@@ -781,16 +705,12 @@ export async function createVersion(
       };
     });
 
-    await removeUnusedFiles(organizationId, saved.replaced);
+    await removeUnreferencedDesignFiles(organizationId, saved.replaced);
     const version = await loadVersion(organizationId, deliverableId, saved.version.id);
     return toVersionJson(version, taskId) as Record<string, unknown>;
   } catch (dbError) {
-    if (driveFileId && provider) {
-      try {
-        await provider.remove(driveFileId);
-      } catch {
-        // Cleanup failure is logged but does not mask the original DB error
-      }
+    if (storageKey) {
+      await removePrivateFile(storageKey);
     }
     throw dbError;
   }
@@ -1184,6 +1104,11 @@ export async function downloadVersion(
     if (provider instanceof GoogleDriveStorageProvider) {
       return provider.getFileStream(driveId);
     }
+  }
+
+  // Private files are served from private storage whether or not the organization uses Google Drive.
+  if (isPrivateKey(record.storageKey)) {
+    return { filePath: privatePathOf(record.storageKey as string) };
   }
 
   if (record.storageKey) {

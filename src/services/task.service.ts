@@ -23,6 +23,9 @@ import { effectiveTaskProgress } from './task-progress.service';
 import { notifyTaskAssigned } from './task-notifications.service';
 import { addAssigneeToTeam } from './project-member.service';
 import { destroyTasksWithDependents, removeStoredFiles } from './task-deletion.service';
+import { STATUS_REVIEW_BLOCKED } from './task-status-rules';
+import { assertCompletionAllowed, assertStatusChangeAllowed, lockTaskForStatus } from './task-status-guard.service';
+import { tasksNeedingRevision } from './task-revision-state';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -192,10 +195,15 @@ export async function getTasksByProject(
   });
 
   const count = await Task.count({ where });
+  const revisions = await tasksNeedingRevision(
+    organizationId,
+    rows.map((row) => ({ id: row.id, statusName: (row.toJSON() as any).taskStatus?.name })),
+  );
 
   const tasks = rows.map((task) => {
     const t = task.toJSON() as any;
     return {
+      needsRevision: revisions.has(t.id),
       id: t.id,
       title: t.title,
       description: t.description,
@@ -433,7 +441,14 @@ export async function getGlobalTasks(
     accessibleProjectIds,
   );
 
-  const tasks = rows.map((task) => mapTaskListItem(task, permissionsByTask.get(task.id)!));
+  const revisions = await tasksNeedingRevision(
+    organizationId,
+    rows.map((row) => ({ id: row.id, statusName: (row.toJSON() as any).taskStatus?.name })),
+  );
+  const tasks = rows.map((task) => ({
+    ...mapTaskListItem(task, permissionsByTask.get(task.id)!),
+    needsRevision: revisions.has(task.id),
+  }));
 
   return {
     tasks,
@@ -540,7 +555,7 @@ export async function createTask(
 
 export const DEADLINE_REQUIRED = 'Deadline is required';
 export const STATUS_COMPLETE_BLOCKED = 'Only the Owner can mark a task Completed directly. Submit it for review instead.';
-export const STATUS_REVIEW_BLOCKED = 'Use "Submit for review" or "Ask for revision" to move a task into review.';
+export { STATUS_REVIEW_BLOCKED };
 
 export async function updateTask(
   userRole: TaskAccessContext['userRole'],
@@ -586,11 +601,6 @@ export async function updateTask(
       if (name === 'under review' || name === 'revision required') {
         throw new Error(STATUS_REVIEW_BLOCKED);
       }
-      // Nor can an edit take a task out of review: that would drop the round its submitted designs belong to.
-      const current = await TaskStatus.findOne({ where: { id: task.statusId, organizationId } });
-      if (current?.name.trim().toLowerCase() === 'under review' && userRole !== Role.OWNER) {
-        throw new Error(STATUS_REVIEW_BLOCKED);
-      }
     }
   }
 
@@ -607,6 +617,23 @@ export async function updateTask(
   }
 
   return sequelize.transaction(async (t: Transaction) => {
+    // Status and completion follow the review rules for everyone, the Owner included: review is left only by
+    // approving or asking for a revision, and work that needs approval is completed only by approving it.
+    const statusRequested = data.statusId !== undefined && data.statusId !== task.statusId;
+    const finishing = data.progress !== undefined && data.progress >= 100 && task.progress < 100;
+    if (statusRequested || finishing) {
+      const locked = await lockTaskForStatus(organizationId, task.id, t);
+      if (locked.statusId !== task.statusId) {
+        throw new Error('The task changed while you were deciding. Reload and try again.');
+      }
+      if (statusRequested) {
+        await assertStatusChangeAllowed(organizationId, locked, data.statusId as string, t);
+      }
+      if (finishing) {
+        await assertCompletionAllowed(organizationId, locked, t);
+      }
+    }
+
     const fieldChanges: FieldChange[] = [];
 
     if (data.title !== undefined && data.title !== task.title) {

@@ -9,6 +9,9 @@ export interface DriveFileStream {
   fileName: string;
 }
 
+/** The private Drive property that records which stored file an upload came from. */
+export const DRIVE_UPLOAD_KEY_PROPERTY = 'flowtriumUpload';
+
 export class GoogleDriveStorageProvider implements StorageProvider {
   readonly name = 'google-drive';
   private readonly orgId: string;
@@ -19,6 +22,29 @@ export class GoogleDriveStorageProvider implements StorageProvider {
 
   async save(file: SaveFileInput): Promise<void> {
     await this.saveAndReturnKey(file);
+  }
+
+  /**
+   * Uploads a file at most once for a key: if an earlier attempt already created it (even one whose answer was lost),
+   * that file is returned. A failed search fails the attempt, so it never creates a second copy on a guess.
+   */
+  async saveOnce(key: string, file: SaveFileInput): Promise<string> {
+    const drive = await googleDriveService.getAuthenticatedDriveClient(this.orgId);
+    const found = await drive.files.list({
+      q: `appProperties has { key='${DRIVE_UPLOAD_KEY_PROPERTY}' and value='${key}' } and trashed = false`,
+      fields: 'files(id)',
+      spaces: 'drive',
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
+    });
+    const existing = found.data.files?.[0]?.id;
+    if (existing) return existing;
+
+    const created = await this.saveAndReturnKey({ ...file, idempotencyKey: key });
+    if (!created) {
+      throw new Error('Unable to upload file to Google Drive');
+    }
+    return created;
   }
 
   async saveAndReturnKey(file: SaveFileInput): Promise<string | null> {
@@ -75,6 +101,9 @@ export class GoogleDriveStorageProvider implements StorageProvider {
         requestBody: {
           name: file.originalName,
           parents: [parentFolderId],
+          ...(file.idempotencyKey
+            ? { appProperties: { [DRIVE_UPLOAD_KEY_PROPERTY]: file.idempotencyKey } }
+            : {}),
         },
         media: {
           mimeType: file.mimeType,

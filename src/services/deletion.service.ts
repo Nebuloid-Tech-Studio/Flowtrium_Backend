@@ -6,6 +6,7 @@ import { Role } from '../models/role.model';
 import { AdminError, findManagedOrganization, findManagedUser } from './admin.service';
 import { logAdminAction } from './audit.service';
 import { getStorageProvider } from './storage.service';
+import { isPrivateKey, removePrivateFile } from './design-storage';
 
 export const DELETION_GRACE_DAYS = 30;
 
@@ -152,7 +153,11 @@ export async function purgeOrganization(organizationId: string, actorEmail: stri
 
   // Files are removed only after the database delete has committed.
   const storage = getStorageProvider();
-  await Promise.all(files.map((file) => storage.remove(file.storageKey)));
+  await Promise.all(
+    files.map((file) =>
+      isPrivateKey(file.storageKey) ? removePrivateFile(file.storageKey) : storage.remove(file.storageKey),
+    ),
+  );
 
   await logAdminAction(actorEmail, 'ORGANIZATION_DELETED', 'ORGANIZATION', organization.id, organization.companyName);
   return { id: organization.id };

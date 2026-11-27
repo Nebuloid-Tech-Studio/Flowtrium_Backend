@@ -244,7 +244,8 @@ export async function downloadVersion(req: AuthRequest, res: Response, next: Nex
       result.stream.pipe(res);
     } else if ('filePath' in result) {
       console.log('[DeliverableDownload] serving local file:', result.filePath);
-      res.sendFile(result.filePath);
+      // Private design files live in a dot folder, which sendFile would otherwise refuse. Access was checked above.
+      res.sendFile(result.filePath, { dotfiles: 'allow' });
     } else {
       console.error('[DeliverableDownload] file not available');
       sendError(res, 'File not available for download', 404);

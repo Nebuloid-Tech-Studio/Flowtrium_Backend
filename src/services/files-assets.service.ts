@@ -1,4 +1,5 @@
 import { driveIdOf } from './storage.service';
+import { isPrivateKey } from './design-storage';
 import { QueryTypes, Op } from 'sequelize';
 import sequelize from '../config/database';
 import { TaskAttachment } from '../models/task-attachment.model';
@@ -327,7 +328,7 @@ export async function listFilesAssets(
     if (row.source === 'attachment') {
       downloadUrl = row.url || (driveIdOf(row) ? `/api/tasks/${row.taskId}/attachments/${row.id}/download?preview` : null);
     } else {
-      downloadUrl = row.url || (driveIdOf(row) ? `/api/tasks/${row.taskId}/deliverables/${row.deliverableId}/versions/${row.id}/download?preview` : null);
+      downloadUrl = row.url || (driveIdOf(row) || isPrivateKey(row.storageKey) ? `/api/tasks/${row.taskId}/deliverables/${row.deliverableId}/versions/${row.id}/download?preview` : null);
     }
 
     return {
@@ -783,7 +784,7 @@ export async function listFilesForTask(
     let downloadUrl: string | null = null;
     if (v.url) {
       downloadUrl = v.url;
-    } else if (v.driveFileId) {
+    } else if (v.driveFileId || isPrivateKey(v.storageKey)) {
       downloadUrl = `/api/tasks/${taskId}/deliverables/${v.deliverableId}/versions/${v.id}/download`;
     }
 

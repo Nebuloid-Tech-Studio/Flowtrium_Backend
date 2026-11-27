@@ -2,6 +2,8 @@ import path from 'path';
 import { NextFunction, Request, Response } from 'express';
 import { TaskDeliverableVersion } from '../models/task-deliverable-version.model';
 import { isDraft } from '../services/design-visibility';
+import { privateRoot } from '../services/design-storage';
+import { LocalStorageProvider } from '../services/storage.service';
 
 /** The storage key a static request names, written the way keys are stored. Null for a path that cannot be read. */
 export function storageKeyOf(requestPath: string): string | null {
@@ -20,6 +22,12 @@ export function storageKeyOf(requestPath: string): string | null {
 export async function draftUploadGuard(req: Request, res: Response, next: NextFunction): Promise<void> {
   const key = storageKeyOf(req.path);
   if (key === null) {
+    res.status(404).end();
+    return;
+  }
+  // The private design folder is never served as a static file, wherever it has been configured to be.
+  const requested = path.resolve(new LocalStorageProvider().rootDir, key);
+  if (requested === privateRoot() || requested.startsWith(privateRoot() + path.sep)) {
     res.status(404).end();
     return;
   }

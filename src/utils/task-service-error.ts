@@ -1,5 +1,6 @@
 import { Response, NextFunction } from 'express';
 import { sendError } from './response';
+import { STATUS_RULE_MESSAGES } from '../services/task-status-rules';
 
 export interface BlockingDeliverableInfo {
   id: string;
@@ -87,6 +88,7 @@ const BAD_REQUEST = new Set([
   'Only the latest version of a design can be integrated',
   'Approve this design before integrating it into the task',
   'This design is already integrated into the task',
+  ...STATUS_RULE_MESSAGES,
 ]);
 
 export function handleTaskServiceError(err: unknown, res: Response, next: NextFunction): void {

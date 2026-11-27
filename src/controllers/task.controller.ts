@@ -2,6 +2,7 @@ import { Response, NextFunction } from 'express';
 import * as taskService from '../services/task.service';
 import { sendSuccess, sendError } from '../utils/response';
 import { AuthRequest } from '../types';
+import { STATUS_RULE_MESSAGES } from '../services/task-status-rules';
 
 export async function list(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -105,6 +106,13 @@ export async function create(req: AuthRequest, res: Response, next: NextFunction
       sendError(res, err.message, 403);
       return;
     }
+    if (
+      err instanceof Error &&
+      (err.message === taskService.STATUS_COMPLETE_BLOCKED || STATUS_RULE_MESSAGES.includes(err.message))
+    ) {
+      sendError(res, err.message, 400);
+      return;
+    }
     if (err instanceof Error && (err.message === 'Project not found' || err.message === 'Department not found in your organization' || err.message === 'Assignee not found in your organization' || err.message === 'Task status not found in your organization' || err.message === 'No task status found. Please create a task status first.')) {
       sendError(res, err.message, 404);
       return;
@@ -134,7 +142,9 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
     }
     if (
       err instanceof Error &&
-      (err.message === taskService.STATUS_COMPLETE_BLOCKED || err.message === taskService.STATUS_REVIEW_BLOCKED || err.message === taskService.DEADLINE_REQUIRED)
+      (err.message === taskService.STATUS_COMPLETE_BLOCKED ||
+        STATUS_RULE_MESSAGES.includes(err.message) ||
+        err.message === taskService.DEADLINE_REQUIRED)
     ) {
       sendError(res, err.message, 400);
       return;

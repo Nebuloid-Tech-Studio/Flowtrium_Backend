@@ -5,7 +5,8 @@ import os from 'os';
 import path from 'path';
 import express from 'express';
 import { Server } from 'http';
-import { PassThrough } from 'stream';
+import { PassThrough, Readable } from 'stream';
+import zlib from 'zlib';
 import { Sequelize } from 'sequelize';
 import { DeliverableApprovalState, ProjectStatus as ProjectStatusEnum, Role as AppRole, TaskType } from '../types';
 
@@ -323,12 +324,6 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       await M.Task.update({ assigneeId: ids.employee }, { where: { id: taskId } });
     });
 
-    it('keeps an organization export working with drafts present', async () => {
-      const sink = Object.assign(new PassThrough(), { setHeader: () => undefined });
-      sink.resume();
-      await expect(exporter.streamOrganizationExport(orgA, 'Tenant A', sink)).resolves.toBeUndefined();
-    });
-
     it('can be replaced, keeping one draft, and removed by its author', async () => {
       const replacement = await upload('employee', taskId, d.id, 'replacement.png');
       expect(replacement.versionNumber).toBe(1);
@@ -381,7 +376,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       );
       await expect(
         taskService.updateTask(AppRole.MANAGER, ids.manager, orgA, taskId, { statusId: statusIds['In Progress'] }),
-      ).rejects.toThrow('Use "Submit for review"');
+      ).rejects.toThrow('This is under review');
     });
 
     it('refuses someone else while the assignee has unsubmitted designs, changing nothing', async () => {
@@ -671,6 +666,441 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       );
       const inbox = await approvals.listApprovals(AppRole.OWNER, ids.otherOwner, orgB, {});
       expect(inbox.items).toEqual([]);
+    });
+  });
+
+  /** The files inside a zip archive, read from its central directory. */
+  function unzip(archive: Buffer): Map<string, Buffer> {
+    const entries = new Map<string, Buffer>();
+    let end = archive.length - 22;
+    while (end >= 0 && archive.readUInt32LE(end) !== 0x06054b50) end -= 1;
+    const count = archive.readUInt16LE(end + 10);
+    let at = archive.readUInt32LE(end + 16);
+    for (let i = 0; i < count; i++) {
+      const method = archive.readUInt16LE(at + 10);
+      const size = archive.readUInt32LE(at + 20);
+      const nameLength = archive.readUInt16LE(at + 28);
+      const local = archive.readUInt32LE(at + 42);
+      const name = archive.subarray(at + 46, at + 46 + nameLength).toString('utf8');
+      const start = local + 30 + archive.readUInt16LE(local + 26) + archive.readUInt16LE(local + 28);
+      const raw = archive.subarray(start, start + size);
+      entries.set(name, method === 8 ? zlib.inflateRawSync(raw) : Buffer.from(raw));
+      at += 46 + nameLength + archive.readUInt16LE(at + 30) + archive.readUInt16LE(at + 32);
+    }
+    return entries;
+  }
+
+  async function exported(run: (sink: any) => Promise<void>): Promise<Map<string, Buffer>> {
+    const sink = Object.assign(new PassThrough(), { setHeader: () => undefined });
+    const chunks: Buffer[] = [];
+    sink.on('data', (chunk: Buffer) => chunks.push(chunk));
+    const finished = new Promise<void>((resolve) => sink.on('end', () => resolve()));
+    await run(sink);
+    await finished;
+    return unzip(Buffer.concat(chunks));
+  }
+
+  const idsIn = (zip: Map<string, Buffer>, name: string): string[] =>
+    JSON.parse(zip.get(name)!.toString('utf8')).map((row: any) => row.id);
+  const holdsFile = (zip: Map<string, Buffer>, versionId: string) =>
+    [...zip.keys()].some((name) => name.startsWith(`files/deliverables/${versionId}-`));
+
+  describe('what an export contains', () => {
+    let sent: { id: string; versionId: string };
+    let hidden: { id: string; versionId: string };
+    let ownerSketch: { id: string; versionId: string };
+
+    beforeAll(async () => {
+      const submitted = await newTask();
+      sent = await draft('employee', submitted, 'exportsent');
+      await submit('employee', submitted);
+      hidden = await draft('employee', await newTask(), 'exporthidden');
+      ownerSketch = await draft('owner', await newTask(null, 'Owner export'), 'exportowner');
+    });
+
+    it('leaves every unsubmitted draft out of the organization export, records and files alike', async () => {
+      const zip = await exported((sink) => exporter.streamOrganizationExport(orgA, 'Tenant A', sink));
+      const versions = idsIn(zip, 'deliverable-versions.json');
+      expect(versions).toContain(sent.versionId);
+      expect(versions).not.toContain(hidden.versionId);
+      expect(versions).not.toContain(ownerSketch.versionId);
+      expect(idsIn(zip, 'deliverables.json')).toContain(sent.id);
+      expect(idsIn(zip, 'deliverables.json')).not.toContain(hidden.id);
+      expect(holdsFile(zip, sent.versionId)).toBe(true);
+      expect(holdsFile(zip, hidden.versionId)).toBe(false);
+      expect(holdsFile(zip, ownerSketch.versionId)).toBe(false);
+      expect(zip.get('deliverables.json')!.toString('utf8')).not.toContain('exporthidden');
+    });
+
+    it('gives a person their own drafts in their personal export, and nobody else theirs', async () => {
+      const mine = await exported((sink) => exporter.streamUserExport(ids.employee, 'employee@design.test', sink));
+      expect(idsIn(mine, 'deliverable-versions.json')).toContain(hidden.versionId);
+      expect(holdsFile(mine, hidden.versionId)).toBe(true);
+      expect(idsIn(mine, 'deliverable-versions.json')).not.toContain(ownerSketch.versionId);
+
+      const owners = await exported((sink) => exporter.streamUserExport(ids.owner, 'owner@design.test', sink));
+      expect(idsIn(owners, 'deliverable-versions.json')).not.toContain(hidden.versionId);
+      expect(holdsFile(owners, hidden.versionId)).toBe(false);
+    });
+  });
+
+  describe('completing a subtask cannot skip approval', () => {
+    let parentId: string;
+
+    async function delegated(title: string): Promise<string> {
+      const sub = await subtasks.createSubtask(...actor('employee'), parentId, { title, assigneeId: ids.recipient });
+      return sub.id;
+    }
+    const tick = (subId: string, completed: boolean) =>
+      subtasks.updateSubtask(...actor('employee'), parentId, subId, { completed });
+
+    /** Every way a plain edit could complete the subtask, each refused with the status left alone. */
+    async function everyRouteRefused(subId: string) {
+      const before = await statusOf(subId);
+      const completed = statusIds.Completed;
+      await expect(tick(subId, true)).rejects.toThrow();
+      await expect(
+        subtasks.updateSubtask(...actor('employee'), parentId, subId, { statusId: completed }),
+      ).rejects.toThrow();
+      await expect(
+        subtasks.updateSubtask(...actor('employee'), parentId, subId, { progress: 100 }),
+      ).rejects.toThrow();
+      await expect(taskService.updateTask(...actor('owner'), subId, { statusId: completed })).rejects.toThrow();
+      await expect(taskService.updateTask(...actor('owner'), subId, { progress: 100 })).rejects.toThrow();
+      await expect(taskService.updateTask(...actor('recipient'), subId, { statusId: completed })).rejects.toThrow();
+
+      const checkbox = await api('employee', 'PATCH', `/api/tasks/${parentId}/subtasks/${subId}`, { completed: true });
+      expect(checkbox.status).toBe(400);
+      const direct = await api('owner', 'PATCH', `/api/tasks/${subId}`, { statusId: completed });
+      expect(direct.status).toBe(400);
+      expect(await statusOf(subId)).toBe(before);
+    }
+
+    beforeAll(async () => {
+      parentId = await newTask('employee', 'Completion parent');
+    });
+
+    it('is refused at every stage until the review approves it', async () => {
+      const subId = await delegated('Needs approval');
+      const design = await draft('recipient', subId, 'gate');
+      await everyRouteRefused(subId); // unsubmitted
+
+      await submit('recipient', subId);
+      await everyRouteRefused(subId); // pending
+
+      await designs.requestChangesVersion(...actor('owner'), subId, design.id, design.versionId, 'Adjust');
+      await everyRouteRefused(subId); // changes requested
+
+      const second = await upload('recipient', subId, design.id, 'gate-v2.png');
+      await submit('recipient', subId);
+      await designs.rejectVersion(...actor('owner'), subId, design.id, second.id, 'No');
+      await everyRouteRefused(subId); // rejected
+
+      const third = await upload('recipient', subId, design.id, 'gate-v3.png');
+      await submit('recipient', subId);
+      await approve('owner', subId, { id: design.id, versionId: third.id });
+      await everyRouteRefused(subId); // designs approved, subtask not yet approved
+
+      await reviews.approveTask(...actor('owner'), subId);
+      expect(await statusOf(subId)).toBe(statusIds.Completed);
+
+      // Reviewed work is reopened only through Reopen.
+      await expect(tick(subId, false)).rejects.toThrow('Only the Owner can reopen it');
+      await reviews.rejectTask(...actor('owner'), subId, 'One more change');
+      expect(await statusOf(subId)).toBe(statusIds.Assigned);
+    });
+
+    it('still lets a subtask with no review requirement be ticked and unticked', async () => {
+      const subId = await delegated('Plain work');
+      await tick(subId, true);
+      expect(await statusOf(subId)).toBe(statusIds.Completed);
+      await tick(subId, false);
+      expect(await statusOf(subId)).not.toBe(statusIds.Completed);
+      await subtasks.updateSubtask(...actor('employee'), parentId, subId, { progress: 100 });
+    });
+
+    it('holds a parent task to its design approvals too, whoever completes it', async () => {
+      const withDesign = await newTask('employee', 'Parent with design');
+      await draft('employee', withDesign, 'parentgate');
+      await expect(
+        taskService.updateTask(...actor('owner'), withDesign, { statusId: statusIds.Completed }),
+      ).rejects.toThrow('designs that need approval');
+      expect(await statusOf(withDesign)).toBe(statusIds.Assigned);
+
+      const plain = await newTask('employee', 'Parent without design');
+      await taskService.updateTask(...actor('owner'), plain, { statusId: statusIds.Completed });
+      expect(await statusOf(plain)).toBe(statusIds.Completed);
+    });
+  });
+
+  describe('review status integrity', () => {
+    it('does not let anyone, the Owner included, edit a task out of review', async () => {
+      const taskId = await newTask();
+      const design = await draft('employee', taskId, 'integrity');
+      await submit('employee', taskId);
+      for (const statusId of [statusIds['In Progress'], statusIds.Assigned, statusIds.Completed]) {
+        await expect(taskService.updateTask(...actor('owner'), taskId, { statusId })).rejects.toThrow();
+      }
+      expect((await api('owner', 'PATCH', `/api/tasks/${taskId}`, { statusId: statusIds.Assigned })).status).toBe(400);
+      expect(await statusOf(taskId)).toBe(statusIds['Under Review']);
+      expect((await versionRow(design.versionId)).approvalStatus).toBe(DeliverableApprovalState.PENDING_APPROVAL);
+    });
+
+    it('keeps a subtask in review when a saved form or an unticked box arrives', async () => {
+      const parentId = await newTask('employee', 'Stale form parent');
+      const sub = await subtasks.createSubtask(...actor('employee'), parentId, {
+        title: 'Stale',
+        assigneeId: ids.recipient,
+      });
+      await submit('recipient', sub.id);
+      await subtasks.updateSubtask(...actor('employee'), parentId, sub.id, {
+        title: 'Stale, renamed',
+        statusId: statusIds.Assigned,
+      });
+      await subtasks.updateSubtask(...actor('employee'), parentId, sub.id, { completed: false });
+      expect(await statusOf(sub.id)).toBe(statusIds['Under Review']);
+    });
+
+    it('can decide a task that is under review without a submission record', async () => {
+      // Older data: the status was set by a direct edit. It must not be stranded now that edits cannot move it.
+      const approved = await newTask();
+      const returned = await newTask();
+      await M.Task.update({ statusId: statusIds['Under Review'] }, { where: { id: [approved, returned] } });
+      await reviews.approveTask(...actor('owner'), approved);
+      expect(await statusOf(approved)).toBe(statusIds.Completed);
+      await reviews.rejectTask(...actor('owner'), returned, 'Please redo');
+      expect(await statusOf(returned)).toBe(statusIds.Assigned);
+    });
+  });
+
+  describe('every view agrees that returned work needs revision', () => {
+    it('flags it in task lists, subtask lists and the detail page, until it is resubmitted', async () => {
+      const parentId = await newTask('employee', 'Revision parent');
+      const sub = await subtasks.createSubtask(...actor('employee'), parentId, {
+        title: 'Revision sub',
+        assigneeId: ids.recipient,
+      });
+      const flags = async () => {
+        const global = await taskService.getGlobalTasks(...actor('owner'), { type: 'ALL', page: 1, limit: 100 });
+        const byProject = await taskService.getTasksByProject(...actor('owner'), projectId, { page: 1, limit: 100 });
+        const subtaskRows = await subtasks.listSubtasks(...actor('owner'), parentId);
+        return [
+          global.tasks.find((t: any) => t.id === parentId).needsRevision,
+          global.tasks.find((t: any) => t.id === sub.id).needsRevision,
+          byProject.tasks.find((t: any) => t.id === parentId).needsRevision,
+          subtaskRows.find((t: any) => t.id === sub.id).needsRevision,
+          (await reviews.getTaskReviewPage(...actor('owner'), parentId)).needsRevision,
+        ];
+      };
+      expect(await flags()).toEqual([false, false, false, false, false]);
+
+      await submit('employee', parentId);
+      await submit('recipient', sub.id);
+      await reviews.rejectTask(...actor('owner'), parentId, 'Redo');
+      await reviews.rejectTask(...actor('owner'), sub.id, 'Redo');
+      expect(await flags()).toEqual([true, true, true, true, true]);
+
+      await submit('employee', parentId);
+      await submit('recipient', sub.id);
+      expect(await flags()).toEqual([false, false, false, false, false]);
+    });
+  });
+
+  // Last: it removes the earlier designs so that only its own are waiting for Drive.
+  describe('with Google Drive connected', () => {
+    const drive = {
+      files: [] as Array<{ id: string; name: string; key: string | null; body: Buffer }>,
+      uploads: 0,
+      mode: 'ok' as 'ok' | 'down' | 'lose-answer',
+    };
+    let sync: any;
+    let storage: any;
+    let privateStore: any;
+
+    const unavailable = () => Object.assign(new Error('Drive is unavailable'), { status: 503 });
+    /** Stands in for Google's Drive client; the real storage provider runs against it. */
+    const client = {
+      files: {
+        list: async ({ q }: { q: string }) => {
+          if (drive.mode === 'down') throw unavailable();
+          const key = /value='([0-9a-f]+)'/.exec(q)?.[1];
+          return { data: { files: drive.files.filter((f) => f.key === key).map((f) => ({ id: f.id })) } };
+        },
+        create: async ({ requestBody, media }: any) => {
+          if (drive.mode === 'down') throw unavailable();
+          const parts: Buffer[] = [];
+          for await (const part of media.body) parts.push(Buffer.from(part));
+          const id = `drive${crypto.randomBytes(8).toString('hex')}`;
+          drive.uploads += 1;
+          drive.files.push({
+            id,
+            name: requestBody.name,
+            key: requestBody.appProperties?.flowtriumUpload ?? null,
+            body: Buffer.concat(parts),
+          });
+          if (drive.mode === 'lose-answer') {
+            drive.mode = 'ok';
+            throw unavailable();
+          }
+          return { data: { id } };
+        },
+        delete: async ({ fileId }: { fileId: string }) => {
+          drive.files = drive.files.filter((f) => f.id !== fileId);
+          return { data: {} };
+        },
+        get: async ({ fileId, alt }: { fileId: string; alt?: string }) => {
+          const found = drive.files.find((f) => f.id === fileId)!;
+          return alt === 'media'
+            ? { data: Readable.from([found.body]) }
+            : { data: { mimeType: 'image/png', name: found.name } };
+        },
+      },
+    };
+
+    const inDrive = (name: string) => drive.files.filter((f) => f.name === name);
+    const onDisk = (storageKey: string) => fs.existsSync(privateStore.privatePathOf(storageKey));
+
+    beforeAll(async () => {
+      sync = await import('../services/design-drive-sync.service');
+      storage = await import('../services/storage.service');
+      privateStore = await import('../services/design-storage');
+      const googleDrive = await import('../services/google-drive.service');
+      jest.spyOn(googleDrive, 'getAuthenticatedDriveClient').mockResolvedValue(client as any);
+      jest.spyOn(googleDrive, 'resolveTaskUploadFolder').mockResolvedValue('task-folder');
+      jest.spyOn(googleDrive, 'ensureFlowtriumRootFolder').mockResolvedValue('root-folder');
+
+      await M.Version.destroy({ where: { organizationId: orgA } });
+      await M.Deliverable.destroy({ where: { organizationId: orgA } });
+      const { OrganizationIntegration } = await import('../models/organization-integration.model');
+      await OrganizationIntegration.create({
+        organizationId: orgA,
+        provider: 'GOOGLE_DRIVE',
+        status: 'CONNECTED',
+        connectedByUserId: ids.owner,
+      } as any);
+      storage.invalidateOrganizationProvider(orgA);
+    });
+
+    afterAll(async () => {
+      const { OrganizationIntegration } = await import('../models/organization-integration.model');
+      await OrganizationIntegration.destroy({ where: { organizationId: orgA } });
+      storage.invalidateOrganizationProvider(orgA);
+      jest.restoreAllMocks();
+    });
+
+    it('sends nothing to Drive while a design is a draft', async () => {
+      const taskId = await newTask();
+      const d = await draft('employee', taskId, 'drivedraft');
+      await settle();
+      expect(await sync.syncPendingDesigns(orgA)).toEqual({ synced: 0, failed: 0 });
+      expect(drive.uploads).toBe(0);
+
+      const row = await versionRow(d.versionId);
+      expect(row.storageKey.startsWith('private/')).toBe(true);
+      expect(row.driveFileId).toBeNull();
+      expect(onDisk(row.storageKey)).toBe(true);
+
+      const download = `/api/tasks/${taskId}/deliverables/${d.id}/versions/${d.versionId}/download`;
+      expect((await api('owner', 'GET', download)).status).toBe(404);
+      const mine = await fetch(`${base}${download}`, { headers: { authorization: `Bearer ${tokens.employee}` } });
+      expect(mine.status).toBe(200);
+      const name = row.storageKey.slice('private/'.length);
+      for (const url of [`/uploads/.private/${name}`, `/uploads/${row.storageKey}`, `/uploads/%2Eprivate/${name}`]) {
+        expect((await fetch(`${base}${url}`)).status).toBe(404);
+      }
+    });
+
+    it('keeps the submission and the file when Drive fails, then copies it once on retry', async () => {
+      const taskId = await newTask();
+      const d = await draft('employee', taskId, 'driveretry');
+      const key = (await versionRow(d.versionId)).storageKey;
+      drive.mode = 'down';
+      await submit('employee', taskId);
+      await settle();
+      expect(await sync.syncDesignFile(orgA, key)).toBe('failed');
+      expect(await statusOf(taskId)).toBe(statusIds['Under Review']);
+      expect(inDrive('driveretry.png')).toHaveLength(0);
+      expect(await designs.downloadVersion(...actor('owner'), taskId, d.id, d.versionId)).toHaveProperty('filePath');
+
+      const before = await versionRow(d.versionId);
+      drive.mode = 'ok';
+      expect(await sync.syncDesignFile(orgA, key)).toBe('synced');
+      const after = await versionRow(d.versionId);
+      expect(inDrive('driveretry.png')).toHaveLength(1);
+      expect(after.driveFileId).toBe(inDrive('driveretry.png')[0].id);
+      expect(after.updatedAt).toEqual(before.updatedAt);
+      expect(after.submittedAt).toEqual(before.submittedAt);
+      expect(onDisk(key)).toBe(false);
+      expect(await designs.downloadVersion(...actor('owner'), taskId, d.id, d.versionId)).toHaveProperty('stream');
+
+      expect(await sync.syncDesignFile(orgA, key)).toBe('skipped');
+      expect(inDrive('driveretry.png')).toHaveLength(1);
+      const logs = await M.ActivityLog.findAll({ where: { taskId } });
+      expect(logs.filter((l: any) => l.details?.transition === 'SUBMITTED_FOR_REVIEW')).toHaveLength(1);
+    });
+
+    it('reuses an upload whose answer was lost instead of copying it again', async () => {
+      const taskId = await newTask();
+      const d = await draft('employee', taskId, 'drivelost');
+      const key = (await versionRow(d.versionId)).storageKey;
+      drive.mode = 'lose-answer';
+      await submit('employee', taskId);
+      await settle();
+      expect((await versionRow(d.versionId)).driveFileId).toBeNull();
+      await sync.syncDesignFile(orgA, key);
+      expect(inDrive('drivelost.png')).toHaveLength(1);
+      expect((await versionRow(d.versionId)).driveFileId).toBe(inDrive('drivelost.png')[0].id);
+    });
+
+    it('copies a file once when two retries run together', async () => {
+      const taskId = await newTask();
+      const d = await draft('employee', taskId, 'drivepair');
+      const key = (await versionRow(d.versionId)).storageKey;
+      drive.mode = 'down';
+      await submit('employee', taskId);
+      await settle();
+      drive.mode = 'ok';
+      await Promise.all([sync.syncDesignFile(orgA, key), sync.syncDesignFile(orgA, key)]);
+      expect(inDrive('drivepair.png')).toHaveLength(1);
+    });
+
+    it('keeps a revised version out of Drive until it is resubmitted', async () => {
+      const taskId = await newTask();
+      const d = await draft('employee', taskId, 'driverevise');
+      await submit('employee', taskId);
+      await settle();
+      await sync.syncPendingDesigns(orgA);
+      await designs.rejectVersion(...actor('owner'), taskId, d.id, d.versionId, 'Again');
+      const uploadsBefore = drive.uploads;
+
+      const second = await upload('employee', taskId, d.id, 'driverevise-v2.png');
+      await settle();
+      await sync.syncPendingDesigns(orgA);
+      expect(drive.uploads).toBe(uploadsBefore);
+      await expect(designs.getVersion(...actor('owner'), taskId, d.id, second.id)).rejects.toThrow('Version not found');
+
+      await submit('employee', taskId);
+      await settle();
+      await sync.syncPendingDesigns(orgA);
+      expect(inDrive('driverevise-v2.png')).toHaveLength(1);
+      expect(inDrive('driverevise.png')).toHaveLength(1);
+    });
+
+    it('deletes the private file of a replaced or removed draft, and of a deleted task', async () => {
+      const taskId = await newTask();
+      const d = await draft('employee', taskId, 'driveclean');
+      const first = (await versionRow(d.versionId)).storageKey;
+      const second = await upload('employee', taskId, d.id, 'driveclean-v2.png');
+      const secondKey = (await versionRow(second.id)).storageKey;
+      expect(onDisk(first)).toBe(false);
+      await designs.removeDraft(...actor('employee'), taskId, d.id);
+      expect(onDisk(secondKey)).toBe(false);
+
+      const other = await draft('employee', taskId, 'drivedeleted');
+      const otherKey = (await versionRow(other.versionId)).storageKey;
+      await taskService.deleteTask(...actor('owner'), taskId);
+      expect(onDisk(otherKey)).toBe(false);
+      expect(inDrive('drivedeleted.png')).toHaveLength(0);
     });
   });
 });

@@ -12,6 +12,8 @@ export interface StoredFile {
 
 export interface SaveFileInput extends StoredFile {
   buffer: Buffer;
+  /** Tags the stored file, where the provider supports it, so a retried upload can find it again. */
+  idempotencyKey?: string;
   taskContext?: {
     taskId: string;
     taskTitle: string;

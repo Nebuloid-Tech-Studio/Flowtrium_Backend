@@ -116,6 +116,14 @@ export async function integrateSubtaskDesign(
       throw new Error(DESIGNS_LOCKED_IN_REVIEW);
     }
 
+    // Read again under a lock: a copy to Google Drive may have just moved the file.
+    const source = await TaskDeliverableVersion.findOne({
+      where: { id: version.id, organizationId },
+      transaction: tx,
+      lock: tx.LOCK.UPDATE,
+    });
+    if (!source) throw new Error('Version not found');
+
     const max = (await TaskDeliverable.max('sortOrder', {
       where: { organizationId, taskId: parentId },
       transaction: tx,
@@ -143,19 +151,19 @@ export async function integrateSubtaskDesign(
         organizationId,
         deliverableId: copy.id,
         versionNumber: 1,
-        deliveryType: version.deliveryType,
-        originalName: version.originalName,
-        fileName: version.fileName,
-        storageKey: version.storageKey,
-        mimeType: version.mimeType,
-        fileSize: version.fileSize,
-        url: version.url,
+        deliveryType: source.deliveryType,
+        originalName: source.originalName,
+        fileName: source.fileName,
+        storageKey: source.storageKey,
+        mimeType: source.mimeType,
+        fileSize: source.fileSize,
+        url: source.url,
         approvalStatus: DeliverableApprovalState.DRAFT,
         submittedBy: null,
         submittedAt: null,
         // Keep the original designer as uploader, so nobody reviews a design they uploaded themselves.
-        uploadedBy: version.uploadedBy,
-        driveFileId: version.driveFileId,
+        uploadedBy: source.uploadedBy,
+        driveFileId: source.driveFileId,
       },
       { transaction: tx },
     );

@@ -9,6 +9,7 @@ import { TaskDeliverableVersion } from '../models/task-deliverable-version.model
 import { DeliverableVersionAnnotation } from '../models/task-deliverable-annotation.model';
 import { Notification } from '../models/notification.model';
 import { getOrganizationStorageProvider } from './storage.service';
+import { isPrivateKey, removeUnreferencedDesignFiles } from './design-storage';
 
 /**
  * Permanently removes the given tasks, their subtasks and everything attached to them.
@@ -41,12 +42,15 @@ export async function destroyTasksWithDependents(
     transaction: tx,
   });
   const deliverableIds = deliverables.map((d) => d.id);
+  // Privately stored design files, drafts among them, go with their task.
+  const privateKeys: string[] = [];
   if (deliverableIds.length > 0) {
     const versions = await TaskDeliverableVersion.findAll({
       where: { deliverableId: { [Op.in]: deliverableIds } },
-      attributes: ['id'],
+      attributes: ['id', 'storageKey'],
       transaction: tx,
     });
+    privateKeys.push(...versions.map((v) => v.storageKey).filter((k): k is string => isPrivateKey(k)));
     const versionIds = versions.map((v) => v.id);
     if (versionIds.length > 0) {
       await DeliverableVersionAnnotation.destroy({
@@ -68,15 +72,22 @@ export async function destroyTasksWithDependents(
   await Notification.destroy({ where: taskWhere, transaction: tx });
   await Task.destroy({ where: { id: { [Op.in]: ids } }, transaction: tx });
 
-  return attachments.map((a) => a.storageKey).filter((key): key is string => !!key);
+  return [...attachments.map((a) => a.storageKey).filter((key): key is string => !!key), ...privateKeys];
 }
 
 /** Deletes stored files after their database rows are gone. A failed file delete is logged, not raised. */
 export async function removeStoredFiles(organizationId: string, storageKeys: string[]): Promise<void> {
   if (storageKeys.length === 0) return;
+  // A private design file may be shared with an integrated copy on a task that remains.
+  await removeUnreferencedDesignFiles(
+    organizationId,
+    storageKeys.filter(isPrivateKey).map((storageKey) => ({ storageKey, driveFileId: null })),
+  );
+  const others = storageKeys.filter((key) => !isPrivateKey(key));
+  if (others.length === 0) return;
   const provider = await getOrganizationStorageProvider(organizationId);
   await Promise.all(
-    storageKeys.map((key) =>
+    others.map((key) =>
       provider.remove(key).catch((err: unknown) => console.error('Failed to remove stored file:', err)),
     ),
   );

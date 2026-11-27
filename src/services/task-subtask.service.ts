@@ -24,6 +24,9 @@ import {
   getCompletedStatus,
   resolveTaskStatus,
 } from './task-activity.service';
+import { STATUS_REVIEW_BLOCKED } from './task-status-rules';
+import { assertCompletionAllowed, assertStatusChangeAllowed, lockTaskForStatus } from './task-status-guard.service';
+import { tasksNeedingRevision } from './task-revision-state';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -47,9 +50,11 @@ export interface SubtaskListRow {
   status: Record<string, unknown> | null;
   progress: number;
   deadline: string | null;
+  /** The review returned it and the revision is not resubmitted yet. */
+  needsRevision: boolean;
 }
 
-function toSubtaskListRow(task: Task): SubtaskListRow {
+function toSubtaskListRow(task: Task, needsRevision = false): SubtaskListRow {
   const t = task.toJSON() as any;
   return {
     id: t.id,
@@ -64,6 +69,7 @@ function toSubtaskListRow(task: Task): SubtaskListRow {
       t.taskStatus?.isCompleted === true,
     ),
     deadline: t.deadline,
+    needsRevision,
   };
 }
 
@@ -210,8 +216,6 @@ export async function listSubtaskAssignees(
   return users.map((u) => ({ id: u.id, name: u.name }));
 }
 
-const STATUS_REVIEW_BLOCKED = 'Use "Submit for review" or "Ask for revision" to move a task into review.';
-
 /** A subtask enters review only by being submitted, which is also what publishes its designs. */
 async function assertNotReviewStatus(organizationId: string, statusId: string): Promise<void> {
   const status = await TaskStatus.findOne({ where: { id: statusId, organizationId } });
@@ -262,7 +266,11 @@ export async function listSubtasks(
     ],
   });
 
-  return rows.map(toSubtaskListRow);
+  const revisions = await tasksNeedingRevision(
+    organizationId,
+    rows.map((row) => ({ id: row.id, statusName: (row.toJSON() as any).taskStatus?.name })),
+  );
+  return rows.map((row) => toSubtaskListRow(row, revisions.has(row.id)));
 }
 
 export async function createSubtask(
@@ -477,21 +485,45 @@ export async function updateSubtask(
     if (data.estimatedHours !== undefined) updates.estimatedHours = data.estimatedHours;
     if (data.actualHours !== undefined) updates.actualHours = data.actualHours;
     if (data.sortOrder !== undefined) updates.sortOrder = data.sortOrder;
-    if (data.completed !== undefined) {
-      updates.statusId = willComplete
-        ? (await getCompletedStatus(organizationId)).id
-        : await resolveTaskStatus(organizationId);
-    } else if (
-      data.statusId !== undefined &&
-      subtaskStatusEditAllowed({
-        currentStatusId: record.statusId,
-        currentStatusName: record.taskStatus?.name,
-        requestedStatusId: data.statusId,
-        completionRequested: false,
-      })
-    ) {
-      // A generic edit cannot move a subtask out of Under Review: review status belongs to the review actions.
-      updates.statusId = data.statusId;
+
+    // The checkbox, a status edit and a progress of 100 are all held to the same review rules.
+    const finishing = data.progress !== undefined && data.progress >= 100 && (record.progress ?? 0) < 100;
+    const statusTouched = data.completed !== undefined || data.statusId !== undefined || finishing;
+    if (statusTouched) {
+      const locked = await lockTaskForStatus(organizationId, record.id, tx);
+      const current = await TaskStatus.findOne({ where: { id: locked.statusId, organizationId }, transaction: tx });
+      let target: string | undefined;
+      if (data.completed !== undefined) {
+        // Ticking a completed subtask, or unticking an open one, changes nothing.
+        if (data.completed !== (current?.isCompleted === true)) {
+          target = data.completed
+            ? (await getCompletedStatus(organizationId)).id
+            : await resolveTaskStatus(organizationId);
+        }
+      } else if (data.statusId !== undefined && data.statusId !== locked.statusId) {
+        const requested = await TaskStatus.findOne({
+          where: { id: data.statusId, organizationId },
+          transaction: tx,
+        });
+        // A saved form resends the status it was opened with. It must not move a subtask out of Under Review, and
+        // saving the other fields still works. Asking to complete it is refused below.
+        const staleForm =
+          requested?.isCompleted !== true &&
+          !subtaskStatusEditAllowed({
+            currentStatusId: locked.statusId,
+            currentStatusName: current?.name,
+            requestedStatusId: data.statusId,
+            completionRequested: false,
+          });
+        if (!staleForm) target = data.statusId;
+      }
+      if (target !== undefined) {
+        await assertStatusChangeAllowed(organizationId, locked, target, tx);
+        updates.statusId = target;
+      }
+      if (finishing) {
+        await assertCompletionAllowed(organizationId, locked, tx);
+      }
     }
 
     if (Object.keys(updates).length > 0) {
@@ -523,6 +555,11 @@ export async function updateSubtask(
     const saved = await getSubtaskWithIncludes(record.id, organizationId, tx);
     return saved ? toSubtaskListRow(saved) : toSubtaskListRow(record);
   });
+
+  const revisions = await tasksNeedingRevision(organizationId, [
+    { id: updated.id, statusName: updated.status?.name as string | undefined },
+  ]);
+  updated.needsRevision = revisions.has(updated.id);
 
   // Told only when the assignee actually changed. Unrelated edits send nothing.
   if (assignment.notifyUserId !== null) {

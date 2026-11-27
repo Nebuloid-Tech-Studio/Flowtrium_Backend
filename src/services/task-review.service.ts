@@ -24,6 +24,8 @@ import {
 } from './task-activity.service';
 import { getRequiredDeliverableApprovalState } from './task-deliverable.service';
 import { publishDrafts } from './design-submission.service';
+import { syncPendingDesigns } from './design-drive-sync.service';
+import { isRevisionState } from './task-revision-state';
 import { DeliverableApprovalGateError } from '../utils/task-service-error';
 import { driveIdOf, getStorageProvider } from './storage.service';
 import { notifyReviewRequested, notifyTaskDecision } from './task-notifications.service';
@@ -226,7 +228,7 @@ export function buildApprovalStages(_workflow: OrganizationApprovalWorkflow | nu
   return ['manager'];
 }
 
-function reviewPhaseOf(logs: ReviewLog[]): 'none' | 'in_review' | 'revision' | 'completed' {
+export function reviewPhaseOf(logs: ReviewLog[]): 'none' | 'in_review' | 'revision' | 'completed' {
   let phase: 'none' | 'in_review' | 'revision' | 'completed' = 'none';
   for (const log of logs) {
     const d = detailsOf(log);
@@ -423,6 +425,11 @@ export async function getTaskReviewPage(
       createdAt: log.createdAt,
     }));
 
+  const lastTransition = logs
+    .map((log) => detailsOf(log).transition)
+    .filter((transition) => ['SUBMITTED_FOR_REVIEW', 'REJECTED', 'APPROVED'].includes(transition))
+    .pop();
+
   const summary = {
     subtaskCount: subtasks.length,
     completedSubtasks: subtasks.filter((s) => s.completed === true).length,
@@ -483,6 +490,7 @@ export async function getTaskReviewPage(
     assignee: t.assignee || null,
     members,
     status: t.taskStatus || null,
+    needsRevision: isRevisionState(t.taskStatus?.name, lastTransition ?? null),
     summary,
     permissions: {
       ...buildReviewPagePermissions(ctx, approval),
@@ -600,6 +608,8 @@ export async function submitForReview(
   });
 
   void notifyReviewRequested(organizationId, taskId, userId);
+  // The designs are submitted now, so Google Drive may have its copies. A failure is retried and changes nothing here.
+  void syncPendingDesigns(organizationId);
   return getTaskReviewPage(userRole, userId, organizationId, taskId);
 }
 
@@ -621,7 +631,8 @@ async function assertTaskAwaitingApproval(
   logs: ReviewLog[],
   workflow: OrganizationApprovalWorkflow | null,
 ): Promise<{ pendingStage: ApprovalStage; stages: ApprovalStage[] }> {
-  const t = task.toJSON() as any;
+  const current = await TaskStatus.findByPk(task.statusId, { attributes: ['name', 'isCompleted'] });
+  const t = { taskStatus: current };
   if (t.taskStatus?.isCompleted) {
     throw new Error('Task is already completed');
   }
