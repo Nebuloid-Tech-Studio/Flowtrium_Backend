@@ -1,7 +1,14 @@
 import crypto from 'crypto';
+import { fetchLiveEmployees } from '../services/workzen-api.adapter';
+import { WorkzenFlowError } from '../services/workzen-connection.service';
+import { LiveScreensError, toLiveScreensError } from '../services/workzen-live.errors';
 
 // Contract tests for live screens. WorkZen is mocked with the request and response shapes from WorkZen's
 // INTEGRATION_LIVE_SCREENS.md (feature/flowtrium-live-screens @ 5007799). UNTESTED against a real WorkZen.
+
+// The error-mapping tests use the static imports above. The mapper reaches the connection service, and through it
+// Sequelize and every model; importing it inside a test reloads all of that after resetModules, inside the test's own
+// time limit. What these tests use reads the WorkZen settings and fetch only when called, so one load is enough.
 
 const ORIGINAL_ENV = process.env;
 const ORIGINAL_FETCH = global.fetch;
@@ -321,12 +328,10 @@ describe('error mapping to safe frontend responses', () => {
       httpStatus,
       { 'retry-after': '0' },
     )) as unknown as typeof fetch;
-    const adapter = await import('../services/workzen-api.adapter');
-    const { toLiveScreensError } = await import('../services/workzen-live.errors');
     const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
     const clearTimeoutSpy = jest.spyOn(global, 'clearTimeout');
 
-    const caught = await adapter.fetchLiveEmployees(TOKEN, '7').catch((err: unknown) => err);
+    const caught = await fetchLiveEmployees(TOKEN, '7').catch((err: unknown) => err);
     const mapped = toLiveScreensError(caught);
 
     expect(mapped).not.toBeNull();
@@ -346,9 +351,7 @@ describe('error mapping to safe frontend responses', () => {
     }
   });
 
-  it('maps connection-level failures by reason, and leaves unrelated errors alone', async () => {
-    const { toLiveScreensError, LiveScreensError } = await import('../services/workzen-live.errors');
-    const { WorkzenFlowError } = await import('../services/workzen-connection.service');
+  it('maps connection-level failures by reason, and leaves unrelated errors alone', () => {
     expect(toLiveScreensError(new WorkzenFlowError('reauth_required'))?.code).toBe('WORKZEN_NOT_CONNECTED');
     expect(toLiveScreensError(new WorkzenFlowError('not_connected'))?.code).toBe('WORKZEN_NOT_CONNECTED');
     expect(toLiveScreensError(new WorkzenFlowError('insufficient_scope'))?.code).toBe('SCOPE_MISSING');
