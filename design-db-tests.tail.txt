@@ -1,0 +1,120 @@
+
+      at syncDesignFile (src/services/design-drive-sync.service.ts:152:13)
+      at syncPendingDesigns (src/services/design-drive-sync.service.ts:165:23)
+
+  console.error
+    [DesignDriveSync] copy to Google Drive failed; it will be retried: {"organizationId":"973167d4-8823-4483-b27f-e2dbbbbbcbf3","message":"Drive is unavailable"}
+
+      150 |     return outcome;
+      151 |   } catch (err) {
+    > 152 |     console.error('[DesignDriveSync] copy to Google Drive failed; it will be retried:', JSON.stringify({
+          |             ^
+      153 |       organizationId,
+      154 |       message: err instanceof Error ? err.message : 'unknown error',
+      155 |     }));
+
+      at syncDesignFile (src/services/design-drive-sync.service.ts:152:13)
+      at syncPendingDesigns (src/services/design-drive-sync.service.ts:165:23)
+
+  console.log
+    [GoogleDrive:file_upload] creating file in folder: {"organizationId":"973167d4-8823-4483-b27f-e2dbbbbbcbf3","parentFolderId":"task-folder","fileName":"drivepair.png","mimeType":"image/png","fileSize":4,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:92:15)
+          at async Promise.all (index 0)
+
+  console.log
+    [GoogleDrive:file_upload] success: {"driveFileId":"drived27aa30736d561f8","name":"drivepair.png"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:114:15)
+          at async Promise.all (index 0)
+
+  console.log
+    [GoogleDrive:file_upload] creating file in folder: {"organizationId":"973167d4-8823-4483-b27f-e2dbbbbbcbf3","parentFolderId":"task-folder","fileName":"driverevise.png","mimeType":"image/png","fileSize":4,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:92:15)
+
+  console.log
+    [GoogleDrive:file_upload] success: {"driveFileId":"drive5625bc31cafa3e08","name":"driverevise.png"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:114:15)
+
+  console.log
+    [GoogleDrive:file_upload] creating file in folder: {"organizationId":"973167d4-8823-4483-b27f-e2dbbbbbcbf3","parentFolderId":"task-folder","fileName":"driverevise-v2.png","mimeType":"image/png","fileSize":4,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:92:15)
+
+  console.log
+    [GoogleDrive:file_upload] success: {"driveFileId":"driveed3741bdcf19eef8","name":"driverevise-v2.png"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:114:15)
+
+PASS src/__tests__/design-workflow.db.test.ts (17.627 s)
+  private design drafts, explicit submission and review rounds (PostgreSQL)
+    a draft is private to its author
+      ✓ shows the author a Draft, with no public file address (20 ms)
+      ✓ hides it from the owner in every design route (106 ms)
+      ✓ hides it from the manager in every design route (85 ms)
+      ✓ hides it from a project colleague (10 ms)
+      ✓ refuses direct API calls for its file and for decisions (183 ms)
+      ✓ is not served as a static upload (7 ms)
+      ✓ stays out of Approvals, File & Assets, file search and counts (58 ms)
+      ✓ writes no history entry and sends no notification (627 ms)
+      ✓ cannot take comments, which would reveal it (16 ms)
+      ✓ does not become visible to someone who takes the task over (16 ms)
+      ✓ can be replaced, keeping one draft, and removed by its author (48 ms)
+      ✓ lets the Owner see a draft the Owner uploaded, and nobody else (51 ms)
+    submission
+      ✓ publishes the drafts and moves the task into review together, telling reviewers once (779 ms)
+      ✓ freezes designs during the review (104 ms)
+      ✓ refuses someone else while the assignee has unsubmitted designs, changing nothing (48 ms)
+      ✓ accepts exactly one of two simultaneous submissions (687 ms)
+      ✓ never leaves a draft behind when an upload races the submission (350 ms)
+    decisions, revision and resubmission
+      ✓ offers decisions to reviewers only, once submitted (27 ms)
+      ✓ keeps the task in review until the round is decided, then returns it (46 ms)
+      ✓ keeps v2 private while reviewers still see the rejected v1 and its feedback (90 ms)
+      ✓ refuses a decision before resubmission (9 ms)
+      ✓ publishes v2 on resubmission and leaves the unchanged approval alone (54 ms)
+      ✓ still needs every required design and the task approval to complete (84 ms)
+    records written before this change
+      ✓ stay visible to reviewers as they were, and are not turned into drafts (12 ms)
+      ✓ cannot be decided outside a review round (24 ms)
+      ✓ become decidable when the task is submitted, without their records changing (49 ms)
+    delegated subtasks
+      ✓ keeps the recipient draft private from the delegator, who reviews it once submitted (260 ms)
+      ✓ does not let another project member move a delegated subtask to themselves (43 ms)
+    what an employee may do through the API
+      ✓ cannot create or delete projects (17 ms)
+      ✓ cannot create, assign or reassign top-level tasks (64 ms)
+      ✓ cannot create tasks even where an old record still names them as project manager (20 ms)
+      ✓ cannot change their own role or permissions (15 ms)
+      ✓ still lets the project manager create a task (30 ms)
+      ✓ still lets an employee delegate a subtask of their own task (32 ms)
+    organization isolation
+      ✓ shows another organization nothing, even with the right ids (95 ms)
+    what an export contains
+      ✓ leaves every unsubmitted draft out of the organization export, records and files alike (68 ms)
+      ✓ gives a person their own drafts in their personal export, and nobody else theirs (40 ms)
+    completing a subtask cannot skip approval
+      ✓ is refused at every stage until the review approves it (910 ms)
+      ✓ still lets a subtask with no review requirement be ticked and unticked (66 ms)
+      ✓ holds a parent task to its design approvals too, whoever completes it (55 ms)
+    review status integrity
+      ✓ does not let anyone, the Owner included, edit a task out of review (113 ms)
+      ✓ keeps a subtask in review when a saved form or an unticked box arrives (77 ms)
+      ✓ can decide a task that is under review without a submission record (64 ms)
+    every view agrees that returned work needs revision
+      ✓ flags it in task lists, subtask lists and the detail page, until it is resubmitted (362 ms)
+    with Google Drive connected
+      ✓ sends nothing to Drive while a design is a draft (692 ms)
+      ✓ keeps the submission and the file when Drive fails, then copies it once on retry (715 ms)
+      ✓ reuses an upload whose answer was lost instead of copying it again (678 ms)
+      ✓ copies a file once when two retries run together (692 ms)
+      ✓ keeps a revised version out of Drive until it is resubmitted (1962 ms)
+      ✓ deletes the private file of a replaced or removed draft, and of a deleted task (139 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       50 passed, 50 total
+Snapshots:   0 total
+Time:        17.885 s
+Ran all test suites matching src/__tests__/design-workflow.db.test.ts.
