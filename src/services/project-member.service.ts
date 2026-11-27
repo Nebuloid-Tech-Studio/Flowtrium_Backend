@@ -3,7 +3,7 @@ import { ProjectMember } from '../models/project-member.model';
 import { User } from '../models/user.model';
 import { ProjectMemberRole } from './task-authorization.service';
 import sequelize from '../config/database';
-import { notifyAddedToProject } from './task-notifications.service';
+import { notifyAddedToProject, notifyRemovedFromProject } from './task-notifications.service';
 import { recordActivity } from './activity-event.service';
 import { Role } from '../models/role.model';
 import { Role as RoleEnum } from '../types';
@@ -176,6 +176,8 @@ export async function removeProjectMember(
   await sequelize.transaction(async (t) => {
     await membership.destroy({ transaction: t });
   });
+  // Sent once they are really out, so it is worded by the access they have left.
+  void notifyRemovedFromProject(organizationId, projectId, userId, actor.userId);
 
   const removed = await User.findByPk(userId, { attributes: ['name'] });
   void recordActivity({

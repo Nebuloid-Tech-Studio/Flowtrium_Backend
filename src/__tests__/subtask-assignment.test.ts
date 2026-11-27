@@ -14,6 +14,12 @@ jest.mock('../models/task-status.model', () => ({ TaskStatus: {} }));
 jest.mock('../models/notification.model', () => ({ Notification: { findAndCountAll: jest.fn(), count: jest.fn() } }));
 jest.mock('../models/organization.model', () => ({ OrganizationSetting: {} }));
 jest.mock('../models/user-preference.model', () => ({ UserPreference: { findAll: jest.fn() } }));
+jest.mock('../services/notification-access', () => ({
+  accessChecker: () => ({
+    check: async () => ({ readable: true, linksProject: true }),
+    mayReviewDesigns: async () => false,
+  }),
+}));
 jest.mock('../services/notification.service', () => {
   const actual = jest.requireActual('../services/notification.service');
   return { ...actual, notify: jest.fn(), mutedRecipients: jest.fn(async () => new Set()) };
@@ -120,7 +126,7 @@ describe('the notifications list routes a subtask to its parent', () => {
     (User.findAll as unknown as jest.Mock).mockResolvedValueOnce([{ id: ASSIGNER, name: 'Asha' }]);
     (Task.findAll as unknown as jest.Mock).mockResolvedValueOnce([{ id: SUBTASK, parentTaskId: PARENT }]);
 
-    const page = await listNotifications(NEW_ASSIGNEE);
+    const page = await listNotifications(NEW_ASSIGNEE, 1, 20, false, { organizationId: ORG, role: 'EMPLOYEE' });
 
     expect(page.notifications[0]).toMatchObject({ taskId: SUBTASK, parentTaskId: PARENT, actorName: 'Asha' });
     expect(page.notifications[1]).toMatchObject({ taskId: 'plain-task', parentTaskId: null });

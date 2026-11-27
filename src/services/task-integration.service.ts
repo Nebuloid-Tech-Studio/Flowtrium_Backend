@@ -9,6 +9,7 @@ import { DeliverableApprovalState, Role } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
 import { findTaskStatusByName } from './task-activity.service';
 import { DESIGNS_LOCKED_IN_REVIEW } from './task-deliverable.service';
+import { notifyDesignCopied } from './task-notifications.service';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -104,7 +105,7 @@ export async function integrateSubtaskDesign(
     throw new Error('This design is already integrated into the task');
   }
 
-  return sequelize.transaction(async (tx: Transaction) => {
+  const integrated = await sequelize.transaction(async (tx: Transaction) => {
     // The parent is locked like any upload, and is frozen while it is under review.
     const lockedParent = await Task.findOne({
       where: { id: parentId, organizationId },
@@ -182,4 +183,7 @@ export async function integrateSubtaskDesign(
 
     return { deliverableId: copy.id, parentTaskId: parentId };
   });
+  // Sent only once the copy is saved.
+  void notifyDesignCopied(organizationId, subtaskId, parentId, userId, version.uploadedBy);
+  return integrated;
 }

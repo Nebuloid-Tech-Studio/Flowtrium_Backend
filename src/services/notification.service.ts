@@ -4,7 +4,9 @@ import { User } from '../models/user.model';
 import { UserPreference } from '../models/user-preference.model';
 import { Task } from '../models/task.model';
 import sequelize from '../config/database';
-import { activeInOrganization, mayOpenProject, taskViewerIds } from './notification-audience';
+import { activeInOrganization } from './notification-audience';
+import { accessChecker } from './notification-access';
+import { FullNotice, presentNotice } from './notification-redaction';
 
 export type NotificationType =
   | 'TASK_ASSIGNED'
@@ -96,7 +98,8 @@ async function insertOnce(rows: Array<Record<string, any>>): Promise<void> {
 /**
  * The one way a notification is created (reminders aside). Call it only after the change it describes is committed.
  * Whatever the caller asks for, it reaches only active people of the organization, never the person who acted, and
- * nobody who muted the type. A notification about a task reaches only people who may open that task.
+ * nobody who muted the type. One about a task, project or file reaches only people who may be told about it now, with
+ * their effective permissions. One with no reference must use a wording from SAFE_NOTICES, or it is shown to nobody.
  */
 export async function notify(input: NotifyInput): Promise<void> {
   try {
@@ -105,9 +108,11 @@ export async function notify(input: NotifyInput): Promise<void> {
     );
     if (candidates.length === 0) return;
     let allowed = await activeInOrganization(input.organizationId, candidates);
-    if (input.taskId && allowed.length > 0) {
-      const viewers = await taskViewerIds(input.organizationId, input.taskId);
-      allowed = allowed.filter((id) => viewers.has(id));
+    if ((input.taskId || input.projectId) && allowed.length > 0) {
+      const checker = accessChecker(input.organizationId);
+      const resource = { type: input.type, taskId: input.taskId ?? null, projectId: input.projectId ?? null };
+      const access = await Promise.all(allowed.map((userId) => checker.check({ userId }, resource)));
+      allowed = allowed.filter((_, index) => access[index].readable);
     }
     const muted = await mutedRecipients(allowed, input.type);
     const recipients = allowed.filter((id) => !muted.has(id)).sort((a, b) => a - b);
@@ -130,44 +135,10 @@ export async function notify(input: NotifyInput): Promise<void> {
   }
 }
 
-/** Who is reading the list. With it, what they can no longer open is not linked. */
+/** Who is reading the list: decides what each notification may still show them. */
 export interface NotificationViewer {
   organizationId: string;
   role: string;
-}
-
-/**
- * Which of these notifications point at something the person may open now. A deleted or newly restricted task or project
- * keeps its entry and title, but loses its link and message.
- */
-async function openableRows(
-  userId: number,
-  viewer: NotificationViewer,
-  rows: Array<{ id: string; taskId: string | null; projectId: string | null }>,
-): Promise<Set<string>> {
-  const tasks = new Map<string, Promise<boolean>>();
-  const projects = new Map<string, Promise<boolean>>();
-  const results = await Promise.all(
-    rows.map(async (row) => {
-      if (row.taskId) {
-        if (!tasks.has(row.taskId)) {
-          tasks.set(row.taskId, taskViewerIds(viewer.organizationId, row.taskId).then((ids) => ids.has(userId)));
-        }
-        return { id: row.id, open: await tasks.get(row.taskId)! };
-      }
-      if (row.projectId) {
-        if (!projects.has(row.projectId)) {
-          projects.set(
-            row.projectId,
-            mayOpenProject(viewer.organizationId, row.projectId, { userId, role: viewer.role }),
-          );
-        }
-        return { id: row.id, open: await projects.get(row.projectId)! };
-      }
-      return { id: row.id, open: true };
-    }),
-  );
-  return new Set(results.filter((r) => r.open).map((r) => r.id));
 }
 
 export async function listNotifications(
@@ -175,7 +146,8 @@ export async function listNotifications(
   page = 1,
   limit = 20,
   unreadOnly = false,
-  viewer?: NotificationViewer,
+  /** Required, so that no caller can list notifications without the access check. */
+  viewer: NotificationViewer,
 ) {
   const safePage = Math.max(1, page);
   const safeLimit = Math.min(50, Math.max(1, limit));
@@ -203,33 +175,42 @@ export async function listNotifications(
     : [];
   const parentOf = new Map(subtasks.map((t) => [t.id, t.parentTaskId]));
 
-  const openable = viewer ? await openableRows(userId, viewer, rows) : null;
-  // Design notifications also open the design's review page. Loaded only when there is one to resolve.
-  const designRows = rows.filter(
-    (n) => (n.type === 'DESIGN_DECISION' || n.type === 'DESIGN_COMMENT') && (!openable || openable.has(n.id)),
+  const checker = accessChecker(viewer.organizationId);
+  const person = { userId, role: viewer.role };
+  const access = await Promise.all(rows.map((n) => checker.check(person, n)));
+
+  // A design notification also opens the design's review page, but only for someone allowed to review it.
+  const reviewable = await Promise.all(
+    rows.map(
+      async (n, index) =>
+        (n.type === 'DESIGN_DECISION' || n.type === 'DESIGN_COMMENT') &&
+        !!n.taskId &&
+        access[index].readable &&
+        (await checker.mayReviewDesigns(userId, n.taskId)),
+    ),
   );
+  const designRows = rows.filter((_, index) => reviewable[index]);
   const deliverableOf =
-    viewer && designRows.length > 0
+    designRows.length > 0
       ? await (await import('./notification-design-link')).designsFor(viewer.organizationId, designRows)
       : new Map<string, string>();
 
   return {
-    notifications: rows.map((n) => {
-      const available = !openable || openable.has(n.id);
-      return {
+    notifications: rows.map((n, index) => {
+      const full: FullNotice = {
         id: n.id,
         type: n.type,
         title: n.title,
-        message: available ? n.message : null,
-        taskId: available ? n.taskId : null,
-        parentTaskId: available && n.taskId ? parentOf.get(n.taskId) ?? null : null,
-        projectId: available ? n.projectId : null,
+        message: n.message,
+        taskId: n.taskId,
+        parentTaskId: n.taskId ? parentOf.get(n.taskId) ?? null : null,
+        projectId: n.projectId,
         deliverableId: deliverableOf.get(n.id) ?? null,
-        available,
         actorName: n.actorId ? actorName.get(n.actorId) ?? null : null,
         read: n.readAt !== null,
         createdAt: n.createdAt,
       };
+      return presentNotice(full, access[index]);
     }),
     unread,
     pagination: { page: safePage, limit: safeLimit, total: count, totalPages: Math.ceil(count / safeLimit) },

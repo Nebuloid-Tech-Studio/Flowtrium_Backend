@@ -124,6 +124,23 @@ export async function projectTeamIds(organizationId: string, projectId: string):
   ];
 }
 
+/** Whether this person takes part in the project: runs it, is a member of it, or holds a task in it. */
+export async function isProjectParticipant(organizationId: string, projectId: string, userId: number): Promise<boolean> {
+  const project = await Project.findOne({
+    where: { id: projectId, organizationId },
+    attributes: ['id', 'managerId'],
+  });
+  if (!project) return false;
+  if (project.managerId === userId) return true;
+  const where = { organizationId, projectId, userId };
+  if (await ProjectMember.findOne({ where, attributes: ['id'] })) return true;
+  if (await ProjectCoManager.findOne({ where, attributes: ['id'] })) return true;
+  return !!(await Task.findOne({
+    where: { organizationId, projectId, assigneeId: userId },
+    attributes: ['id'],
+  }));
+}
+
 /**
  * Whether this person may open the project's page, as canViewProject decides: the Owner always; a Manager only a project
  * they manage or co-manage; anyone else where they are a member or hold a task.

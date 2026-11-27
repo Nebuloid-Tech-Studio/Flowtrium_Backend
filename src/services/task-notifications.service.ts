@@ -9,6 +9,8 @@ import {
   reviewerIds,
   taskViewerIds,
 } from './notification-audience';
+import { accessChecker } from './notification-access';
+import { SAFE_NOTICES } from './notification-redaction';
 import { Task } from '../models/task.model';
 import { Project } from '../models/project.model';
 import { User } from '../models/user.model';
@@ -255,7 +257,7 @@ export function notifyDesignComment(organizationId: string, taskId: string, acto
   });
 }
 
-/** The uploader hears every decision on their design; the assignee also hears when it sends the work back. */
+/** The uploader and the assignee hear every decision on a design; one person who is both hears it once. */
 export function notifyDesignDecision(
   organizationId: string,
   taskId: string,
@@ -271,9 +273,54 @@ export function notifyDesignDecision(
       status === 'APPROVED' ? 'was approved' : status === 'REJECTED' ? 'was rejected' : 'needs changes';
     const about = { organizationId, actorId, type: 'DESIGN_DECISION' as const, message: comment ?? null, taskId, projectId: task.projectId };
     await notify({ ...about, recipients: [uploaderId], title: `Your design on "${task.title}" ${outcome}` });
-    if (status !== 'APPROVED' && task.assigneeId !== uploaderId) {
+    if (task.assigneeId !== uploaderId) {
       await notify({ ...about, recipients: [task.assigneeId], title: `A design on "${task.title}" ${outcome}` });
     }
+  });
+}
+
+/**
+ * A subtask's approved design was copied into its parent. The copy is a draft there, so only those who may see that
+ * draft are told: the original designer and the parent's assignee. No design or file is named. Each is linked to a page
+ * they can open: the parent task if they may, otherwise the subtask the design came from.
+ */
+export function notifyDesignCopied(
+  organizationId: string,
+  subtaskId: string,
+  parentTaskId: string,
+  actorId: number,
+  designerId: number,
+) {
+  return safely(async () => {
+    const [subtask, parent] = await Promise.all([
+      loadTask(organizationId, subtaskId),
+      loadTask(organizationId, parentTaskId),
+    ]);
+    if (!subtask || !parent) return;
+    const checker = accessChecker(organizationId);
+    const participants = [...new Set([designerId, parent.assigneeId])].filter(
+      (id): id is number => typeof id === 'number',
+    );
+    const onParent: number[] = [];
+    const onSubtask: number[] = [];
+    for (const userId of participants) {
+      const access = await checker.check({ userId }, { type: 'TASK_UPDATED', taskId: parentTaskId, projectId: null });
+      if (access.readable) onParent.push(userId);
+      else if (userId === designerId) onSubtask.push(userId);
+    }
+    const about = { organizationId, actorId, type: 'TASK_UPDATED' as const, projectId: parent.projectId };
+    await notify({
+      ...about,
+      recipients: onParent,
+      title: `A subtask design was copied into "${parent.title}"`,
+      taskId: parentTaskId,
+    });
+    await notify({
+      ...about,
+      recipients: onSubtask,
+      title: `Your design on "${subtask.title}" was copied into its parent task`,
+      taskId: subtaskId,
+    });
   });
 }
 
@@ -382,7 +429,11 @@ export async function sendDeadlineReminders(now: Date = new Date()): Promise<num
     }
     // People who switched deadline reminders off are skipped.
     const muted = await mutedRecipients([...new Set(rows.map((r) => r.userId))], 'DEADLINE_REMINDER');
-    const wanted = rows.filter((r) => !muted.has(r.userId));
+    const checkers = new Map(organizationIds.map((id) => [id, accessChecker(id)]));
+    const permitted = await Promise.all(
+      rows.map((r) => checkers.get(r.organizationId)!.check({ userId: r.userId }, r)),
+    );
+    const wanted = rows.filter((r, index) => !muted.has(r.userId) && permitted[index].readable);
     if (wanted.length > 0) {
       await Notification.bulkCreate(wanted, { transaction });
     }
@@ -484,7 +535,7 @@ export function notifyTaskEdited(
   });
 }
 
-/** Tells someone work was taken from them. It links to the task only if they may still open it. */
+/** Tells someone work was taken from them. The task is named and linked only if they may still open it. */
 export function notifyAssignmentRemoved(
   organizationId: string,
   taskId: string,
@@ -494,27 +545,50 @@ export function notifyAssignmentRemoved(
   return safely(async () => {
     const task = await loadTask(organizationId, taskId);
     if (!task) return;
-    const stillOpen = (await taskViewerIds(organizationId, taskId)).has(previousAssigneeId);
+    const access = await accessChecker(organizationId).check(
+      { userId: previousAssigneeId },
+      { type: 'TASK_UPDATED', taskId, projectId: null },
+    );
     await notify({
       organizationId,
       recipients: [previousAssigneeId],
       actorId,
       type: 'TASK_UPDATED',
-      title: `You are no longer assigned to "${task.title}"`,
-      taskId: stillOpen ? taskId : null,
-      projectId: stillOpen ? task.projectId : null,
+      ...(access.readable
+        ? { title: `You are no longer assigned to "${task.title}"`, taskId, projectId: task.projectId }
+        : { title: SAFE_NOTICES.assignmentRemoved }),
     });
   });
 }
 
-/** Sends one notice about a project, linking to it only for those who may still open it. */
+/** Tells someone they were removed from a project, naming it only if they still take part in it some other way. */
+export function notifyRemovedFromProject(organizationId: string, projectId: string, userId: number, actorId: number) {
+  return safely(async () => {
+    const project = await Project.findOne({ where: { id: projectId, organizationId }, attributes: ['name'] });
+    if (!project) return;
+    const access = await accessChecker(organizationId).check(
+      { userId },
+      { type: 'PROJECT_UPDATED', taskId: null, projectId },
+    );
+    await notify({
+      organizationId,
+      recipients: [userId],
+      actorId,
+      type: 'PROJECT_UPDATED',
+      ...(access.readable
+        ? { title: `You were removed from the project "${project.name}"`, projectId }
+        : { title: SAFE_NOTICES.projectRemoved }),
+    });
+  });
+}
+
+/** Sends one notice about a project. Who may be told, and whether it links, follows the shared access rule. */
 async function notifyAboutProject(
   organizationId: string,
   projectId: string,
   recipients: Array<number | null | undefined>,
   notice: { actorId: number; type: 'PROJECT_UPDATED' | 'ADDED_TO_PROJECT' | 'TASK_UPDATED'; title: string; message?: string | null },
 ) {
-  // Whether the page opens is decided again when the list is read, so the project is always recorded.
   await notify({ organizationId, recipients, projectId, ...notice });
 }
 
@@ -551,10 +625,30 @@ export async function deletionFacts(organizationId: string, taskId: string): Pro
 export function notifyTaskDeleted(organizationId: string, actorId: number, deleted: DeletedTasks | null) {
   return safely(async () => {
     if (!deleted) return;
-    await notifyAboutProject(organizationId, deleted.projectId, deleted.people, {
+    const people = [...new Set(deleted.people)].filter((id): id is number => typeof id === 'number');
+    const checker = accessChecker(organizationId);
+    const access = await Promise.all(
+      people.map((userId) =>
+        checker.check({ userId }, { type: 'TASK_UPDATED', taskId: null, projectId: deleted.projectId }),
+      ),
+    );
+    // The task is named only to those who may be told about its project; the rest learn that something went.
+    await notifyAboutProject(
+      organizationId,
+      deleted.projectId,
+      people.filter((_, index) => access[index].readable),
+      {
+        actorId,
+        type: 'TASK_UPDATED',
+        title: `The ${deleted.isSubtask ? 'subtask' : 'task'} "${deleted.title}" was deleted`,
+      },
+    );
+    await notify({
+      organizationId,
+      recipients: people.filter((_, index) => !access[index].readable),
       actorId,
       type: 'TASK_UPDATED',
-      title: `The ${deleted.isSubtask ? 'subtask' : 'task'} "${deleted.title}" was deleted`,
+      title: deleted.isSubtask ? SAFE_NOTICES.subtaskDeleted : SAFE_NOTICES.taskDeleted,
     });
   });
 }
@@ -608,11 +702,22 @@ export function notifyProjectChanged(
         type: 'PROJECT_UPDATED',
         title: `You are now the manager of the project "${project.name}"`,
       });
-      await notifyAboutProject(organizationId, projectId, [change.previousManagerId], {
-        actorId,
-        type: 'PROJECT_UPDATED',
-        title: `You are no longer the manager of the project "${project.name}"`,
-      });
+      if (change.previousManagerId) {
+        // Replacing them may have ended their access, and then the project is not named.
+        const access = await accessChecker(organizationId).check(
+          { userId: change.previousManagerId },
+          { type: 'PROJECT_UPDATED', taskId: null, projectId },
+        );
+        await notify({
+          organizationId,
+          recipients: [change.previousManagerId],
+          actorId,
+          type: 'PROJECT_UPDATED',
+          ...(access.readable
+            ? { title: `You are no longer the manager of the project "${project.name}"`, projectId }
+            : { title: SAFE_NOTICES.managerReplaced }),
+        });
+      }
       told.push(project.managerId, ...(change.previousManagerId ? [change.previousManagerId] : []));
     }
     if (!change.event && change.changes.length === 0) return;
@@ -635,27 +740,26 @@ export function notifyProjectChanged(
 }
 
 export interface DeletedProject {
-  name: string;
   team: number[];
 }
 
 /** Read before the project is deleted: afterwards its team can no longer be worked out. */
 export async function deletedProjectFacts(organizationId: string, projectId: string): Promise<DeletedProject | null> {
-  const project = await Project.findOne({ where: { id: projectId, organizationId }, attributes: ['name'] });
+  const project = await Project.findOne({ where: { id: projectId, organizationId }, attributes: ['id'] });
   if (!project) return null;
-  return { name: project.name, team: await projectTeamIds(organizationId, projectId) };
+  return { team: await projectTeamIds(organizationId, projectId) };
 }
 
 export function notifyProjectDeleted(organizationId: string, actorId: number, deleted: DeletedProject | null) {
   return safely(async () => {
     if (!deleted) return;
-    // No link: there is nothing left to open.
+    // No link and no name: nothing is left to open, so access to it can never be checked again.
     await notify({
       organizationId,
       recipients: deleted.team,
       actorId,
       type: 'PROJECT_UPDATED',
-      title: `The project "${deleted.name}" was deleted`,
+      title: SAFE_NOTICES.projectDeleted,
     });
   });
 }

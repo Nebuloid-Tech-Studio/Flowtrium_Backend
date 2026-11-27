@@ -232,6 +232,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     app.use('/api/projects', (await import('../routes/project.routes')).default);
     app.use('/api/users', (await import('../routes/user.routes')).default);
     app.use('/api/roles', (await import('../routes/role.routes')).default);
+    app.use('/api/notifications', (await import('../routes/notification.routes')).default);
     app.use('/api', (await import('../routes/task.routes')).default);
     app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
       res.status(500).json({ message: err.message });
@@ -1921,7 +1922,8 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       const { listNotifications } = await import('../services/notification.service');
       const page = await listNotifications(ids.employee, 1, 50, false, { organizationId: orgA, role: 'EMPLOYEE' });
       const decisions = page.notifications.filter((n) => n.taskId === taskId && n.type === 'DESIGN_DECISION');
-      expect(decisions.map((n) => n.deliverableId)).toContain(first.id);
+      expect(decisions.length).toBeGreaterThan(0);
+      expect(decisions.map((n) => n.deliverableId)).toEqual(decisions.map(() => null));
     });
 
     it('tells the right people about a project being created, changed, completed, reopened and deleted', async () => {
@@ -1958,9 +1960,10 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(await about('outsider')).toEqual([]);
 
       await projects.deleteProject(AppRole.OWNER, ids.owner, orgA, created.id);
-      const gone = await inbox('colleague', { title: 'The project "Announced" was deleted' });
+      const gone = await inbox('colleague', { title: 'A project you were part of was deleted' });
       expect(gone).toHaveLength(1);
       expect(gone[0].projectId).toBeNull();
+      expect(await M.Notification.count({ where: { title: 'The project "Announced" was deleted' } })).toBe(0);
     });
 
     it('tells the people on a deleted task, without linking to it', async () => {
@@ -2029,11 +2032,233 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       await (await import('../models/task-member.model')).TaskMember.destroy({
         where: { taskId: sub.id, userId: ids.recipient },
       });
-      expect(await read()).toMatchObject({ available: false, taskId: null, projectId: null, message: null });
+      expect(await read()).toMatchObject({
+        type: 'UNAVAILABLE',
+        title: 'This item is no longer available',
+        available: false,
+        taskId: null,
+        parentTaskId: null,
+        projectId: null,
+        message: null,
+        actorName: null,
+      });
 
       expect(await service.markRead(ids.recipient, open.id)).toBe(true);
       expect(await service.markRead(ids.recipient, open.id)).toBe(true);
       expect(await service.countUnread(ids.recipient)).toBe(0);
+    });
+  });
+
+  describe('notification confidentiality, permissions and later events', () => {
+    const GENERIC = 'This item is no longer available';
+    async function sent(who: Who, where: Record<string, unknown> = {}) {
+      await settle();
+      const rows = await M.Notification.findAll({ where: { userId: ids[who], ...where }, order: [['createdAt', 'ASC']] });
+      return rows.map((row: any) => row.toJSON());
+    }
+    /** What the bell, the page and the pop-up receive. */
+    async function shown(who: Who, query = 'limit=50') {
+      const res = await api(who, 'GET', `/api/notifications?${query}`);
+      expect(res.status).toBe(200);
+      return res.body.data.notifications as any[];
+    }
+    const byId = async (who: Who, id: string) => (await shown(who)).find((n) => n.id === id);
+    const actorOwner = () => ({ userId: ids.owner, role: AppRole.OWNER });
+
+    async function restrict(who: Who, key: string, accessLevel = 'NONE') {
+      const { UserPermissionOverride } = await import('../models/permission-override.model');
+      const { Permission } = await import('../models/permission.model');
+      const permission = (await Permission.findOne({ where: { key } }))!;
+      const where = { organizationId: orgA, userId: ids[who], permissionId: permission.id };
+      await UserPermissionOverride.destroy({ where });
+      await UserPermissionOverride.create({ ...where, accessLevel });
+      return () => UserPermissionOverride.destroy({ where });
+    }
+
+    async function projectWith(name: string, members: Array<[Who, string]>, managerId = ids.manager) {
+      const id = await newProject(name, managerId);
+      for (const [who, role] of members) {
+        await M.ProjectMember.create({ organizationId: orgA, projectId: id, userId: ids[who], roleInProject: role });
+      }
+      return id;
+    }
+
+    it('redacts everything on the responses once a person is removed from the project', async () => {
+      const members = await import('../services/project-member.service');
+      const comments = await import('../services/task-comment.service');
+      const id = await projectWith('Falcon programme', [['colleague', 'MEMBER']]);
+      const taskId = await newTask('employee', 'Falcon brief', id);
+      await comments.addComment(...actor('owner'), taskId, '@colleague Test the codename is Falcon');
+      const [mention] = await sent('colleague', { taskId, type: 'MENTION' });
+      expect((await byId('colleague', mention.id))!.title).toContain('Falcon brief');
+
+      await members.removeProjectMember(orgA, id, ids.colleague, actorOwner());
+      await settle();
+
+      for (const query of ['limit=50', 'limit=50&unread=true']) {
+        const item = (await shown('colleague', query)).find((n) => n.id === mention.id)!;
+        expect(item).toEqual({
+          id: mention.id,
+          type: 'UNAVAILABLE',
+          title: GENERIC,
+          message: null,
+          taskId: null,
+          parentTaskId: null,
+          projectId: null,
+          deliverableId: null,
+          actorName: null,
+          read: false,
+          createdAt: item.createdAt,
+          available: false,
+        });
+      }
+      const everything = JSON.stringify(await shown('colleague'));
+      for (const secret of ['Falcon', id, taskId]) expect(everything).not.toContain(secret);
+
+      // They are told, in words that name nothing, because nothing of the project is theirs any more.
+      const removal = (await shown('colleague')).find((n) => n.title === 'You were removed from a project');
+      expect(removal).toMatchObject({ projectId: null, taskId: null, message: null, available: true });
+    });
+
+    it('names the project to someone removed who still holds work in it', async () => {
+      const members = await import('../services/project-member.service');
+      const id = await projectWith('Kept involvement', [['colleague', 'MEMBER']]);
+      await newTask('colleague', 'Still theirs', id);
+      await members.removeProjectMember(orgA, id, ids.colleague, actorOwner());
+      const [notice] = await sent('colleague', { projectId: id });
+      expect(notice.title).toBe('You were removed from the project "Kept involvement"');
+      expect(await byId('colleague', notice.id)).toMatchObject({ projectId: id, available: true });
+    });
+
+    it('withholds an older notice that names something and has no reference', async () => {
+      const row = await M.Notification.create({
+        organizationId: orgA,
+        userId: ids.colleague,
+        actorId: ids.owner,
+        type: 'PROJECT_UPDATED',
+        title: 'The project "Old secret" was deleted',
+      });
+      expect(await byId('colleague', row.id)).toMatchObject({ title: GENERIC, actorName: null, available: false });
+    });
+
+    it('applies a removed View Tasks permission when sending and when reading', async () => {
+      const comments = await import('../services/task-comment.service');
+      const taskId = await newTask('employee', 'Permission task');
+      await comments.addComment(...actor('owner'), taskId, 'Before');
+      const [before] = await sent('employee', { taskId });
+
+      const restore = await restrict('employee', 'VIEW_TASKS');
+      try {
+        expect(await byId('employee', before.id)).toMatchObject({ title: GENERIC, taskId: null, message: null });
+        await comments.addComment(...actor('owner'), taskId, 'After');
+        expect(await sent('employee', { taskId })).toHaveLength(1);
+      } finally {
+        await restore();
+      }
+      expect(await byId('employee', before.id)).toMatchObject({ taskId, available: true });
+    });
+
+    it('names a shared file only to people who may view it', async () => {
+      const { notifyFileShared } = await import('../services/task-notifications.service');
+      // The manager here is a member who does not run the project, so its files are not open to them.
+      const id = await projectWith('Filed', [['employee', 'MEMBER'], ['colleague', 'MEMBER'], ['manager', 'MEMBER']], ids.owner);
+      const restore = await restrict('colleague', 'VIEW_FILES');
+      try {
+        await notifyFileShared(orgA, ids.owner, 'budget-secret.pdf', { projectId: id });
+        expect(await sent('employee', { projectId: id, type: 'FILE_SHARED' })).toHaveLength(1);
+        expect(await sent('colleague', { projectId: id, type: 'FILE_SHARED' })).toEqual([]);
+        expect(await sent('manager', { projectId: id, type: 'FILE_SHARED' })).toEqual([]);
+
+        const taskId = await newTask('colleague', 'File task', id);
+        await notifyFileShared(orgA, ids.owner, 'task-secret.pdf', { taskId });
+        expect(await sent('colleague', { taskId, type: 'FILE_SHARED' })).toEqual([]);
+      } finally {
+        await restore();
+      }
+
+      // Losing the permission later hides the file's name in what was already received.
+      const [earlier] = await sent('employee', { projectId: id, type: 'FILE_SHARED' });
+      const again = await restrict('employee', 'VIEW_FILES');
+      try {
+        const item = await byId('employee', earlier.id);
+        expect(item).toMatchObject({ title: GENERIC, projectId: null, actorName: null });
+        expect(JSON.stringify(item)).not.toContain('budget-secret');
+      } finally {
+        await again();
+      }
+    });
+
+    it('tells the uploader and the assignee about an approval, once when they are one person', async () => {
+      const own = await newTask('employee', 'Own design');
+      const d = await draft('employee', own, 'own-design');
+      await submit('employee', own);
+      await approve('owner', own, d);
+      expect(await sent('employee', { taskId: own, type: 'DESIGN_DECISION' })).toHaveLength(1);
+      // Whoever decides is not told of their own decision.
+      expect(await sent('owner', { taskId: own, type: 'DESIGN_DECISION' })).toEqual([]);
+    });
+
+    it("links a design's review page only to someone permitted to review it", async () => {
+      const taskId = await newTask('employee', 'Reviewed design');
+      const d = await draft('manager', taskId, 'manager-made');
+      await submit('manager', taskId);
+      await approve('owner', taskId, d);
+
+      const [forManager] = await sent('manager', { taskId, type: 'DESIGN_DECISION' });
+      const [forAssignee] = await sent('employee', { taskId, type: 'DESIGN_DECISION' });
+      expect(forAssignee.title).toBe('A design on "Reviewed design" was approved');
+      expect(await byId('manager', forManager.id)).toMatchObject({ taskId, deliverableId: d.id });
+      expect(await byId('employee', forAssignee.id)).toMatchObject({ taskId, deliverableId: null });
+
+      for (const [key, level] of [['VIEW_APPROVALS', 'NONE'], ['EDIT_APPROVALS', 'VIEW']] as const) {
+        const restore = await restrict('manager', key, level);
+        try {
+          // The task itself is still theirs to open.
+          expect(await byId('manager', forManager.id)).toMatchObject({ taskId, deliverableId: null, available: true });
+        } finally {
+          await restore();
+        }
+      }
+    });
+
+    it('tells only those who may see the copied draft that a subtask design reached its parent', async () => {
+      async function approvedSubtaskDesign(title: string) {
+        const parentId = await newTask('employee', `${title} parent`);
+        const sub = await subtasks.createSubtask(...actor('employee'), parentId, {
+          title: `${title} sub`,
+          assigneeId: ids.recipient,
+        });
+        const d = await draft('recipient', sub.id, `${title}-hidden`);
+        await submit('recipient', sub.id);
+        await approve('employee', sub.id, d);
+        await settle();
+        // Assigning the subtask put the designer on the project team. Without that they cannot open the parent.
+        await M.ProjectMember.destroy({ where: { projectId, userId: ids.recipient } });
+        return { parentId, subId: sub.id as string, d };
+      }
+      const copies = (who: Who, taskId: string) =>
+        sent(who, { taskId, type: 'TASK_UPDATED' }).then((rows) => rows.filter((n: any) => /copied/.test(n.title)));
+
+      // Copied by the parent's assignee: only the designer is left to tell, and cannot open the parent.
+      const first = await approvedSubtaskDesign('Copy');
+      await integration.integrateSubtaskDesign(...actor('employee'), first.subId, first.d.id, first.d.versionId);
+      expect(await copies('recipient', first.subId)).toHaveLength(1);
+      expect(await copies('recipient', first.parentId)).toEqual([]);
+      for (const who of ['owner', 'manager', 'employee', 'colleague'] as const) {
+        expect(await copies(who, first.parentId)).toEqual([]);
+        expect(await copies(who, first.subId)).toEqual([]);
+      }
+
+      // Copied by the Owner: the parent's assignee hears as well, linked to the parent.
+      const second = await approvedSubtaskDesign('Second');
+      await integration.integrateSubtaskDesign(...actor('owner'), second.subId, second.d.id, second.d.versionId);
+      expect(await copies('employee', second.parentId)).toHaveLength(1);
+      expect(await copies('recipient', second.subId)).toHaveLength(1);
+      const all = await M.Notification.findAll({ where: { taskId: [second.parentId, second.subId] } });
+      for (const notice of all.filter((n: any) => /copied/.test(n.title))) {
+        expect(`${notice.title} ${notice.message}`).not.toContain('-hidden');
+      }
+      expect(await copies('manager', second.parentId)).toEqual([]);
     });
   });
 

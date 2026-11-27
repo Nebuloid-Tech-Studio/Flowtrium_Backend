@@ -5,6 +5,8 @@ import { ProjectCoManager } from '../models/project-co-manager.model';
 import { ProjectDeletionRequest, DeletionRequestStatus } from '../models/project-deletion-request.model';
 import { Role as RoleEnum } from '../types';
 import { notify } from './notification.service';
+import { accessChecker } from './notification-access';
+import { SAFE_NOTICES } from './notification-redaction';
 import { recordActivity } from './activity-event.service';
 
 /**
@@ -256,14 +258,7 @@ export async function removeCoManager(
   if (!row) throw new Error('This person is not a co-manager on this project');
   await row.destroy();
 
-  void notify({
-    organizationId,
-    recipients: [userId],
-    actorId: actor.userId,
-    type: 'PROJECT_UPDATED',
-    title: `You were removed as co-manager of "${project.name}"`,
-    projectId,
-  });
+  void notifyRemovedCoManager(organizationId, project, userId, actor.userId);
   void recordActivity({
     organizationId,
     userId: actor.userId,
@@ -272,6 +267,32 @@ export async function removeCoManager(
     details: { memberId: userId },
   });
   return { removed: true };
+}
+
+/** Names the project only if the person still takes part in it some other way. */
+async function notifyRemovedCoManager(
+  organizationId: string,
+  project: { id: string; name: string },
+  userId: number,
+  actorId: number,
+): Promise<void> {
+  try {
+    const access = await accessChecker(organizationId).check(
+      { userId },
+      { type: 'PROJECT_UPDATED', taskId: null, projectId: project.id },
+    );
+    await notify({
+      organizationId,
+      recipients: [userId],
+      actorId,
+      type: 'PROJECT_UPDATED',
+      ...(access.readable
+        ? { title: `You were removed as co-manager of "${project.name}"`, projectId: project.id }
+        : { title: SAFE_NOTICES.coManagerRemoved }),
+    });
+  } catch (err) {
+    console.error('Failed to send notification:', err);
+  }
 }
 
 /* ---------- Deletion requests ---------- */
