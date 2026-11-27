@@ -269,24 +269,24 @@ export class TaskAuthorizationService {
   }
 
   public canCreateTask(ctx: TaskAccessContext): boolean {
-    if (ctx.projectCompleted) return false;
+    if (ctx.projectCompleted || !this.holdsManagementRole(ctx)) return false;
     return this.isOrgAdmin(ctx) || this.isManager(ctx) || this.hasCoPermission(ctx, 'canCreateTasks');
   }
 
   public canEditTask(ctx: TaskAccessContext): boolean {
-    return this.managesTask(ctx, 'canEditTasks');
+    return this.holdsManagementRole(ctx) && this.managesTask(ctx, 'canEditTasks');
   }
 
   public canDeleteTask(ctx: TaskAccessContext): boolean {
-    return this.managesTask(ctx, 'canEditTasks');
+    return this.holdsManagementRole(ctx) && this.managesTask(ctx, 'canEditTasks');
   }
 
   public canAssignTask(ctx: TaskAccessContext): boolean {
-    return this.managesTask(ctx, 'canEditTasks');
+    return this.holdsManagementRole(ctx) && this.managesTask(ctx, 'canEditTasks');
   }
 
   public canManageMembers(ctx: TaskAccessContext): boolean {
-    return this.managesTask(ctx, 'canEditTasks');
+    return this.holdsManagementRole(ctx) && this.managesTask(ctx, 'canEditTasks');
   }
 
   public canChangeStatus(ctx: TaskAccessContext): boolean {
@@ -356,6 +356,15 @@ export class TaskAuthorizationService {
       canUpdateProgress: this.canUpdateProgress(ctx),
       canAddSubtasks: this.canAddSubtasks(ctx),
     };
+  }
+
+  /**
+   * Only the Owner, Admins and Managers create, edit, assign and delete tasks. Every other organization role works at
+   * Employee level, even where an older record still names that person as a project's manager. Subtask delegation and
+   * delegated approval have their own rules and are not affected.
+   */
+  private holdsManagementRole(ctx: TaskAccessContext): boolean {
+    return ctx.userRole !== RoleEnum.EMPLOYEE;
   }
 
   /**

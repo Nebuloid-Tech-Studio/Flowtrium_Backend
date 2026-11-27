@@ -21,6 +21,12 @@ const USER_COLUMNS =
 const ATTACHMENT_COLUMNS =
   '"id", "taskId", "originalName", "mimeType", "fileSize", "url", "attachmentType", "uploadedBy", "createdAt"';
 
+// Unsubmitted drafts are private to their author, so an organization export leaves them out. A personal export
+// includes the person's own drafts.
+const SUBMITTED_ONLY = `"approvalStatus" IS DISTINCT FROM 'DRAFT'`;
+const NOT_DRAFT_ONLY = `(d."latestVersionNumber" IS NOT NULL OR NOT EXISTS (
+  SELECT 1 FROM "task_deliverable_versions" v WHERE v."deliverableId" = d."id"))`;
+
 const VERSION_COLUMNS =
   '"id", "deliverableId", "versionNumber", "deliveryType", "originalName", "mimeType", "fileSize", "url", "approvalStatus", "submittedBy", "submittedAt", "decidedBy", "decisionComment", "decidedAt", "uploadedBy", "createdAt"';
 
@@ -87,15 +93,15 @@ export async function streamOrganizationExport(organizationId: string, organizat
     ['tasks.json', await select('SELECT * FROM "tasks" WHERE "organizationId" = :id ORDER BY "createdAt"', p)],
     ['task-comments.json', await select('SELECT * FROM "task_comments" WHERE "organizationId" = :id ORDER BY "createdAt"', p)],
     ['task-attachments.json', await select(`SELECT ${ATTACHMENT_COLUMNS} FROM "task_attachments" WHERE "organizationId" = :id`, p)],
-    ['deliverables.json', await select('SELECT * FROM "task_deliverables" WHERE "organizationId" = :id', p)],
-    ['deliverable-versions.json', await select(`SELECT ${VERSION_COLUMNS} FROM "task_deliverable_versions" WHERE "organizationId" = :id`, p)],
+    ['deliverables.json', await select(`SELECT * FROM "task_deliverables" d WHERE d."organizationId" = :id AND ${NOT_DRAFT_ONLY}`, p)],
+    ['deliverable-versions.json', await select(`SELECT ${VERSION_COLUMNS} FROM "task_deliverable_versions" WHERE "organizationId" = :id AND ${SUBMITTED_ONLY}`, p)],
   ];
   const attachmentFiles = await selectFiles(
     `SELECT "id", "storageKey", "originalName" FROM "task_attachments" WHERE "organizationId" = :id AND ${DISK_FILES_WHERE}`,
     p,
   );
   const versionFiles = await selectFiles(
-    `SELECT "id", "storageKey", "originalName" FROM "task_deliverable_versions" WHERE "organizationId" = :id AND ${DISK_FILES_WHERE}`,
+    `SELECT "id", "storageKey", "originalName" FROM "task_deliverable_versions" WHERE "organizationId" = :id AND ${SUBMITTED_ONLY} AND ${DISK_FILES_WHERE}`,
     p,
   );
 

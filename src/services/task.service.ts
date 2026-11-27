@@ -481,6 +481,16 @@ export async function createTask(
   }
 
   let statusId = await resolveTaskStatus(organizationId, data.statusId);
+  if (data.statusId) {
+    const chosen = await TaskStatus.findOne({ where: { id: statusId, organizationId } });
+    const name = chosen?.name.trim().toLowerCase();
+    if (name === 'under review' || name === 'revision required') {
+      throw new Error(STATUS_REVIEW_BLOCKED);
+    }
+    if (chosen?.isCompleted && userRole !== Role.OWNER) {
+      throw new Error(STATUS_COMPLETE_BLOCKED);
+    }
+  }
   // A new task that already has an assignee starts as Assigned rather than Pending.
   if (data.assigneeId && !data.statusId) {
     statusId = (await statusAfterAssignment(organizationId, statusId, data.assigneeId)) ?? statusId;
@@ -574,6 +584,11 @@ export async function updateTask(
         throw new Error(STATUS_COMPLETE_BLOCKED);
       }
       if (name === 'under review' || name === 'revision required') {
+        throw new Error(STATUS_REVIEW_BLOCKED);
+      }
+      // Nor can an edit take a task out of review: that would drop the round its submitted designs belong to.
+      const current = await TaskStatus.findOne({ where: { id: task.statusId, organizationId } });
+      if (current?.name.trim().toLowerCase() === 'under review' && userRole !== Role.OWNER) {
         throw new Error(STATUS_REVIEW_BLOCKED);
       }
     }

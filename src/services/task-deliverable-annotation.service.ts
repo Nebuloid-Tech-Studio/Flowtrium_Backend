@@ -1,7 +1,7 @@
 import { Transaction } from 'sequelize';
 import sequelize from '../config/database';
-import { TaskDeliverable } from '../models/task-deliverable.model';
-import { TaskDeliverableVersion } from '../models/task-deliverable-version.model';
+import { DRAFT_NOT_ANNOTATABLE, loadVisibleVersion } from './task-deliverable.service';
+import { isDraft } from './design-visibility';
 import { DeliverableVersionAnnotation } from '../models/task-deliverable-annotation.model';
 import { User } from '../models/user.model';
 import { Role, TaskActivityAction } from '../types';
@@ -41,34 +41,6 @@ function toAnnotationJson(annotation: DeliverableVersionAnnotation): Record<stri
   };
 }
 
-async function loadDeliverable(
-  organizationId: string,
-  taskId: string,
-  deliverableId: string,
-): Promise<TaskDeliverable> {
-  const record = await TaskDeliverable.findOne({
-    where: { id: deliverableId, taskId, organizationId },
-  });
-  if (!record) {
-    throw new Error('Deliverable not found');
-  }
-  return record;
-}
-
-async function loadVersion(
-  organizationId: string,
-  deliverableId: string,
-  versionId: string,
-): Promise<TaskDeliverableVersion> {
-  const record = await TaskDeliverableVersion.findOne({
-    where: { id: versionId, deliverableId, organizationId },
-  });
-  if (!record) {
-    throw new Error('Version not found');
-  }
-  return record;
-}
-
 function parseCoordinate(value: unknown): number {
   const num = typeof value === 'number' ? value : Number(value);
   return num;
@@ -88,8 +60,7 @@ export async function listAnnotations(
     throw new Error('Forbidden');
   }
 
-  await loadDeliverable(organizationId, taskId, deliverableId);
-  await loadVersion(organizationId, deliverableId, versionId);
+  await loadVisibleVersion(ctx, taskId, deliverableId, versionId);
 
   const rows = await DeliverableVersionAnnotation.findAll({
     where: { organizationId, versionId },
@@ -131,8 +102,10 @@ export async function createAnnotation(
     throw new Error('Comment must be at most 2000 characters');
   }
 
-  await loadDeliverable(organizationId, taskId, deliverableId);
-  await loadVersion(organizationId, deliverableId, versionId);
+  // A comment would be written to the task history, which would reveal the draft.
+  if (isDraft(await loadVisibleVersion(ctx, taskId, deliverableId, versionId))) {
+    throw new Error(DRAFT_NOT_ANNOTATABLE);
+  }
 
   return sequelize.transaction(async (tx: Transaction) => {
     const record = await DeliverableVersionAnnotation.create(
@@ -185,8 +158,7 @@ export async function deleteAnnotation(
 ): Promise<void> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
-  await loadDeliverable(organizationId, taskId, deliverableId);
-  await loadVersion(organizationId, deliverableId, versionId);
+  await loadVisibleVersion(ctx, taskId, deliverableId, versionId);
 
   const record = await DeliverableVersionAnnotation.findOne({
     where: { id: annotationId, versionId, organizationId },

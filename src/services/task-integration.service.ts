@@ -5,9 +5,10 @@ import { Project } from '../models/project.model';
 import { TaskDeliverable } from '../models/task-deliverable.model';
 import { TaskDeliverableVersion } from '../models/task-deliverable-version.model';
 import { TaskIntegration } from '../models/task-integration.model';
-import { DeliverableApprovalState, Role, TaskActivityAction } from '../types';
+import { DeliverableApprovalState, Role } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
-import { createActivityLog } from './task-activity.service';
+import { findTaskStatusByName } from './task-activity.service';
+import { DESIGNS_LOCKED_IN_REVIEW } from './task-deliverable.service';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -46,8 +47,8 @@ export async function canIntegrateSubtask(
 }
 
 /**
- * Copies an approved design from a subtask into its parent task. The copy is a normal design on the
- * parent, so the parent's Design Previews show it to its manager. See canIntegrateSubtask for who may.
+ * Copies an approved design from a subtask into its parent task. The copy is a draft on the parent, like any new
+ * design: reviewers see it once the parent task is submitted. See canIntegrateSubtask for who may.
  */
 export async function integrateSubtaskDesign(
   userRole: Role,
@@ -103,9 +104,18 @@ export async function integrateSubtaskDesign(
     throw new Error('This design is already integrated into the task');
   }
 
-  const parent = parentCtx.task as Task;
-
   return sequelize.transaction(async (tx: Transaction) => {
+    // The parent is locked like any upload, and is frozen while it is under review.
+    const lockedParent = await Task.findOne({
+      where: { id: parentId, organizationId },
+      transaction: tx,
+      lock: tx.LOCK.UPDATE,
+    });
+    const underReview = await findTaskStatusByName(organizationId, 'Under Review');
+    if (lockedParent && underReview && lockedParent.statusId === underReview.id) {
+      throw new Error(DESIGNS_LOCKED_IN_REVIEW);
+    }
+
     const max = (await TaskDeliverable.max('sortOrder', {
       where: { organizationId, taskId: parentId },
       transaction: tx,
@@ -119,8 +129,8 @@ export async function integrateSubtaskDesign(
         description: `Integrated from subtask "${subtask.title}"`,
         // The copy goes through the parent's review like any design: the manager approves it there.
         requiresApproval: true,
-        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
-        latestVersionNumber: 1,
+        approvalStatus: null,
+        latestVersionNumber: null,
         sortOrder: (max ?? -1) + 1,
         createdBy: userId,
       },
@@ -140,9 +150,9 @@ export async function integrateSubtaskDesign(
         mimeType: version.mimeType,
         fileSize: version.fileSize,
         url: version.url,
-        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
-        submittedBy: userId,
-        submittedAt: new Date(),
+        approvalStatus: DeliverableApprovalState.DRAFT,
+        submittedBy: null,
+        submittedAt: null,
         // Keep the original designer as uploader, so nobody reviews a design they uploaded themselves.
         uploadedBy: version.uploadedBy,
         driveFileId: version.driveFileId,
@@ -160,22 +170,6 @@ export async function integrateSubtaskDesign(
         integratedBy: userId,
       },
       { transaction: tx },
-    );
-
-    await createActivityLog(
-      organizationId,
-      parentId,
-      userId,
-      TaskActivityAction.DELIVERABLE_UPLOADED,
-      {
-        deliverableId: copy.id,
-        versionNumber: 1,
-        originalName: version.originalName,
-        integratedFromSubtaskId: subtaskId,
-        integratedFromVersionId: version.id,
-        parentTitle: parent.title,
-      },
-      tx,
     );
 
     return { deliverableId: copy.id, parentTaskId: parentId };

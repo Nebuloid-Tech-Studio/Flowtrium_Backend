@@ -210,6 +210,17 @@ export async function listSubtaskAssignees(
   return users.map((u) => ({ id: u.id, name: u.name }));
 }
 
+const STATUS_REVIEW_BLOCKED = 'Use "Submit for review" or "Ask for revision" to move a task into review.';
+
+/** A subtask enters review only by being submitted, which is also what publishes its designs. */
+async function assertNotReviewStatus(organizationId: string, statusId: string): Promise<void> {
+  const status = await TaskStatus.findOne({ where: { id: statusId, organizationId } });
+  const name = status?.name?.trim().toLowerCase();
+  if (name === 'under review' || name === 'revision required') {
+    throw new Error(STATUS_REVIEW_BLOCKED);
+  }
+}
+
 async function validateStatus(organizationId: string, statusId?: string): Promise<string> {
   if (statusId === undefined) {
     return resolveTaskStatus(organizationId);
@@ -290,6 +301,9 @@ export async function createSubtask(
   }
 
   const statusId = await validateStatus(organizationId, data.statusId);
+  if (data.statusId !== undefined) {
+    await assertNotReviewStatus(organizationId, statusId);
+  }
 
   const created = await sequelize.transaction(async (tx: Transaction) => {
     let sortOrder = data.sortOrder;
@@ -410,6 +424,19 @@ export async function updateSubtask(
 
   const record = await findSubtask(taskId, subtaskId, organizationId);
 
+  // Giving a subtask to someone hands them its rights, so project membership alone is not enough to move it: whoever
+  // manages the task, the parent's assignee, or the person who delegated this subtask may.
+  if (data.assigneeId !== undefined && data.assigneeId !== record.assigneeId) {
+    const delegates =
+      taskAuthorization.canManageSubtasks(ctx) ||
+      ctx.isAssignee ||
+      record.assignedBy === userId ||
+      record.createdBy === userId;
+    if (!delegates) {
+      throw new Error('Forbidden');
+    }
+  }
+
   // Keeping the current assignee is always fine; only a new one is checked against the rule.
   if (data.assigneeId !== undefined && data.assigneeId !== null && data.assigneeId !== record.assigneeId) {
     await assertAssigneeEligible(organizationId, data.assigneeId, userId, userRole, {
@@ -420,6 +447,9 @@ export async function updateSubtask(
 
   if (data.statusId !== undefined) {
     data.statusId = await validateStatus(organizationId, data.statusId);
+    if (data.statusId !== record.statusId) {
+      await assertNotReviewStatus(organizationId, data.statusId);
+    }
   }
 
   // A subtask's due date can be changed but not removed. Older subtasks that never had one still save.

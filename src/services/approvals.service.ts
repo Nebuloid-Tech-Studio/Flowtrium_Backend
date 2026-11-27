@@ -82,8 +82,13 @@ async function loadLatestVersions(
     return latestByDeliverable;
   }
 
+  // Submitted versions only: an unsubmitted draft never reaches the Approvals inbox or the dashboard.
   const versions = await TaskDeliverableVersion.findAll({
-    where: { organizationId, deliverableId: { [Op.in]: deliverableIds } },
+    where: {
+      organizationId,
+      deliverableId: { [Op.in]: deliverableIds },
+      [Op.or]: [{ approvalStatus: null }, { approvalStatus: { [Op.ne]: DeliverableApprovalState.DRAFT } }],
+    },
     include: USER_INCLUDES,
     order: [['versionNumber', 'DESC']],
   });

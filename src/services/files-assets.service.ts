@@ -10,6 +10,9 @@ import { ProjectStatus } from '../models/project-status.model';
 import { TaskStatus } from '../models/task-status.model';
 import { User } from '../models/user.model';
 
+/** Unsubmitted design drafts never appear in File & Assets, not in lists, searches or counts. */
+const PUBLISHED_VERSION_SQL = `tdv."approvalStatus" IS DISTINCT FROM 'DRAFT'`;
+
 export type FileCategory = 'image' | 'document' | 'spreadsheet' | 'other';
 
 export interface FilesAssetsQuery {
@@ -101,7 +104,8 @@ export async function listFilesAssets(
 
     const deliverableTaskIds = await TaskDeliverable.findAll({
       attributes: ['taskId'],
-      where: { organizationId, name: { [Op.iLike]: searchTerm } },
+      // A design that was never submitted must not make its task match a search.
+      where: { organizationId, name: { [Op.iLike]: searchTerm }, latestVersionNumber: { [Op.ne]: null } },
       raw: true,
     });
 
@@ -129,7 +133,7 @@ export async function listFilesAssets(
   // Step 2: Build WHERE clauses for each source table
   // A deleted project is only hidden in the database, so its files are left out explicitly.
   const attWhere: string[] = ['ta."organizationId" = :orgId', 'p."deletedAt" IS NULL'];
-  const verWhere: string[] = ['tdv."organizationId" = :orgId', 'p."deletedAt" IS NULL'];
+  const verWhere: string[] = ['tdv."organizationId" = :orgId', 'p."deletedAt" IS NULL', PUBLISHED_VERSION_SQL];
   const replacements: Record<string, unknown> = { orgId: organizationId };
 
   if (matchingTaskIds) {
@@ -440,14 +444,14 @@ const FILE_COUNT_SUBQUERY = `
   (SELECT COUNT(*)::int FROM "task_attachments" ta WHERE ta."taskId" = "Task"."id") +
   (SELECT COUNT(*)::int FROM "task_deliverable_versions" tdv
    JOIN "task_deliverables" td ON td."id" = tdv."deliverableId"
-   WHERE td."taskId" = "Task"."id")
+   WHERE td."taskId" = "Task"."id" AND ${PUBLISHED_VERSION_SQL})
 `;
 
 const IMAGE_COUNT_SUBQUERY = `
   (SELECT COUNT(*)::int FROM "task_attachments" ta WHERE ta."taskId" = "Task"."id" AND ta."mimeType" LIKE 'image/%') +
   (SELECT COUNT(*)::int FROM "task_deliverable_versions" tdv
    JOIN "task_deliverables" td ON td."id" = tdv."deliverableId"
-   WHERE td."taskId" = "Task"."id" AND tdv."mimeType" LIKE 'image/%')
+   WHERE td."taskId" = "Task"."id" AND ${PUBLISHED_VERSION_SQL} AND tdv."mimeType" LIKE 'image/%')
 `;
 
 export interface AssetProject {
@@ -498,7 +502,7 @@ export async function listProjectsForAssets(
           SELECT COUNT(*)::int FROM "task_deliverable_versions" tdv
           JOIN "task_deliverables" td ON td."id" = tdv."deliverableId"
           JOIN "tasks" t ON t."id" = td."taskId"
-          WHERE t."projectId" = "Project"."id"
+          WHERE t."projectId" = "Project"."id" AND ${PUBLISHED_VERSION_SQL}
         ) + (
           SELECT COUNT(*)::int FROM "project_attachments" pa
           WHERE pa."projectId" = "Project"."id" AND pa."versionGroupId" IS NULL
@@ -514,7 +518,7 @@ export async function listProjectsForAssets(
           SELECT COUNT(*)::int FROM "task_deliverable_versions" tdv
           JOIN "task_deliverables" td ON td."id" = tdv."deliverableId"
           JOIN "tasks" t ON t."id" = td."taskId"
-          WHERE t."projectId" = "Project"."id" AND tdv."mimeType" LIKE 'image/%'
+          WHERE t."projectId" = "Project"."id" AND ${PUBLISHED_VERSION_SQL} AND tdv."mimeType" LIKE 'image/%'
         ) + (
           SELECT COUNT(*)::int FROM "project_attachments" pa
           WHERE pa."projectId" = "Project"."id" AND pa."versionGroupId" IS NULL AND pa."mimeType" LIKE 'image/%'
@@ -531,7 +535,7 @@ export async function listProjectsForAssets(
           SELECT COUNT(*)::int FROM "task_deliverable_versions" tdv
           JOIN "task_deliverables" td ON td."id" = tdv."deliverableId"
           JOIN "tasks" t ON t."id" = td."taskId"
-          WHERE t."projectId" = "Project"."id"
+          WHERE t."projectId" = "Project"."id" AND ${PUBLISHED_VERSION_SQL}
           AND tdv."mimeType" IN ('application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'text/markdown')
         ) + (
           SELECT COUNT(*)::int FROM "project_attachments" pa
@@ -628,7 +632,7 @@ export async function listTasksForProject(
            AND ta."mimeType" IN ('application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'text/markdown'))
           + (SELECT COUNT(*)::int FROM "task_deliverable_versions" tdv
              JOIN "task_deliverables" td ON td."id" = tdv."deliverableId"
-             WHERE td."taskId" = "Task"."id"
+             WHERE td."taskId" = "Task"."id" AND ${PUBLISHED_VERSION_SQL}
              AND tdv."mimeType" IN ('application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'text/markdown'))
         )`),
         'documentCount',
@@ -728,7 +732,10 @@ export async function listFilesForTask(
   });
 
   const deliverableVersions = await TaskDeliverableVersion.findAll({
-    where: { organizationId },
+    where: {
+      organizationId,
+      [Op.or]: [{ approvalStatus: null }, { approvalStatus: { [Op.ne]: 'DRAFT' } }],
+    },
     include: [
       {
         model: TaskDeliverable,
@@ -907,7 +914,7 @@ export async function searchFiles(
         JOIN "tasks" t ON t."id" = td."taskId"
         JOIN "projects" p ON p."id" = t."projectId"
         LEFT JOIN "users" u ON u."id" = tdv."uploadedBy"
-        WHERE tdv."organizationId" = :orgId AND p."deletedAt" IS NULL
+        WHERE tdv."organizationId" = :orgId AND p."deletedAt" IS NULL AND ${PUBLISHED_VERSION_SQL}
           AND tdv."originalName" ILIKE :pattern AND ${taskVisible}
       )
       UNION ALL

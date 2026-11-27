@@ -166,14 +166,25 @@ jobs:
           exec > >(tee "$RUNNER_TEMP/live-db-tests.log") 2>&1
           npx jest --ci --runInBand -c jest.live-db.config.js src/__tests__/workzen-live.db.test.ts
 
+      - name: Design workflow integration tests (drafts, submission, permissions and concurrency on PostgreSQL)
+        # Runs even if the live-screen suite failed, so each suite reports on its own.
+        if: success() || failure()
+        env:
+          DESIGN_WORKFLOW_DB_TESTS: '1'
+        run: |
+          exec > >(tee "$RUNNER_TEMP/design-db-tests.log") 2>&1
+          npx jest --ci --runInBand -c jest.live-db.config.js src/__tests__/design-workflow.db.test.ts
+
       - name: Report test counts
         if: always()
         run: |
-          f="$RUNNER_TEMP/live-db-tests.log"
-          if [ -f "$f" ]; then
-            c=$( (sed 's/\x1b\[[0-9;]*m//g' "$f" | grep -E "^(Test Suites|Tests):" || true) | tr '\n' ';')
-            echo "::notice title=live db counts::$c"
-          fi
+          for name in live-db-tests design-db-tests; do
+            f="$RUNNER_TEMP/$name.log"
+            if [ -f "$f" ]; then
+              c=$( (sed 's/\x1b\[[0-9;]*m//g' "$f" | grep -E "^(Test Suites|Tests):" || true) | tr '\n' ';')
+              echo "::notice title=$name counts::$c"
+            fi
+          done
 
       - name: Publish results
         if: always()

@@ -7,6 +7,7 @@ jest.mock('../models/task.model', () => ({ Task: { findOne: jest.fn() } }));
 jest.mock('../models/task-deliverable.model', () => ({ TaskDeliverable: { findOne: jest.fn(), count: jest.fn() } }));
 jest.mock('../models/task-deliverable-version.model', () => ({ TaskDeliverableVersion: { findOne: jest.fn() } }));
 jest.mock('../models/task-comment.model', () => ({ TaskComment: { create: jest.fn() } }));
+jest.mock('../models/task-integration.model', () => ({ TaskIntegration: {} }));
 jest.mock('../models/user.model', () => ({ User: {} }));
 jest.mock('../services/task-activity.service', () => ({
   createActivityLog: jest.fn(),

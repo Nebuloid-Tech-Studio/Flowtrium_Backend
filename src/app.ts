@@ -9,6 +9,7 @@ import sequelize from './config/database';
 import routes from './routes';
 import { getStaticMountDirectory, LocalStorageProvider } from './services/storage.service';
 import { sendError } from './utils/response';
+import { draftUploadGuard } from './middlewares/draft-upload-guard';
 
 const app = express();
 
@@ -30,7 +31,7 @@ for (const folder of ['avatars', 'logos']) {
   app.use(`/api/public-images/${folder}`, express.static(path.join(imageRoot, folder)));
 }
 if (staticDir) {
-  app.use('/uploads', express.static(staticDir));
+  app.use('/uploads', draftUploadGuard, express.static(staticDir));
 }
 
 // API answers change all the time; browsers must always ask again rather than reuse a stored copy.

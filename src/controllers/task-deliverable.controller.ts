@@ -81,6 +81,21 @@ export async function remove(req: AuthRequest, res: Response, next: NextFunction
   }
 }
 
+export async function removeDraft(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    await taskDeliverableService.removeDraft(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+    );
+    sendSuccess(res, null, 'Draft removed');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
 export async function listVersions(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     const versions = await taskDeliverableService.listVersions(

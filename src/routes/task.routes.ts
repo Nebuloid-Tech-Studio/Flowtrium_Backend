@@ -83,6 +83,9 @@ router.get('/tasks/:taskId/deliverables/:deliverableId', [...taskIdParam, ...del
 router.patch('/tasks/:taskId/deliverables/:deliverableId', requirePermissionOverride('EDIT_FILES', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...updateDeliverableValidation], validate, taskDeliverableController.update);
 router.delete('/tasks/:taskId/deliverables/:deliverableId', requirePermissionOverride('DELETE_FILES', AccessLevel.FULL), [...taskIdParam, ...deliverableIdParam], validate, taskDeliverableController.remove);
 
+// Discarding your own unsubmitted draft needs the same permission as uploading it, not the right to delete files.
+router.delete('/tasks/:taskId/deliverables/:deliverableId/draft', requirePermissionOverride('CREATE_FILES', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam], validate, taskDeliverableController.removeDraft);
+
 router.get('/tasks/:taskId/deliverables/:deliverableId/versions', [...taskIdParam, ...deliverableIdParam], validate, taskDeliverableController.listVersions);
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions', requirePermissionOverride('CREATE_FILES', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...createDeliverableVersionValidation], validate, uploadSingleFile, taskDeliverableController.createVersion);
 router.get('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId', [...taskIdParam, ...deliverableIdParam, ...versionIdParam], validate, taskDeliverableController.getVersion);

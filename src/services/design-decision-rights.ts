@@ -2,16 +2,19 @@
  * Whether one viewer may decide one design version. This is the rule the decision endpoint enforces, stated once so the
  * version listing can tell the page the truth instead of the page guessing from the task's review state.
  *
- * A design is decided on its own approval state. It does not need its task to be in review: the task's own completion
- * still needs the task review and every required design approved (unchanged). Pure, so the rule is testable.
+ * A design is decided only while it is part of an active review round, so nothing can be approved before it is
+ * submitted. The task's own completion still needs the task review and every required design approved. Pure, so the rule
+ * is testable.
  */
 export interface DesignDecisionFacts {
   /** The deliverable requires approval. */
   requiresApproval: boolean;
   /** This version is awaiting a decision. */
   pending: boolean;
-  /** This is the deliverable's latest version. Older versions are never decided. */
+  /** This is the deliverable's latest submitted version. Older versions are never decided. */
   latest: boolean;
+  /** The task is in an active review round: it was submitted and is still Under Review. */
+  inReviewRound: boolean;
   /** The viewer may approve at the manager stage (Owner, delegating assigner, project manager, co-manager with rights). */
   canApproveStage: boolean;
   /** The viewer is the assignee of the task (or subtask). */
@@ -23,7 +26,7 @@ export interface DesignDecisionFacts {
 }
 
 export function canDecideDesignVersion(facts: DesignDecisionFacts): boolean {
-  if (!facts.requiresApproval || !facts.pending || !facts.latest) return false;
+  if (!facts.requiresApproval || !facts.pending || !facts.latest || !facts.inReviewRound) return false;
   if (!facts.canApproveStage) return false;
   if (facts.isAssignee && !facts.isOwner) return false;
   if (facts.isUploader && !facts.isOwner) return false;

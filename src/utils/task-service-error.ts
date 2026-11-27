@@ -76,6 +76,17 @@ const BAD_REQUEST = new Set([
   'Folder name must be at most 100 characters',
   'A folder with this name already exists',
   'Search needs at least 2 characters',
+  'This task is under review. Designs can be changed once the review is finished.',
+  'This design is not part of an active review. It can be decided once the task is submitted for review.',
+  'There is no unsubmitted draft to remove',
+  'Comments can be added once the design is submitted',
+  'The assignee has designs that are not submitted yet. Ask them to submit this task for review.',
+  'The task changed while you were deciding. Reload and try again.',
+  'Only a subtask design can be integrated into its parent task',
+  'This project is completed, so its tasks are locked',
+  'Only the latest version of a design can be integrated',
+  'Approve this design before integrating it into the task',
+  'This design is already integrated into the task',
 ]);
 
 export function handleTaskServiceError(err: unknown, res: Response, next: NextFunction): void {

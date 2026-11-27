@@ -23,6 +23,7 @@ import {
   getCompletedStatus,
 } from './task-activity.service';
 import { getRequiredDeliverableApprovalState } from './task-deliverable.service';
+import { publishDrafts } from './design-submission.service';
 import { DeliverableApprovalGateError } from '../utils/task-service-error';
 import { driveIdOf, getStorageProvider } from './storage.service';
 import { notifyReviewRequested, notifyTaskDecision } from './task-notifications.service';
@@ -537,15 +538,15 @@ export async function getTaskActivity(
   });
 }
 
-async function assertCanSubmitForReview(task: Task, organizationId: string): Promise<void> {
-  const t = task.toJSON() as any;
-  if (t.taskStatus?.isCompleted) {
-    throw new Error('Cannot submit a completed task for review');
+export const TASK_CHANGED_DURING_DECISION = 'The task changed while you were deciding. Reload and try again.';
+
+/** Locks the task row. Submission, design uploads, design decisions and task decisions all take this lock first. */
+async function lockTask(organizationId: string, taskId: string, tx: Transaction): Promise<Task> {
+  const task = await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
+  if (!task) {
+    throw new Error('Task not found');
   }
-  const underReview = await getUnderReviewStatus(organizationId);
-  if (task.statusId === underReview.id) {
-    throw new Error('Task is already under review');
-  }
+  return task;
 }
 
 export async function submitForReview(
@@ -560,15 +561,25 @@ export async function submitForReview(
     throw new Error('Forbidden');
   }
 
-  const task = ctx.task!;
-  const t = task.toJSON() as any;
-  const oldStatusId = task.statusId;
-  const oldStatusName = t.taskStatus?.name || null;
-
-  await assertCanSubmitForReview(task, organizationId);
   const target = await getUnderReviewStatus(organizationId);
 
+  // One transaction publishes the drafts and moves the task into review. The row lock and the status check under it
+  // mean a double click or a second submitter is refused, so reviewers are told once for each round.
   await sequelize.transaction(async (tx: Transaction) => {
+    const task = await lockTask(organizationId, taskId, tx);
+    const current = await TaskStatus.findByPk(task.statusId, {
+      attributes: ['name', 'isCompleted'],
+      transaction: tx,
+    });
+    if (current?.isCompleted) {
+      throw new Error('Cannot submit a completed task for review');
+    }
+    if (task.statusId === target.id) {
+      throw new Error('Task is already under review');
+    }
+
+    const oldStatusId = task.statusId;
+    const published = await publishDrafts(organizationId, task, userId, tx);
     await task.update({ statusId: target.id, updatedBy: userId }, { transaction: tx });
     await createActivityLog(
       organizationId,
@@ -580,8 +591,9 @@ export async function submitForReview(
         stage: null,
         fromStatusId: oldStatusId,
         toStatusId: target.id,
-        fromName: oldStatusName,
+        fromName: current?.name ?? null,
         toName: target.name,
+        designVersionIds: published.map((p) => p.versionId),
       },
       tx,
     );
@@ -663,6 +675,10 @@ export async function approveTask(
   }
 
   await sequelize.transaction(async (tx: Transaction) => {
+    const locked = await lockTask(organizationId, taskId, tx);
+    if (locked.statusId !== oldStatusId) {
+      throw new Error(TASK_CHANGED_DURING_DECISION);
+    }
     if (finalApproval) {
       const gate = await getRequiredDeliverableApprovalState(organizationId, taskId, {
         transaction: tx,
@@ -754,6 +770,10 @@ export async function rejectTask(
   const oldStatusName = currentStatus?.name || null;
 
   await sequelize.transaction(async (tx: Transaction) => {
+    const locked = await lockTask(organizationId, taskId, tx);
+    if (locked.statusId !== oldStatusId) {
+      throw new Error(TASK_CHANGED_DURING_DECISION);
+    }
     const assigned = await getAssignedStatus(organizationId);
     await task.update({ statusId: assigned.id, updatedBy: userId }, { transaction: tx });
     await createActivityLog(

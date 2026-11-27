@@ -1,6 +1,5 @@
-// Regression: a design submitted for approval on a subtask must be decidable by its authorized reviewers, even when the
-// subtask itself was never submitted for task review. Before the fix the page allowed actions only when the task was
-// under review, while the decision endpoint never required that. Each version now says whether this viewer may decide it.
+// Who may decide a submitted design. A design is decidable only while its task is in an active review round, and each
+// version says whether this viewer may decide it, using the rule the decision endpoint enforces.
 
 jest.mock('../config/database', () => ({ __esModule: true, default: { transaction: jest.fn() } }));
 jest.mock('../models/project.model', () => ({ Project: {} }));
@@ -29,6 +28,7 @@ const pendingLatest: DesignDecisionFacts = {
   requiresApproval: true,
   pending: true,
   latest: true,
+  inReviewRound: true,
   canApproveStage: true,
   isAssignee: false,
   isOwner: false,
@@ -36,8 +36,13 @@ const pendingLatest: DesignDecisionFacts = {
 };
 
 describe('a version is decidable on its own approval state', () => {
-  it('lets an approver decide a pending latest version, without the task being under review', () => {
+  it('lets an approver decide a pending latest version in an active review round', () => {
     expect(canDecideDesignVersion(pendingLatest)).toBe(true);
+  });
+
+  it('offers nothing outside a review round, even to the Owner', () => {
+    expect(canDecideDesignVersion({ ...pendingLatest, inReviewRound: false })).toBe(false);
+    expect(canDecideDesignVersion({ ...pendingLatest, inReviewRound: false, isOwner: true })).toBe(false);
   });
 
   it('never decides an approved, rejected or superseded version', () => {
@@ -90,6 +95,7 @@ describe('the reported scenario: an employee delegates a subtask, the recipient 
       requiresApproval: true,
       pending: true,
       latest: true,
+      inReviewRound: true,
       canApproveStage: stage,
       isAssignee: !!ctxUser.isAssignee,
       isOwner: ctxUser.userRole === Role.OWNER,
@@ -126,7 +132,7 @@ describe('resubmission after rejection, and the parent task', () => {
     expect(canDecideDesignVersion(resubmitted)).toBe(true);
   });
 
-  it('applies the same rule to a parent task design, with no review state involved', () => {
+  it('applies the same rule to a parent task design', () => {
     expect(canDecideDesignVersion({ ...pendingLatest, isAssignee: false })).toBe(true);
   });
 });
