@@ -1,0 +1,8 @@
+168:FAIL src/__tests__/design-workflow.db.test.ts (15.011 s)
+250:      ✕ sends nothing to Drive while a design is a draft
+251:      ✕ keeps the submission and the file when Drive fails, then copies it once on retry
+252:      ✕ reuses an upload whose answer was lost instead of copying it again
+253:      ✕ copies a file once when two retries run together
+254:      ✕ keeps a revised version out of Drive until it is resubmitted
+255:      ✕ trashes only Drive files Flowtrium can prove it uploaded, and retries a failure
+256:      ✕ deletes the private file of a replaced or removed draft, and of a deleted task (1 ms)

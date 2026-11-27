@@ -1,0 +1,120 @@
+
+      at Query.run (node_modules/sequelize/src/dialects/postgres/query.js:76:25)
+      at node_modules/sequelize/src/sequelize.js:650:28
+      at PostgresQueryInterface.bulkDelete (node_modules/sequelize/src/dialects/abstract/query-interface.js:992:12)
+      at Function.destroy (node_modules/sequelize/src/model.js:3083:16)
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:1390:7)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › with Google Drive connected › keeps the submission and the file when Drive fails, then copies it once on retry
+
+
+
+      1388 |       jest.spyOn(googleDrive, 'ensureFlowtriumRootFolder').mockResolvedValue('root-folder');
+      1389 |
+    > 1390 |       await M.Version.destroy({ where: { organizationId: orgA } });
+           |       ^
+      1391 |       await M.Deliverable.destroy({ where: { organizationId: orgA } });
+      1392 |       const { OrganizationIntegration } = await import('../models/organization-integration.model');
+      1393 |       await OrganizationIntegration.create({
+
+      at Query.run (node_modules/sequelize/src/dialects/postgres/query.js:76:25)
+      at node_modules/sequelize/src/sequelize.js:650:28
+      at PostgresQueryInterface.bulkDelete (node_modules/sequelize/src/dialects/abstract/query-interface.js:992:12)
+      at Function.destroy (node_modules/sequelize/src/model.js:3083:16)
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:1390:7)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › with Google Drive connected › reuses an upload whose answer was lost instead of copying it again
+
+
+
+      1388 |       jest.spyOn(googleDrive, 'ensureFlowtriumRootFolder').mockResolvedValue('root-folder');
+      1389 |
+    > 1390 |       await M.Version.destroy({ where: { organizationId: orgA } });
+           |       ^
+      1391 |       await M.Deliverable.destroy({ where: { organizationId: orgA } });
+      1392 |       const { OrganizationIntegration } = await import('../models/organization-integration.model');
+      1393 |       await OrganizationIntegration.create({
+
+      at Query.run (node_modules/sequelize/src/dialects/postgres/query.js:76:25)
+      at node_modules/sequelize/src/sequelize.js:650:28
+      at PostgresQueryInterface.bulkDelete (node_modules/sequelize/src/dialects/abstract/query-interface.js:992:12)
+      at Function.destroy (node_modules/sequelize/src/model.js:3083:16)
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:1390:7)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › with Google Drive connected › copies a file once when two retries run together
+
+
+
+      1388 |       jest.spyOn(googleDrive, 'ensureFlowtriumRootFolder').mockResolvedValue('root-folder');
+      1389 |
+    > 1390 |       await M.Version.destroy({ where: { organizationId: orgA } });
+           |       ^
+      1391 |       await M.Deliverable.destroy({ where: { organizationId: orgA } });
+      1392 |       const { OrganizationIntegration } = await import('../models/organization-integration.model');
+      1393 |       await OrganizationIntegration.create({
+
+      at Query.run (node_modules/sequelize/src/dialects/postgres/query.js:76:25)
+      at node_modules/sequelize/src/sequelize.js:650:28
+      at PostgresQueryInterface.bulkDelete (node_modules/sequelize/src/dialects/abstract/query-interface.js:992:12)
+      at Function.destroy (node_modules/sequelize/src/model.js:3083:16)
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:1390:7)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › with Google Drive connected › keeps a revised version out of Drive until it is resubmitted
+
+
+
+      1388 |       jest.spyOn(googleDrive, 'ensureFlowtriumRootFolder').mockResolvedValue('root-folder');
+      1389 |
+    > 1390 |       await M.Version.destroy({ where: { organizationId: orgA } });
+           |       ^
+      1391 |       await M.Deliverable.destroy({ where: { organizationId: orgA } });
+      1392 |       const { OrganizationIntegration } = await import('../models/organization-integration.model');
+      1393 |       await OrganizationIntegration.create({
+
+      at Query.run (node_modules/sequelize/src/dialects/postgres/query.js:76:25)
+      at node_modules/sequelize/src/sequelize.js:650:28
+      at PostgresQueryInterface.bulkDelete (node_modules/sequelize/src/dialects/abstract/query-interface.js:992:12)
+      at Function.destroy (node_modules/sequelize/src/model.js:3083:16)
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:1390:7)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › with Google Drive connected › trashes only Drive files Flowtrium can prove it uploaded, and retries a failure
+
+
+
+      1388 |       jest.spyOn(googleDrive, 'ensureFlowtriumRootFolder').mockResolvedValue('root-folder');
+      1389 |
+    > 1390 |       await M.Version.destroy({ where: { organizationId: orgA } });
+           |       ^
+      1391 |       await M.Deliverable.destroy({ where: { organizationId: orgA } });
+      1392 |       const { OrganizationIntegration } = await import('../models/organization-integration.model');
+      1393 |       await OrganizationIntegration.create({
+
+      at Query.run (node_modules/sequelize/src/dialects/postgres/query.js:76:25)
+      at node_modules/sequelize/src/sequelize.js:650:28
+      at PostgresQueryInterface.bulkDelete (node_modules/sequelize/src/dialects/abstract/query-interface.js:992:12)
+      at Function.destroy (node_modules/sequelize/src/model.js:3083:16)
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:1390:7)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › with Google Drive connected › deletes the private file of a replaced or removed draft, and of a deleted task
+
+
+
+      1388 |       jest.spyOn(googleDrive, 'ensureFlowtriumRootFolder').mockResolvedValue('root-folder');
+      1389 |
+    > 1390 |       await M.Version.destroy({ where: { organizationId: orgA } });
+           |       ^
+      1391 |       await M.Deliverable.destroy({ where: { organizationId: orgA } });
+      1392 |       const { OrganizationIntegration } = await import('../models/organization-integration.model');
+      1393 |       await OrganizationIntegration.create({
+
+      at Query.run (node_modules/sequelize/src/dialects/postgres/query.js:76:25)
+      at node_modules/sequelize/src/sequelize.js:650:28
+      at PostgresQueryInterface.bulkDelete (node_modules/sequelize/src/dialects/abstract/query-interface.js:992:12)
+      at Function.destroy (node_modules/sequelize/src/model.js:3083:16)
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:1390:7)
+
+Test Suites: 1 failed, 1 total
+Tests:       7 failed, 65 passed, 72 total
+Snapshots:   0 total
+Time:        15.273 s
+Ran all test suites matching src/__tests__/design-workflow.db.test.ts.
