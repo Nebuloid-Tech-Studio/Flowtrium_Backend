@@ -2,7 +2,13 @@ import crypto from 'crypto';
 import { Op, QueryTypes, Transaction, literal, type ProjectionAlias } from 'sequelize';
 import sequelize from '../config/database';
 import { recordActivity } from './activity-event.service';
-import { notifyProjectUpdated } from './task-notifications.service';
+import {
+  ProjectEvent,
+  deletedProjectFacts,
+  notifyProjectChanged,
+  notifyProjectCreated,
+  notifyProjectDeleted,
+} from './task-notifications.service';
 import { destroyTasksWithDependents, removeStoredFiles } from './task-deletion.service';
 import { Project } from '../models/project.model';
 import { ProjectCoManager } from '../models/project-co-manager.model';
@@ -330,6 +336,7 @@ export async function createProject(
     projectId: project.id,
     subject: project.name,
   });
+  void notifyProjectCreated(organizationId, project.id, currentUserId);
   return project;
 }
 
@@ -581,6 +588,7 @@ export async function updateProject(
   const { status, actualCompletionDate, ...rest } = data;
   let previousStatus = project.status;
   let before = project.toJSON() as Record<string, unknown>;
+  let stateBefore = { completed: false, archived: false };
 
   await sequelize.transaction(async (tx: Transaction) => {
     // The row lock makes two completion requests run one after the other: the second one finds it completed.
@@ -597,7 +605,8 @@ export async function updateProject(
     before = locked.toJSON() as Record<string, unknown>;
 
     // Completed by its status or by a custom status marked completed: both lock, and both are reopened.
-    const wasCompleted = (await projectStateOf(organizationId, locked, tx)).completed;
+    stateBefore = await projectStateOf(organizationId, locked, tx);
+    const wasCompleted = stateBefore.completed;
     if (status === ProjectStatusEnum.COMPLETED && wasCompleted && Object.keys(rest).length === 0) {
       throw new Error(PROJECT_ALREADY_COMPLETED);
     }
@@ -674,29 +683,42 @@ export async function updateProject(
     void recordActivity({ ...base, action: 'PROJECT_UPDATED', details: { fields: changedFields } });
   }
 
-  // The team hears about it; a manager who was replaced is told as well.
+  // The team hears about it, once, in terms of what changed. Completion and archiving are named as such.
+  const stateAfter = await projectStateOf(organizationId, project);
+  const event: ProjectEvent | null =
+    stateAfter.archived !== stateBefore.archived
+      ? stateAfter.archived
+        ? 'archived'
+        : 'restored'
+      : stateAfter.completed !== stateBefore.completed
+        ? stateAfter.completed
+          ? 'completed'
+          : 'reopened'
+        : null;
   const changes: string[] = [];
-  if (status !== undefined && status !== previousStatus) {
-    changes.push(
-      status === ProjectStatusEnum.ARCHIVED
-        ? 'The project was archived'
-        : previousStatus === ProjectStatusEnum.ARCHIVED
-          ? 'The project was restored'
-          : `Status changed from ${statusLabel(previousStatus)} to ${statusLabel(status)}`,
-    );
+  if (!event && status !== undefined && status !== previousStatus) {
+    changes.push(`Status changed from ${statusLabel(previousStatus)} to ${statusLabel(status)}`);
   }
-  const visibleFields = changedFields.filter((key) => !HIDDEN_FIELDS.has(key)).map(fieldLabel);
+  const dueBefore = String(before.deadline ?? before.endDate ?? '').slice(0, 10);
+  const dueAfter = String(project.deadline ?? project.endDate ?? '').slice(0, 10);
+  if (dueBefore !== dueAfter) {
+    changes.push(dueAfter ? `Deadline changed to ${dueAfter}` : 'Deadline removed');
+  }
+  if (project.priority !== before.priority) {
+    changes.push(`Priority changed to ${statusLabel(project.priority)}`);
+  }
+  // Said above or in their own notification, or not something the team needs named.
+  const saidElsewhere = new Set(['managerId', 'deadline', 'endDate', 'priority', ...(event ? ['statusId'] : [])]);
+  const visibleFields = changedFields
+    .filter((key) => !HIDDEN_FIELDS.has(key) && !saidElsewhere.has(key))
+    .map(fieldLabel);
   if (visibleFields.length > 0) changes.push(`Changed: ${visibleFields.join(', ')}`);
-  if (changes.length > 0) {
-    const previousManager = before.managerId as number | null;
-    void notifyProjectUpdated(
-      organizationId,
-      project.id,
-      currentUserId,
-      changes.join('. '),
-      previousManager !== project.managerId ? [previousManager] : [],
-    );
-  }
+  const previousManagerId = before.managerId as number | null;
+  void notifyProjectChanged(organizationId, project.id, currentUserId, {
+    event,
+    changes,
+    previousManagerId: previousManagerId !== project.managerId ? previousManagerId : undefined,
+  });
   return project;
 }
 
@@ -737,6 +759,7 @@ export async function deleteProject(
     throw new Error('Project not found');
   }
 
+  const deleted = await deletedProjectFacts(organizationId, project.id);
   const storageKeys = await sequelize.transaction(async (tx: Transaction) => {
     const tasks = await Task.findAll({
       where: { organizationId, projectId: project.id },
@@ -752,6 +775,7 @@ export async function deleteProject(
     await project.destroy({ transaction: tx });
     return keys;
   });
+  void notifyProjectDeleted(organizationId, currentUserId, deleted);
   await removeStoredFiles(organizationId, storageKeys);
 
   void recordActivity({

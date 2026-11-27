@@ -17,6 +17,7 @@ router.get('/', async (req: AuthRequest, res: Response, next: NextFunction) => {
       Number(req.query.page) || 1,
       Number(req.query.limit) || 20,
       req.query.unread === 'true',
+      { organizationId: req.user!.orgId, role: req.user!.role },
     );
     sendSuccess(res, data, 'Notifications fetched successfully');
   } catch (err) {

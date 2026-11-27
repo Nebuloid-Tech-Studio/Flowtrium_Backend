@@ -1,31 +1,29 @@
-import { Op } from 'sequelize';
+import { Op, QueryTypes } from 'sequelize';
+import sequelize from '../config/database';
+import { TaskComment } from '../models/task-comment.model';
+import { completedStatusIds, projectStateFrom } from './project-state';
+import { OVERDUE_REMINDER_DAYS, reminderStage, reminderText } from './deadline-reminder-rules';
+import {
+  organizationOwnerIds,
+  projectTeamIds,
+  reviewerIds,
+  taskViewerIds,
+} from './notification-audience';
 import { Task } from '../models/task.model';
 import { Project } from '../models/project.model';
 import { User } from '../models/user.model';
-import { Role } from '../models/role.model';
 import { TaskStatus } from '../models/task-status.model';
 import { Notification } from '../models/notification.model';
 import { OrganizationSetting } from '../models/organization.model';
-import { ProjectMember } from '../models/project-member.model';
 import { notify, mutedRecipients } from './notification.service';
-import { coManagerUserIds } from './project-co-manager.service';
 
 async function loadTask(organizationId: string, taskId: string) {
   const task = await Task.findOne({
     where: { id: taskId, organizationId },
-    attributes: ['id', 'title', 'assigneeId', 'assignedBy', 'projectId'],
+    attributes: ['id', 'title', 'assigneeId', 'assignedBy', 'projectId', 'parentTaskId'],
     include: [{ model: Project, as: 'project', attributes: ['id', 'name', 'managerId'] }],
   });
   return task ? (task.toJSON() as any) : null;
-}
-
-async function ownerIds(organizationId: string): Promise<number[]> {
-  const owners = await User.findAll({
-    where: { organizationId, status: 'ACTIVE' },
-    attributes: ['id'],
-    include: [{ model: Role, attributes: [], where: { name: 'Owner', isSystem: true } }],
-  });
-  return owners.map((u) => u.id);
 }
 
 // Every function here is best-effort: a failed notification must never break the action itself.
@@ -87,23 +85,38 @@ export function notifySubtaskAssigned(organizationId: string, subtaskId: string,
   });
 }
 
-/** Tells the people who can approve: the task's assigner, the project's manager, and the organization's Owners. */
-export function notifyReviewRequested(organizationId: string, taskId: string, actorId: number) {
+export interface ReviewRound {
+  /** How many designs this submission published. */
+  designs?: number;
+  /** The work had been sent back for revision before this submission. */
+  resubmitted?: boolean;
+  /** An earlier approval passed it on, and it now waits for this stage. */
+  finalStage?: boolean;
+}
+
+/** Tells the people who can approve, once per submission however many designs it carries. */
+export function notifyReviewRequested(organizationId: string, taskId: string, actorId: number, round: ReviewRound = {}) {
   return safely(async () => {
     const task = await loadTask(organizationId, taskId);
     if (!task) return;
+    const designs = round.designs ?? 0;
+    const message = [
+      task.project?.name ? `Project: ${task.project.name}` : null,
+      designs > 0 ? `${designs} design${designs === 1 ? '' : 's'} submitted` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
     await notify({
       organizationId,
-      recipients: [
-        task.assignedBy,
-        task.project?.managerId,
-        ...(await ownerIds(organizationId)),
-        ...(await coManagerUserIds(organizationId, task.projectId)),
-      ],
+      recipients: await reviewerIds(organizationId, task, round.finalStage ? 'owner' : 'manager'),
       actorId,
       type: 'REVIEW_REQUESTED',
-      title: `"${task.title}" is waiting for your review`,
-      message: task.project?.name ? `Project: ${task.project.name}` : null,
+      title: round.finalStage
+        ? `"${task.title}" is waiting for your final approval`
+        : round.resubmitted
+          ? `"${task.title}" was resubmitted for your review`
+          : `"${task.title}" is waiting for your review`,
+      message: message || null,
       taskId,
       projectId: task.projectId,
     });
@@ -127,7 +140,8 @@ export function notifyTaskDecision(
     }[decision];
     await notify({
       organizationId,
-      recipients: [task.assigneeId, task.assignedBy],
+      // A revision is the assignee's to act on; completion and reopening also concern the project's manager.
+      recipients: [task.assigneeId, task.assignedBy, ...(decision === 'REJECTED' ? [] : [task.project?.managerId])],
       actorId,
       type: wording.type,
       title: wording.title,
@@ -138,16 +152,10 @@ export function notifyTaskDecision(
   });
 }
 
-/** Everyone who can open the task: the Owners, the project's manager and members, and the assignee. */
+/** Everyone who can open the task, for @mentions. A subtask is not open to every project member. */
 export async function taskAudience(organizationId: string, taskId: string): Promise<{ id: number; name: string }[]> {
-  const task = await loadTask(organizationId, taskId);
-  if (!task) return [];
-  const members = await ProjectMember.findAll({ where: { projectId: task.projectId, organizationId }, attributes: ['userId'] });
-  const ids = new Set<number>([
-    ...(await ownerIds(organizationId)),
-    ...members.map((m) => m.userId),
-    ...[task.project?.managerId, task.assigneeId, task.assignedBy].filter((id): id is number => typeof id === 'number'),
-  ]);
+  const ids = await taskViewerIds(organizationId, taskId);
+  if (ids.size === 0) return [];
   const users = await User.findAll({
     where: { id: [...ids], organizationId, status: 'ACTIVE' },
     attributes: ['id', 'name'],
@@ -186,7 +194,11 @@ export function findMentions(comment: string, audience: { id: number; name: stri
   return [...found];
 }
 
-/** People @mentioned get a "mentioned you" notice; the assignee and manager get "new comment" otherwise. */
+/**
+ * People @mentioned get a "mentioned you" notice. Otherwise a comment reaches those following the task: its assignee,
+ * whoever assigned it, the project's manager and anyone who has commented on it (there are no threaded replies, so this
+ * is how an answer reaches the person it answers).
+ */
 export function notifyCommentAdded(organizationId: string, taskId: string, actorId: number, comment: string) {
   return safely(async () => {
     const task = await loadTask(organizationId, taskId);
@@ -207,9 +219,15 @@ export function notifyCommentAdded(organizationId: string, taskId: string, actor
         projectId: task.projectId,
       });
     }
+    const earlier = await TaskComment.findAll({ where: { organizationId, taskId }, attributes: ['userId'] });
     await notify({
       organizationId,
-      recipients: [task.assigneeId, task.project?.managerId].filter((id) => !mentioned.includes(id as number)),
+      recipients: [
+        task.assigneeId,
+        task.assignedBy,
+        task.project?.managerId,
+        ...earlier.map((c) => c.userId),
+      ].filter((id) => !mentioned.includes(id as number)),
       actorId,
       type: 'COMMENT_ADDED',
       title: `New comment on "${task.title}"`,
@@ -220,6 +238,24 @@ export function notifyCommentAdded(organizationId: string, taskId: string, actor
   });
 }
 
+/** A comment pinned on a submitted design. The comment, the design and its file name stay on the design page. */
+export function notifyDesignComment(organizationId: string, taskId: string, actorId: number, uploaderId: number) {
+  return safely(async () => {
+    const task = await loadTask(organizationId, taskId);
+    if (!task) return;
+    await notify({
+      organizationId,
+      recipients: [uploaderId, task.assigneeId],
+      actorId,
+      type: 'DESIGN_COMMENT',
+      title: `New comment on a design in "${task.title}"`,
+      taskId,
+      projectId: task.projectId,
+    });
+  });
+}
+
+/** The uploader hears every decision on their design; the assignee also hears when it sends the work back. */
 export function notifyDesignDecision(
   organizationId: string,
   taskId: string,
@@ -233,16 +269,11 @@ export function notifyDesignDecision(
     if (!task) return;
     const outcome =
       status === 'APPROVED' ? 'was approved' : status === 'REJECTED' ? 'was rejected' : 'needs changes';
-    await notify({
-      organizationId,
-      recipients: [uploaderId],
-      actorId,
-      type: 'DESIGN_DECISION',
-      title: `Your design on "${task.title}" ${outcome}`,
-      message: comment ?? null,
-      taskId,
-      projectId: task.projectId,
-    });
+    const about = { organizationId, actorId, type: 'DESIGN_DECISION' as const, message: comment ?? null, taskId, projectId: task.projectId };
+    await notify({ ...about, recipients: [uploaderId], title: `Your design on "${task.title}" ${outcome}` });
+    if (status !== 'APPROVED' && task.assigneeId !== uploaderId) {
+      await notify({ ...about, recipients: [task.assigneeId], title: `A design on "${task.title}" ${outcome}` });
+    }
   });
 }
 
@@ -262,118 +293,369 @@ export function notifyAddedToProject(organizationId: string, projectId: string, 
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-// An overdue task is chased for a week; after that the reminders stop repeating themselves.
-const OVERDUE_REMINDER_DAYS = 7;
 
-/** The calendar date in a timezone, as YYYY-MM-DD (the shape a deadline is stored in). */
-function dateIn(timezone: string, offsetDays = 0): string {
-  const at = new Date(Date.now() + offsetDays * DAY_MS);
-  try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(at);
-  } catch {
-    return at.toISOString().slice(0, 10);
-  }
+/**
+ * Reminds assignees about unfinished work in open projects: the day before its deadline, on the day, and once when it is
+ * overdue, judged by the organization's own date. Completed work, work waiting for review, and work in completed,
+ * archived or deleted projects gets none. A run holds an advisory lock, so runs that overlap cannot send twice.
+ */
+export async function sendDeadlineReminders(now: Date = new Date()): Promise<number> {
+  return sequelize.transaction(async (transaction) => {
+    const [lock] = await sequelize.query<{ locked: boolean }>(
+      "SELECT pg_try_advisory_xact_lock(hashtext('flowtrium:deadline-reminders')) AS \"locked\"",
+      { type: QueryTypes.SELECT, transaction },
+    );
+    if (!lock?.locked) return 0;
+
+    // A wide net in server time; each task is then judged by its organization's own date.
+    const day = (offset: number) => new Date(now.getTime() + offset * DAY_MS).toISOString().slice(0, 10);
+    const tasks = await Task.findAll({
+      where: {
+        assigneeId: { [Op.ne]: null },
+        deadline: { [Op.between]: [day(-(OVERDUE_REMINDER_DAYS + 1)), day(2)] },
+      },
+      attributes: ['id', 'title', 'deadline', 'assigneeId', 'organizationId', 'projectId'],
+      include: [
+        { model: TaskStatus, as: 'taskStatus', attributes: ['name'], where: { isCompleted: false } },
+        { model: Project, as: 'project', attributes: ['id', 'status', 'statusId', 'archivedAt'], required: true },
+      ],
+      transaction,
+    });
+    if (tasks.length === 0) return 0;
+
+    const organizationIds = [...new Set(tasks.map((t) => t.organizationId))];
+    const [organizations, already, people, closedStatuses] = await Promise.all([
+      OrganizationSetting.findAll({
+        where: { id: organizationIds, status: 'ACTIVE' },
+        attributes: ['id', 'timezone'],
+        transaction,
+      }),
+      Notification.findAll({
+        where: { type: 'DEADLINE_REMINDER', taskId: tasks.map((t) => t.id) },
+        attributes: ['taskId', 'userId', 'message', 'createdAt'],
+        transaction,
+      }),
+      User.findAll({
+        where: { id: [...new Set(tasks.map((t) => t.assigneeId as number))], status: 'ACTIVE' },
+        attributes: ['id', 'organizationId'],
+        transaction,
+      }),
+      Promise.all(organizationIds.map((id) => completedStatusIds(id, transaction))),
+    ]);
+    const timezoneOf = new Map(organizations.map((o) => [o.id, o.timezone]));
+    const activeIn = new Set(people.map((u) => `${u.organizationId}:${u.id}`));
+    const completedIds = new Set(closedStatuses.flatMap((ids) => [...ids]));
+    const sent = new Set(already.map((n) => `${n.taskId}:${n.userId}:${n.message}`));
+    // Reminders written before they named a stage: they count for the day they were sent.
+    const sentToday = new Set(
+      already
+        .filter((n) => !n.message && n.createdAt.getTime() > now.getTime() - DAY_MS)
+        .map((n) => `${n.taskId}:${n.userId}`),
+    );
+
+    const rows = [];
+    for (const task of tasks) {
+      const timezone = timezoneOf.get(task.organizationId);
+      // No entry means the organization is deactivated: its people can't sign in to see a reminder.
+      if (!timezone || !activeIn.has(`${task.organizationId}:${task.assigneeId}`)) continue;
+      const { taskStatus, project } = task as unknown as { taskStatus: { name: string }; project: Project };
+      // Work under review is waiting for its reviewers, not for the assignee.
+      if (taskStatus.name.trim().toLowerCase() === 'under review') continue;
+      if (projectStateFrom(project, completedIds).lifecycle !== 'ongoing') continue;
+
+      const stage = reminderStage(String(task.deadline), timezone, now);
+      if (!stage) continue;
+      const text = reminderText(task.title, String(task.deadline), stage);
+      const key = `${task.id}:${task.assigneeId}`;
+      if (sent.has(`${key}:${text.message}`) || sentToday.has(key)) continue;
+
+      rows.push({
+        organizationId: task.organizationId,
+        userId: task.assigneeId as number,
+        actorId: null,
+        type: 'DEADLINE_REMINDER',
+        title: text.title,
+        message: text.message,
+        taskId: task.id,
+        projectId: task.projectId,
+      });
+    }
+    // People who switched deadline reminders off are skipped.
+    const muted = await mutedRecipients([...new Set(rows.map((r) => r.userId))], 'DEADLINE_REMINDER');
+    const wanted = rows.filter((r) => !muted.has(r.userId));
+    if (wanted.length > 0) {
+      await Notification.bulkCreate(wanted, { transaction });
+    }
+    return wanted.length;
+  });
+}
+
+export interface TaskChange {
+  /** One phrase per significant change, e.g. "Deadline: 2030-01-01". */
+  changes: string[];
+  outcome?: 'completed' | 'reopened';
+  statusChanged?: boolean;
+  /** People already told by a more specific notification, such as the new assignee. */
+  except?: number[];
+}
+
+/** One notification for everything significant a single edit changed on a task or subtask. */
+export function notifyTaskChanged(organizationId: string, taskId: string, actorId: number, change: TaskChange) {
+  return safely(async () => {
+    if (change.changes.length === 0 && !change.outcome) return;
+    const task = await loadTask(organizationId, taskId);
+    if (!task) return;
+    const recipients: Array<number | null> = [task.assigneeId, task.assignedBy];
+    if (change.outcome || change.statusChanged) recipients.push(task.project?.managerId ?? null);
+    await notify({
+      organizationId,
+      recipients: recipients.filter((id) => !change.except?.includes(id as number)),
+      actorId,
+      type: change.outcome === 'reopened' ? 'TASK_REOPENED' : 'TASK_UPDATED',
+      title:
+        change.outcome === 'completed'
+          ? `"${task.title}" was completed`
+          : change.outcome === 'reopened'
+            ? `"${task.title}" was reopened`
+            : `"${task.title}" was updated`,
+      message: change.changes.join('. ') || null,
+      taskId,
+      projectId: task.projectId,
+    });
+  });
+}
+
+export interface TaskSnapshot {
+  statusId: string;
+  priority: string | null;
+  deadline: string | null;
+}
+
+export const snapshotOf = (task: { statusId: string; priority?: string | null; deadline?: unknown }): TaskSnapshot => ({
+  statusId: task.statusId,
+  priority: task.priority ?? null,
+  deadline: task.deadline ? String(task.deadline).slice(0, 10) : null,
+});
+
+const titleCase = (value: string) => value.charAt(0) + value.slice(1).toLowerCase();
+
+/**
+ * Tells people what an edit changed that matters: the status, the deadline and the priority. `statusChosen` is false when
+ * the status only followed an assignment, which the assignment notification already says.
+ */
+export function notifyTaskEdited(
+  organizationId: string,
+  taskId: string,
+  actorId: number,
+  before: TaskSnapshot,
+  after: TaskSnapshot,
+  options: { statusChosen: boolean; except?: number[] },
+) {
+  return safely(async () => {
+    const changes: string[] = [];
+    let outcome: TaskChange['outcome'];
+    let statusChanged = false;
+    if (options.statusChosen && before.statusId !== after.statusId) {
+      const statuses = await TaskStatus.findAll({
+        where: { id: [before.statusId, after.statusId], organizationId },
+        attributes: ['id', 'name', 'isCompleted'],
+      });
+      const from = statuses.find((s) => s.id === before.statusId);
+      const to = statuses.find((s) => s.id === after.statusId);
+      if (to) {
+        statusChanged = true;
+        if (to.isCompleted && !from?.isCompleted) outcome = 'completed';
+        else if (!to.isCompleted && from?.isCompleted) outcome = 'reopened';
+        else changes.push(`Status: ${to.name}`);
+      }
+    }
+    if (before.deadline !== after.deadline) {
+      changes.push(after.deadline ? `Deadline: ${after.deadline}` : 'Deadline removed');
+    }
+    if (before.priority !== after.priority && after.priority) {
+      changes.push(`Priority: ${titleCase(after.priority)}`);
+    }
+    await notifyTaskChanged(organizationId, taskId, actorId, {
+      changes,
+      outcome,
+      statusChanged,
+      except: options.except,
+    });
+  });
+}
+
+/** Tells someone work was taken from them. It links to the task only if they may still open it. */
+export function notifyAssignmentRemoved(
+  organizationId: string,
+  taskId: string,
+  previousAssigneeId: number,
+  actorId: number,
+) {
+  return safely(async () => {
+    const task = await loadTask(organizationId, taskId);
+    if (!task) return;
+    const stillOpen = (await taskViewerIds(organizationId, taskId)).has(previousAssigneeId);
+    await notify({
+      organizationId,
+      recipients: [previousAssigneeId],
+      actorId,
+      type: 'TASK_UPDATED',
+      title: `You are no longer assigned to "${task.title}"`,
+      taskId: stillOpen ? taskId : null,
+      projectId: stillOpen ? task.projectId : null,
+    });
+  });
+}
+
+/** Sends one notice about a project, linking to it only for those who may still open it. */
+async function notifyAboutProject(
+  organizationId: string,
+  projectId: string,
+  recipients: Array<number | null | undefined>,
+  notice: { actorId: number; type: 'PROJECT_UPDATED' | 'ADDED_TO_PROJECT' | 'TASK_UPDATED'; title: string; message?: string | null },
+) {
+  // Whether the page opens is decided again when the list is read, so the project is always recorded.
+  await notify({ organizationId, recipients, projectId, ...notice });
+}
+
+export interface DeletedTasks {
+  title: string;
+  isSubtask: boolean;
+  projectId: string;
+  /** Assignees and assigners of the task and its subtasks, read before they were deleted. */
+  people: Array<number | null>;
+}
+
+/** What a deletion notice needs, read while the task still exists. */
+export async function deletionFacts(organizationId: string, taskId: string): Promise<DeletedTasks | null> {
+  const task = await Task.findOne({
+    where: { id: taskId, organizationId },
+    attributes: ['id', 'title', 'projectId', 'parentTaskId', 'assigneeId', 'assignedBy'],
+  });
+  if (!task) return null;
+  const [subtasks, project] = await Promise.all([
+    Task.findAll({ where: { organizationId, parentTaskId: taskId }, attributes: ['assigneeId', 'assignedBy'] }),
+    Project.findOne({ where: { id: task.projectId, organizationId }, attributes: ['managerId'] }),
+  ]);
+  return {
+    title: task.title,
+    isSubtask: !!task.parentTaskId,
+    projectId: task.projectId,
+    people: [
+      ...[task, ...subtasks].flatMap((t) => [t.assigneeId, t.assignedBy]),
+      project?.managerId ?? null,
+    ],
+  };
+}
+
+export function notifyTaskDeleted(organizationId: string, actorId: number, deleted: DeletedTasks | null) {
+  return safely(async () => {
+    if (!deleted) return;
+    await notifyAboutProject(organizationId, deleted.projectId, deleted.people, {
+      actorId,
+      type: 'TASK_UPDATED',
+      title: `The ${deleted.isSubtask ? 'subtask' : 'task'} "${deleted.title}" was deleted`,
+    });
+  });
+}
+
+export function notifyProjectCreated(organizationId: string, projectId: string, actorId: number) {
+  return safely(async () => {
+    const project = await Project.findOne({
+      where: { id: projectId, organizationId },
+      attributes: ['name', 'managerId'],
+    });
+    if (!project) return;
+    await notifyAboutProject(organizationId, projectId, [project.managerId], {
+      actorId,
+      type: 'ADDED_TO_PROJECT',
+      title: `You are the manager of the new project "${project.name}"`,
+    });
+  });
+}
+
+export type ProjectEvent = 'completed' | 'reopened' | 'archived' | 'restored';
+
+export interface ProjectChange {
+  event?: ProjectEvent | null;
+  /** One sentence per significant change. */
+  changes: string[];
+  /** Set when the project was handed to someone else. */
+  previousManagerId?: number | null;
 }
 
 /**
- * Reminds assignees about unfinished tasks that are due tomorrow or today, or up to a week
- * overdue, judged by the organization's own date. Each person is reminded about each task
- * at most once a day.
+ * Tells the project's team that the project changed: one notification each. A change of manager is told to the two people
+ * it concerns in their own words. Completion, reopening, archiving and restoring also reach the Owners.
  */
-export async function sendDeadlineReminders(): Promise<number> {
-  // A wide net in server time; each task is then judged by its organization's own date.
-  const tasks = await Task.findAll({
-    where: {
-      assigneeId: { [Op.ne]: null },
-      deadline: {
-        [Op.between]: [
-          new Date(Date.now() - (OVERDUE_REMINDER_DAYS + 1) * DAY_MS).toISOString().slice(0, 10),
-          new Date(Date.now() + 2 * DAY_MS).toISOString().slice(0, 10),
-        ],
-      },
-    },
-    attributes: ['id', 'title', 'deadline', 'assigneeId', 'organizationId', 'projectId'],
-    include: [
-      { model: TaskStatus, as: 'taskStatus', attributes: [], where: { isCompleted: false } },
-      { model: Project, as: 'project', attributes: [], required: true },
-    ],
-  });
-  if (tasks.length === 0) return 0;
-
-  const [organizations, already] = await Promise.all([
-    OrganizationSetting.findAll({
-      where: { id: [...new Set(tasks.map((t) => t.organizationId))], status: 'ACTIVE' },
-      attributes: ['id', 'timezone'],
-    }),
-    Notification.findAll({
-      where: {
-        type: 'DEADLINE_REMINDER',
-        taskId: tasks.map((t) => t.id),
-        createdAt: { [Op.gte]: new Date(Date.now() - DAY_MS) },
-      },
-      attributes: ['taskId', 'userId'],
-    }),
-  ]);
-  const timezoneOf = new Map(organizations.map((o) => [o.id, o.timezone]));
-  const reminded = new Set(already.map((n) => `${n.taskId}:${n.userId}`));
-
-  const rows = [];
-  for (const task of tasks) {
-    const timezone = timezoneOf.get(task.organizationId);
-    // No entry means the organization is deactivated: its people can't sign in to see a reminder.
-    if (!timezone || reminded.has(`${task.id}:${task.assigneeId}`)) continue;
-
-    const due = String(task.deadline).slice(0, 10);
-    const today = dateIn(timezone);
-    if (due > dateIn(timezone, 1) || due < dateIn(timezone, -OVERDUE_REMINDER_DAYS)) continue;
-
-    const when = due < today ? `was due on ${due}` : due === today ? 'is due today' : 'is due tomorrow';
-    rows.push({
-      organizationId: task.organizationId,
-      userId: task.assigneeId as number,
-      actorId: null,
-      type: 'DEADLINE_REMINDER',
-      title: `"${task.title}" ${when}`.slice(0, 255),
-      taskId: task.id,
-      projectId: task.projectId,
-    });
-  }
-  // People who switched deadline reminders off are skipped.
-  const muted = await mutedRecipients([...new Set(rows.map((r) => r.userId))], 'DEADLINE_REMINDER');
-  const wanted = rows.filter((r) => !muted.has(r.userId));
-  if (wanted.length > 0) {
-    await Notification.bulkCreate(wanted);
-  }
-  return wanted.length;
-}
-
-/** The people working on a project: its manager and its members. */
-async function projectTeam(organizationId: string, projectId: string) {
-  const project = await Project.findOne({ where: { id: projectId, organizationId }, attributes: ['id', 'name', 'managerId'] });
-  if (!project) return null;
-  const members = await ProjectMember.findAll({ where: { projectId, organizationId }, attributes: ['userId'] });
-  return { project, ids: [project.managerId, ...members.map((m) => m.userId)] };
-}
-
-/** Tells the project's team that the project changed. `change` reads as a sentence, e.g. "Status changed to On Hold". */
-export function notifyProjectUpdated(
+export function notifyProjectChanged(
   organizationId: string,
   projectId: string,
   actorId: number,
-  change: string,
-  alsoNotify: (number | null | undefined)[] = [],
+  change: ProjectChange,
 ) {
   return safely(async () => {
-    const team = await projectTeam(organizationId, projectId);
-    if (!team) return;
+    const project = await Project.findOne({
+      where: { id: projectId, organizationId },
+      attributes: ['name', 'managerId'],
+    });
+    if (!project) return;
+    const reassigned = change.previousManagerId !== undefined && change.previousManagerId !== project.managerId;
+    const told: number[] = [];
+    if (reassigned) {
+      await notifyAboutProject(organizationId, projectId, [project.managerId], {
+        actorId,
+        type: 'PROJECT_UPDATED',
+        title: `You are now the manager of the project "${project.name}"`,
+      });
+      await notifyAboutProject(organizationId, projectId, [change.previousManagerId], {
+        actorId,
+        type: 'PROJECT_UPDATED',
+        title: `You are no longer the manager of the project "${project.name}"`,
+      });
+      told.push(project.managerId, ...(change.previousManagerId ? [change.previousManagerId] : []));
+    }
+    if (!change.event && change.changes.length === 0) return;
+    const audience = [
+      ...(await projectTeamIds(organizationId, projectId)),
+      ...(change.event ? await organizationOwnerIds(organizationId) : []),
+    ];
+    await notifyAboutProject(
+      organizationId,
+      projectId,
+      audience.filter((id) => !told.includes(id)),
+      {
+        actorId,
+        type: 'PROJECT_UPDATED',
+        title: `The project "${project.name}" was ${change.event ?? 'updated'}`,
+        message: change.changes.join('. ') || null,
+      },
+    );
+  });
+}
+
+export interface DeletedProject {
+  name: string;
+  team: number[];
+}
+
+/** Read before the project is deleted: afterwards its team can no longer be worked out. */
+export async function deletedProjectFacts(organizationId: string, projectId: string): Promise<DeletedProject | null> {
+  const project = await Project.findOne({ where: { id: projectId, organizationId }, attributes: ['name'] });
+  if (!project) return null;
+  return { name: project.name, team: await projectTeamIds(organizationId, projectId) };
+}
+
+export function notifyProjectDeleted(organizationId: string, actorId: number, deleted: DeletedProject | null) {
+  return safely(async () => {
+    if (!deleted) return;
+    // No link: there is nothing left to open.
     await notify({
       organizationId,
-      recipients: [...team.ids, ...alsoNotify],
+      recipients: deleted.team,
       actorId,
       type: 'PROJECT_UPDATED',
-      title: `The project "${team.project.name}" was updated`,
-      message: change,
-      projectId,
+      title: `The project "${deleted.name}" was deleted`,
     });
   });
 }
@@ -393,7 +675,7 @@ export function notifyFileShared(
       if (!task) return;
       await notify({
         organizationId,
-        recipients: [task.assigneeId, task.project?.managerId],
+        recipients: [task.assigneeId, task.assignedBy, task.project?.managerId],
         actorId,
         type: 'FILE_SHARED',
         title: `${who} shared "${fileName}" on "${task.title}"`,
@@ -403,14 +685,14 @@ export function notifyFileShared(
       });
       return;
     }
-    const team = await projectTeam(organizationId, where.projectId);
-    if (!team) return;
+    const project = await Project.findOne({ where: { id: where.projectId, organizationId }, attributes: ['name'] });
+    if (!project) return;
     await notify({
       organizationId,
-      recipients: team.ids,
+      recipients: await projectTeamIds(organizationId, where.projectId),
       actorId,
       type: 'FILE_SHARED',
-      title: `${who} shared "${fileName}" in the project "${team.project.name}"`,
+      title: `${who} shared "${fileName}" in the project "${project.name}"`,
       projectId: where.projectId,
     });
   });

@@ -212,8 +212,8 @@ export async function addAssigneeToTeam(
     if (!project || !user || existing || project.managerId === userId) return;
     if ((user.role?.name ?? '').toLowerCase() === 'owner') return;
 
+    // No separate "added to the project" notice: the assignment notification names the project.
     await ProjectMember.create({ organizationId, projectId, userId, roleInProject: ProjectMemberRole.MEMBER });
-    void notifyAddedToProject(organizationId, projectId, userId, actorId);
     void recordActivity({
       organizationId,
       userId: actorId,

@@ -43,7 +43,7 @@ export async function addComment(
     throw new Error('Forbidden');
   }
 
-  return sequelize.transaction(async (tx: Transaction) => {
+  const saved = await sequelize.transaction(async (tx: Transaction) => {
     const record = await TaskComment.create(
       { organizationId, taskId, userId, comment },
       { transaction: tx },
@@ -58,9 +58,11 @@ export async function addComment(
       tx,
     );
 
-    void notifyCommentAdded(organizationId, taskId, userId, comment);
     return record;
   });
+  // Sent only once the comment is saved.
+  void notifyCommentAdded(organizationId, taskId, userId, comment);
+  return saved;
 }
 
 export async function updateComment(

@@ -1760,6 +1760,317 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     });
   });
 
+  describe('workflow notifications', () => {
+    /** One person's notifications, after the sends that follow each action have run. */
+    async function inbox(who: Who | 'otherOwner', where: Record<string, unknown> = {}) {
+      await settle();
+      const rows = await M.Notification.findAll({ where: { userId: ids[who], ...where }, order: [['createdAt', 'ASC']] });
+      return rows.map((row: any) => row.toJSON());
+    }
+    const types = async (who: Who, taskId: string) => (await inbox(who, { taskId })).map((n: any) => n.type);
+    const everyone: Who[] = ['owner', 'manager', 'employee', 'colleague', 'recipient', 'outsider'];
+
+    async function assignedByManager(title: string, inProject: string = projectId): Promise<string> {
+      return (
+        await taskService.createTask(...actor('manager'), inProject, {
+          title,
+          assigneeId: ids.employee,
+          deadline: '2030-01-01',
+        })
+      ).id;
+    }
+
+    it('tells only the new assignee about an assignment, once', async () => {
+      const id = await newProject('Notify assignment');
+      const taskId = await assignedByManager('Assigned once', id);
+      expect(await types('employee', taskId)).toEqual(['TASK_ASSIGNED']);
+      for (const who of everyone.filter((w) => w !== 'employee')) expect(await types(who, taskId)).toEqual([]);
+      // Joining the team through the assignment is not announced separately.
+      expect(await inbox('employee', { projectId: id, type: 'ADDED_TO_PROJECT' })).toEqual([]);
+    });
+
+    it('tells both sides of a reassignment, and combines other changes into one notice', async () => {
+      const taskId = await assignedByManager('Handed over');
+      await settle();
+      await taskService.updateTask(...actor('owner'), taskId, { assigneeId: ids.colleague });
+      expect(await types('colleague', taskId)).toEqual(['TASK_ASSIGNED']);
+      const removed = (await inbox('employee', { type: 'TASK_UPDATED' })).filter((n: any) =>
+        n.title.includes('Handed over'),
+      );
+      expect(removed.map((n: any) => n.title)).toEqual(['You are no longer assigned to "Handed over"']);
+
+      await taskService.updateTask(...actor('owner'), taskId, { deadline: '2030-02-02', priority: 'HIGH' });
+      const changed = await inbox('colleague', { taskId, type: 'TASK_UPDATED' });
+      expect(changed).toHaveLength(1);
+      expect(changed[0].message).toBe('Deadline: 2030-02-02. Priority: High');
+      expect(await inbox('owner', { taskId })).toEqual([]);
+    });
+
+    it('sends one notice for two identical comments arriving together, and another for a different one', async () => {
+      const taskId = await newTask();
+      const comments = await import('../services/task-comment.service');
+      await Promise.all([
+        comments.addComment(...actor('owner'), taskId, 'Please check'),
+        comments.addComment(...actor('owner'), taskId, 'Please check'),
+      ]);
+      expect(await types('employee', taskId)).toEqual(['COMMENT_ADDED']);
+      await comments.addComment(...actor('owner'), taskId, 'And this');
+      expect(await types('employee', taskId)).toEqual(['COMMENT_ADDED', 'COMMENT_ADDED']);
+    });
+
+    it('sends a reply to the people who already commented', async () => {
+      const taskId = await newTask();
+      const comments = await import('../services/task-comment.service');
+      await comments.addComment(...actor('colleague'), taskId, 'A question');
+      await comments.addComment(...actor('employee'), taskId, 'An answer');
+      expect(await types('colleague', taskId)).toEqual(['COMMENT_ADDED']);
+    });
+
+    it('never reaches someone who cannot open the subtask, even when they are mentioned', async () => {
+      const parentId = await newTask('employee', 'Mention parent');
+      const sub = await subtasks.createSubtask(...actor('employee'), parentId, {
+        title: 'Restricted sub',
+        assigneeId: ids.recipient,
+      });
+      const comments = await import('../services/task-comment.service');
+      await comments.addComment(...actor('owner'), sub.id, '@colleague Test and @recipient Test please look');
+      expect(await types('colleague', sub.id)).toEqual([]);
+      expect(await types('recipient', sub.id)).toContain('MENTION');
+    });
+
+    it('stays inside the organization whatever a caller asks for', async () => {
+      const { notify } = await import('../services/notification.service');
+      const taskId = await newTask();
+      await notify({
+        organizationId: orgA,
+        recipients: [ids.otherOwner, ids.outsider],
+        type: 'TASK_UPDATED',
+        title: 'Cross boundary',
+        taskId,
+      });
+      await notify({ organizationId: orgB, recipients: [ids.employee], type: 'TASK_UPDATED', title: 'Wrong org' });
+      await settle();
+      expect(await M.Notification.count({ where: { title: ['Cross boundary', 'Wrong org'] } })).toBe(0);
+    });
+
+    it('sends nothing when the change is rolled back', async () => {
+      const taskId = await assignedByManager('Rolled back');
+      await settle();
+      const before = await M.Notification.count();
+
+      const update = jest.spyOn(M.Task.prototype, 'update').mockRejectedValueOnce(new Error('disk full'));
+      await expect(
+        taskService.updateTask(...actor('owner'), taskId, { assigneeId: ids.colleague }),
+      ).rejects.toThrow('disk full');
+      update.mockRestore();
+
+      const log = jest.spyOn(M.ActivityLog, 'create').mockRejectedValueOnce(new Error('log failed'));
+      const comments = await import('../services/task-comment.service');
+      await expect(comments.addComment(...actor('owner'), taskId, 'Never saved')).rejects.toThrow('log failed');
+      log.mockRestore();
+
+      await settle();
+      expect(await M.Notification.count()).toBe(before);
+    });
+
+    it('sends each reviewer one notice per round, naming no files, and says when it is a resubmission', async () => {
+      const { ProjectCoManager } = await import('../models/project-co-manager.model');
+      const id = await newProject('Rounds');
+      // May create tasks, but may not approve: not a reviewer.
+      const role = (await M.Role.findOne({ where: { name: 'Manager', isSystem: true } }))!.id;
+      const helper = await M.User.create({
+        firstName: 'co',
+        lastName: 'Helper',
+        name: 'Co Helper',
+        phoneNumber: `+${crypto.randomBytes(8).toString('hex')}`,
+        email: `helper-${crypto.randomBytes(4).toString('hex')}@design.test`,
+        organizationId: orgA,
+        roleId: role,
+        status: 'ACTIVE',
+      });
+      await ProjectCoManager.create({ organizationId: orgA, projectId: id, userId: helper.id, canCreateTasks: true });
+
+      const taskId = await newTask('employee', 'Two designs', id);
+      const first = await draft('employee', taskId, 'secret-alpha');
+      await draft('employee', taskId, 'secret-beta');
+      await settle();
+      expect(await M.Notification.count({ where: { taskId } })).toBe(0);
+
+      await submit('employee', taskId);
+      for (const who of ['owner', 'manager'] as const) {
+        const rows = await inbox(who, { taskId, type: 'REVIEW_REQUESTED' });
+        expect(rows).toHaveLength(1);
+        expect(rows[0].message).toContain('2 designs submitted');
+      }
+      expect(await M.Notification.count({ where: { taskId, userId: helper.id } })).toBe(0);
+
+      await designs.rejectVersion(...actor('owner'), taskId, first.id, first.versionId, 'Redo');
+      const second = (await list('owner', taskId)).find((d: any) => d.id !== first.id);
+      await approve('owner', taskId, { id: second.id, versionId: second.latestVersion.id });
+      expect((await inbox('employee', { taskId, type: 'DESIGN_DECISION' })).length).toBeGreaterThan(0);
+
+      await upload('employee', taskId, first.id, 'secret-gamma.png');
+      await submit('employee', taskId);
+      const again = await inbox('owner', { taskId, type: 'REVIEW_REQUESTED' });
+      expect(again.map((n: any) => n.title)).toContain('"Two designs" was resubmitted for your review');
+
+      const all = await M.Notification.findAll({ where: { taskId } });
+      for (const notice of all) expect(`${notice.title} ${notice.message}`).not.toContain('secret-');
+
+      // A design notification opens that design's review page.
+      const { listNotifications } = await import('../services/notification.service');
+      const page = await listNotifications(ids.employee, 1, 50, false, { organizationId: orgA, role: 'EMPLOYEE' });
+      const decisions = page.notifications.filter((n) => n.taskId === taskId && n.type === 'DESIGN_DECISION');
+      expect(decisions.map((n) => n.deliverableId)).toContain(first.id);
+    });
+
+    it('tells the right people about a project being created, changed, completed, reopened and deleted', async () => {
+      const projects = await import('../services/project.service');
+      const { OrganizationProjectDefault } = await import('../models/organization-project-default.model');
+      await OrganizationProjectDefault.findOrCreate({
+        where: { organizationId: orgA },
+        defaults: { organizationId: orgA, defaultProjectManagerId: ids.owner, createdBy: ids.owner },
+      });
+      const created = await projects.createProject(AppRole.OWNER, ids.owner, orgA, {
+        name: 'Announced',
+        managerId: ids.manager,
+      });
+      const about = async (who: Who) => (await inbox(who, { projectId: created.id })).map((n: any) => n.title);
+      expect(await about('manager')).toEqual(['You are the manager of the new project "Announced"']);
+      expect(await about('owner')).toEqual([]);
+      await M.ProjectMember.create({ organizationId: orgA, projectId: created.id, userId: ids.colleague, roleInProject: 'MEMBER' });
+
+      const change = (body: Record<string, unknown>) =>
+        projects.updateProject(AppRole.OWNER, ids.owner, orgA, created.id, body);
+      await change({ deadline: '2030-03-03', priority: 'HIGH' });
+      const changed = await inbox('colleague', { projectId: created.id });
+      expect(changed.map((n: any) => n.title)).toEqual(['The project "Announced" was updated']);
+      expect(changed[0].message).toContain('Deadline changed to 2030-03-03');
+      expect(changed[0].message).toContain('Priority changed to High');
+
+      for (const status of ['COMPLETED', 'ACTIVE', 'ARCHIVED', 'ACTIVE'] as const) {
+        await change({ status });
+        await settle();
+      }
+      expect((await about('colleague')).slice(1)).toEqual(
+        ['completed', 'reopened', 'archived', 'restored'].map((event) => `The project "Announced" was ${event}`),
+      );
+      expect(await about('outsider')).toEqual([]);
+
+      await projects.deleteProject(AppRole.OWNER, ids.owner, orgA, created.id);
+      const gone = await inbox('colleague', { title: 'The project "Announced" was deleted' });
+      expect(gone).toHaveLength(1);
+      expect(gone[0].projectId).toBeNull();
+    });
+
+    it('tells the people on a deleted task, without linking to it', async () => {
+      const taskId = await assignedByManager('Short lived');
+      await settle();
+      await taskService.deleteTask(...actor('owner'), taskId);
+      const rows = await inbox('employee', { title: 'The task "Short lived" was deleted' });
+      expect(rows).toHaveLength(1);
+      expect(rows[0].taskId).toBeNull();
+    });
+
+    it('reminds once per stage, even when two runs overlap, and not about ineligible work', async () => {
+      const { sendDeadlineReminders } = await import('../services/task-notifications.service');
+      const { dateIn } = await import('../services/deadline-reminder-rules');
+      const timezone = (await M.Organization.findByPk(orgA))!.timezone || 'Asia/Kolkata';
+      const now = new Date();
+      const tomorrow = dateIn(timezone, now, 1);
+      const closed = await newProject('Closed for reminders');
+      const due = await newTask('employee', 'Due soon');
+      const done = await newTask('employee', 'Done already');
+      const waiting = await newTask('employee', 'In review');
+      const inClosed = await newTask('employee', 'In a closed project', closed);
+      await M.Task.update({ deadline: tomorrow }, { where: { id: [due, done, waiting, inClosed] } });
+      await M.Task.update({ statusId: statusIds.Completed }, { where: { id: done } });
+      await M.Task.update({ statusId: statusIds['Under Review'] }, { where: { id: waiting } });
+      await M.Project.update({ status: 'COMPLETED' }, { where: { id: closed } });
+
+      await Promise.all([sendDeadlineReminders(now), sendDeadlineReminders(now)]);
+      await sendDeadlineReminders(now);
+      const count = (taskId: string) => M.Notification.count({ where: { taskId, type: 'DEADLINE_REMINDER' } });
+      expect(await count(due)).toBe(1);
+      for (const id of [done, waiting, inClosed]) expect(await count(id)).toBe(0);
+
+      // The next day is a new stage; running again that day adds nothing.
+      const nextDay = new Date(now.getTime() + 86_400_000);
+      await sendDeadlineReminders(nextDay);
+      await sendDeadlineReminders(nextDay);
+      expect(await count(due)).toBe(2);
+    });
+
+    it('keeps unread counts and read state per person, and drops links to what can no longer be opened', async () => {
+      const service = await import('../services/notification.service');
+      const parentId = await newTask('employee', 'Read state parent');
+      const sub = await subtasks.createSubtask(...actor('employee'), parentId, {
+        title: 'Moves away',
+        assigneeId: ids.recipient,
+      });
+      await settle();
+      await service.markAllRead(ids.recipient);
+      const comments = await import('../services/task-comment.service');
+      await comments.addComment(...actor('owner'), sub.id, 'Only while it is yours');
+      await settle();
+      expect(await service.countUnread(ids.recipient)).toBe(1);
+
+      const viewer = { organizationId: orgA, role: 'EMPLOYEE' };
+      const read = async () =>
+        (await service.listNotifications(ids.recipient, 1, 20, true, viewer)).notifications[0];
+      const open = await read();
+      expect(open).toMatchObject({ available: true, taskId: sub.id, parentTaskId: parentId });
+
+      // Not theirs to mark.
+      expect(await service.markRead(ids.employee, open.id)).toBe(false);
+      expect(await service.countUnread(ids.recipient)).toBe(1);
+
+      await M.Task.update({ assigneeId: null, assignedBy: null }, { where: { id: sub.id } });
+      await (await import('../models/task-member.model')).TaskMember.destroy({
+        where: { taskId: sub.id, userId: ids.recipient },
+      });
+      expect(await read()).toMatchObject({ available: false, taskId: null, projectId: null, message: null });
+
+      expect(await service.markRead(ids.recipient, open.id)).toBe(true);
+      expect(await service.markRead(ids.recipient, open.id)).toBe(true);
+      expect(await service.countUnread(ids.recipient)).toBe(0);
+    });
+  });
+
+  describe('the task list tabs', () => {
+    it('counts every matching task, keeps completed ones out of overdue, and filters returned work', async () => {
+      const id = await newProject('Tabbed tasks');
+      const finished = await newTask('employee', 'Finished late', id);
+      const late = await newTask('employee', 'Still late', id);
+      const returned = await newTask('employee', 'Sent back', id);
+      await M.Task.update({ deadline: '2020-01-01' }, { where: { id: [finished, late] } });
+      await M.Task.update({ statusId: statusIds.Completed }, { where: { id: finished } });
+      await submit('employee', returned);
+      await reviews.rejectTask(...actor('owner'), returned, 'Again');
+
+      const listTasks = (query: Record<string, unknown> = {}) =>
+        taskService.getGlobalTasks(...actor('owner'), { projectId: id, type: 'TASK', ...query });
+      const ongoing = await listTasks({ completion: 'ongoing', limit: 1 });
+      // One row on the page; the counts still cover all three.
+      expect(ongoing.tasks).toHaveLength(1);
+      expect(ongoing.pagination.total).toBe(2);
+      expect(ongoing.counts).toMatchObject({ total: 3, ongoing: 2, completed: 1, overdue: 1 });
+
+      const completed = await listTasks({ completion: 'completed' });
+      expect(completed.tasks.map((t: any) => t.id)).toEqual([finished]);
+      expect(completed.counts).toEqual(ongoing.counts);
+
+      const revision = await listTasks({ completion: 'ongoing', workflow: 'revision' });
+      expect(revision.tasks.map((t: any) => t.id)).toEqual([returned]);
+      const assignedOnly = await listTasks({ completion: 'ongoing', statusId: statusIds.Assigned });
+      expect(assignedOnly.tasks.map((t: any) => t.id)).toEqual([late]);
+      expect((await listTasks({ overdue: true })).tasks.map((t: any) => t.id)).toEqual([late]);
+
+      const stranger = await taskService.getGlobalTasks(...actor('outsider'), { projectId: id, type: 'TASK' });
+      expect(stranger.counts.total).toBe(0);
+    });
+  });
+
   // Last: it removes the earlier designs so that only its own are waiting for Drive.
   describe('with Google Drive connected', () => {
     const drive = {

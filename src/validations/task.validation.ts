@@ -229,6 +229,12 @@ export const listTasksValidation = [
 ];
 
 export const globalListTasksValidation = [
+  query('completion')
+    .optional()
+    .isIn(['ongoing', 'completed']).withMessage('Completion must be ongoing or completed'),
+  query('workflow')
+    .optional()
+    .isIn(['revision']).withMessage('Workflow must be revision'),
   query('page')
     .optional()
     .isInt({ min: 1 }).withMessage('Page must be a positive integer')

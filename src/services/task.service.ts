@@ -20,13 +20,24 @@ import { recordActivity } from './activity-event.service';
 import * as taskReviewService from './task-review.service';
 import { canAssignTo } from './user.service';
 import { effectiveTaskProgress } from './task-progress.service';
-import { notifyTaskAssigned } from './task-notifications.service';
+import {
+  notifyTaskAssigned,
+  deletionFacts,
+  notifyAssignmentRemoved,
+  notifyTaskDeleted,
+  notifyTaskEdited,
+  snapshotOf,
+} from './task-notifications.service';
 import { addAssigneeToTeam } from './project-member.service';
 import { destroyTasksWithDependents, removeStoredFiles } from './task-deletion.service';
 import { STATUS_REVIEW_BLOCKED } from './task-status-rules';
 import { assertCompletionAllowed, assertStatusChangeAllowed, lockTaskForStatus } from './task-status-guard.service';
 import { tasksNeedingRevision } from './task-revision-state';
 import { lockOpenProject } from './project-lock';
+import { OrganizationSetting } from '../models/organization.model';
+import { TaskActivityLog } from '../models/task-activity-log.model';
+import { dateIn } from './deadline-reminder-rules';
+import { CountedTask, countTasks, finishedLate, needsRevision } from './task-list-rules';
 import { completedStatusIds, projectStateFrom } from './project-state';
 
 const taskAuthorization = new TaskAuthorizationService();
@@ -43,6 +54,10 @@ interface TaskListQuery {
 }
 
 interface GlobalTaskListQuery {
+  /** The page's tab. */
+  completion?: 'ongoing' | 'completed';
+  /** Work a review sent back. */
+  workflow?: 'revision';
   page?: number;
   limit?: number;
   search?: string;
@@ -346,6 +361,67 @@ async function resolveListPermissions(
   return permissions;
 }
 
+/** "Today", or the day of a moment, as the organization sees it. Deadlines are plain dates. */
+async function organizationDate(organizationId: string, at: Date = new Date()): Promise<string> {
+  const organization = await OrganizationSetting.findByPk(organizationId, { attributes: ['timezone'] });
+  return dateIn(organization?.timezone || 'Asia/Kolkata', at);
+}
+
+async function completedTaskStatusIds(organizationId: string): Promise<string[]> {
+  const rows = await TaskStatus.findAll({ where: { organizationId, isCompleted: true }, attributes: ['id'] });
+  return rows.map((row) => row.id);
+}
+
+/** Counts every task the viewer's filters match, and names those a review sent back. */
+async function taskListCounts(organizationId: string, where: any, today: string) {
+  const rows = await Task.findAll({
+    where,
+    attributes: ['id', 'deadline'],
+    include: [
+      ...ACTIVE_PROJECT_JOIN,
+      {
+        model: TaskStatus,
+        as: 'taskStatus',
+        required: true,
+        attributes: ['id', 'name', 'color', 'isCompleted', 'sortOrder'],
+      },
+    ],
+  });
+  const counted: CountedTask[] = rows.map((row) => {
+    const json = row.toJSON() as any;
+    return { id: json.id, deadline: json.deadline ? String(json.deadline) : null, status: json.taskStatus };
+  });
+  const returned = await tasksNeedingRevision(
+    organizationId,
+    counted.filter((t) => !t.status.isCompleted).map((t) => ({ id: t.id, statusName: t.status.name })),
+  );
+  return {
+    counts: countTasks(counted, returned, today),
+    returnedIds: counted.filter((t) => needsRevision(t, returned)).map((t) => t.id),
+  };
+}
+
+/** Which of these completed tasks were finished after their deadline, going by their recorded completion. */
+async function lateCompletions(organizationId: string, rows: Task[]): Promise<Set<string>> {
+  const done = rows
+    .map((row) => row.toJSON() as any)
+    .filter((t) => t.taskStatus?.isCompleted && t.deadline);
+  if (done.length === 0) return new Set();
+  const logs = await TaskActivityLog.findAll({
+    where: { organizationId, action: TaskActivityAction.COMPLETED, taskId: { [Op.in]: done.map((t) => t.id) } },
+    attributes: ['taskId', 'createdAt'],
+    order: [['createdAt', 'ASC']],
+  });
+  const finishedAt = new Map(logs.map((log) => [log.taskId, log.createdAt]));
+  const late = new Set<string>();
+  for (const task of done) {
+    const at = finishedAt.get(task.id);
+    // Without a recorded completion there is no date to judge by, so nothing is claimed.
+    if (at && finishedLate(await organizationDate(organizationId, at), String(task.deadline))) late.add(task.id);
+  }
+  return late;
+}
+
 export async function getGlobalTasks(
   userRole: Role,
   userId: number,
@@ -402,10 +478,6 @@ export async function getGlobalTasks(
     ];
   }
 
-  if (query.statusId) {
-    where.statusId = query.statusId;
-  }
-
   if (query.priority) {
     where.priority = query.priority;
   }
@@ -423,9 +495,34 @@ export async function getGlobalTasks(
   }
 
   if (query.overdue) {
-    const today = new Date().toISOString().slice(0, 10);
-    where.deadline = { [Op.lt]: today };
-    where.progress = { [Op.lt]: 100 };
+    // Overdue means unfinished: a completed task is not overdue, whatever its progress says.
+    where.deadline = { [Op.lt]: await organizationDate(organizationId) };
+    where.statusId = { [Op.notIn]: await completedTaskStatusIds(organizationId) };
+  }
+
+  const countWhere = { ...where };
+
+  if (query.statusId) {
+    where[Op.and] = [...(where[Op.and] ?? []), { statusId: query.statusId }];
+  }
+
+  // The tab and status choice narrow the list, not the counts, which cover everything the other filters match.
+  const today = await organizationDate(organizationId);
+  const { counts, returnedIds } = await taskListCounts(organizationId, countWhere, today);
+
+  if (query.completion || query.workflow === 'revision') {
+    const narrowing: any[] = [...(where[Op.and] ?? [])];
+    if (query.completion) {
+      const completedIds = await completedTaskStatusIds(organizationId);
+      narrowing.push({ statusId: { [query.completion === 'completed' ? Op.in : Op.notIn]: completedIds } });
+    }
+    if (query.workflow === 'revision') {
+      narrowing.push({ id: { [Op.in]: returnedIds } });
+    } else if (query.statusId && returnedIds.length > 0) {
+      // Returned work is listed under Revision Required, not under the status it is stored with.
+      narrowing.push({ id: { [Op.notIn]: returnedIds } });
+    }
+    where[Op.and] = narrowing;
   }
 
   const rows = await Task.findAll({
@@ -433,7 +530,7 @@ export async function getGlobalTasks(
     limit,
     offset,
     order: [
-      ['deadline', 'ASC'],
+      ['deadline', query.completion === 'completed' ? 'DESC' : 'ASC'],
       ['createdAt', 'DESC'],
     ],
     attributes: { include: TASK_LIST_COUNTS },
@@ -442,6 +539,7 @@ export async function getGlobalTasks(
   });
 
   const count = await Task.count({ where, include: ACTIVE_PROJECT_JOIN });
+  const late = await lateCompletions(organizationId, rows);
 
   const permissionsByTask = await resolveListPermissions(
     rows,
@@ -458,9 +556,11 @@ export async function getGlobalTasks(
   const tasks = rows.map((task) => ({
     ...mapTaskListItem(task, permissionsByTask.get(task.id)!),
     needsRevision: revisions.has(task.id),
+    completedLate: late.has(task.id),
   }));
 
   return {
+    counts,
     tasks,
     pagination: {
       page,
@@ -616,6 +716,8 @@ export async function updateTask(
     }
   }
 
+  const statusChosen = data.statusId !== undefined;
+
   // Assigning someone moves a Pending task to Assigned (and unassigning moves it back),
   // unless the same change also sets a status itself.
   if (data.assigneeId !== undefined && data.assigneeId !== task.assigneeId && data.statusId === undefined) {
@@ -628,7 +730,10 @@ export async function updateTask(
     throw new Error(DEADLINE_REQUIRED);
   }
 
-  return sequelize.transaction(async (t: Transaction) => {
+  const before = snapshotOf(task);
+  const previousAssigneeId = task.assigneeId;
+
+  const updated = await sequelize.transaction(async (t: Transaction) => {
     // Status and completion follow the review rules for everyone, the Owner included: review is left only by
     // approving or asking for a revision, and work that needs approval is completed only by approving it.
     const statusRequested = data.statusId !== undefined && data.statusId !== task.statusId;
@@ -687,10 +792,6 @@ export async function updateTask(
         { field: 'assigneeId', old: task.assigneeId, new: data.assigneeId },
         t,
       );
-      if (data.assigneeId !== null) {
-        void notifyTaskAssigned(organizationId, task.id, data.assigneeId, userId);
-        void addAssigneeToTeam(organizationId, task.projectId, data.assigneeId, userId);
-      }
     }
     if (data.estimatedHours !== undefined && data.estimatedHours !== task.estimatedHours) {
       fieldChanges.push({ field: 'estimatedHours', old: task.estimatedHours, new: data.estimatedHours });
@@ -715,6 +816,22 @@ export async function updateTask(
 
     return task;
   });
+
+  // Nothing is sent, and nobody joins the team, unless the change was saved.
+  const reassigned = data.assigneeId !== undefined && data.assigneeId !== previousAssigneeId;
+  const newAssigneeId = reassigned ? data.assigneeId ?? null : null;
+  if (newAssigneeId !== null) {
+    void notifyTaskAssigned(organizationId, updated.id, newAssigneeId, userId);
+    void addAssigneeToTeam(organizationId, updated.projectId, newAssigneeId, userId);
+  }
+  if (reassigned && previousAssigneeId) {
+    void notifyAssignmentRemoved(organizationId, updated.id, previousAssigneeId, userId);
+  }
+  void notifyTaskEdited(organizationId, updated.id, userId, before, snapshotOf(updated), {
+    statusChosen,
+    except: newAssigneeId !== null ? [newAssigneeId] : [],
+  });
+  return updated;
 }
 
 export async function deleteTask(
@@ -730,9 +847,11 @@ export async function deleteTask(
   }
 
   const task = ctx.task!;
+  const deleted = await deletionFacts(organizationId, task.id);
   const storageKeys = await sequelize.transaction(async (t: Transaction) =>
     destroyTasksWithDependents(t, organizationId, [task.id]),
   );
+  void notifyTaskDeleted(organizationId, userId, deleted);
   await removeStoredFiles(organizationId, storageKeys);
   // Deleting removes the task's history with it, so the deletion itself is kept in the activity log.
   void recordActivity({

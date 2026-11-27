@@ -571,6 +571,8 @@ export async function submitForReview(
   }
 
   const target = await getUnderReviewStatus(organizationId);
+  const resubmitted = reviewPhaseOf(await loadReviewLogs(organizationId, taskId)) === 'revision';
+  let designCount = 0;
 
   // One transaction publishes the drafts and moves the task into review. The row lock and the status check under it
   // mean a double click or a second submitter is refused, so reviewers are told once for each round.
@@ -589,6 +591,7 @@ export async function submitForReview(
 
     const oldStatusId = task.statusId;
     const published = await publishDrafts(organizationId, task, userId, tx);
+    designCount = published.length;
     await task.update({ statusId: target.id, updatedBy: userId }, { transaction: tx });
     await createActivityLog(
       organizationId,
@@ -608,7 +611,7 @@ export async function submitForReview(
     );
   });
 
-  void notifyReviewRequested(organizationId, taskId, userId);
+  void notifyReviewRequested(organizationId, taskId, userId, { designs: designCount, resubmitted });
   // The designs are submitted now, so Google Drive may have its copies. A failure is retried and changes nothing here.
   void syncPendingDesigns(organizationId);
   return getTaskReviewPage(userRole, userId, organizationId, taskId);
@@ -746,6 +749,7 @@ export async function approveTask(
   });
 
   if (finalApproval) void notifyTaskDecision(organizationId, taskId, userId, 'APPROVED');
+  else void notifyReviewRequested(organizationId, taskId, userId, { finalStage: true });
   return getTaskReviewPage(userRole, userId, organizationId, taskId);
 }
 

@@ -10,7 +10,14 @@ import { Role, TaskActivityAction, TaskPriority, TaskType } from '../types';
 import { destroyTasksWithDependents, removeStoredFiles } from './task-deletion.service';
 import { TaskAuthorizationService } from './task-authorization.service';
 import { TaskMember } from '../models/task-member.model';
-import { notifySubtaskAssigned } from './task-notifications.service';
+import {
+  notifySubtaskAssigned,
+  deletionFacts,
+  notifyAssignmentRemoved,
+  notifyTaskDeleted,
+  notifyTaskEdited,
+  snapshotOf,
+} from './task-notifications.service';
 import { subtaskAssignmentChange } from './subtask-assignment-change';
 import { subtaskStatusEditAllowed } from './subtask-review-status';
 import * as taskReviewService from './task-review.service';
@@ -360,7 +367,6 @@ export async function createSubtask(
 
     if (data.assigneeId) {
       await ensureTaskMember(organizationId, record.id, data.assigneeId, tx);
-      void addAssigneeToTeam(organizationId, parent.projectId, data.assigneeId, userId);
       await createActivityLog(
         organizationId,
         record.id,
@@ -378,6 +384,7 @@ export async function createSubtask(
   // Told only once the subtask is saved. Giving it to yourself sends nothing (notify skips the actor).
   if (data.assigneeId) {
     void notifySubtaskAssigned(organizationId, created.id, data.assigneeId, userId);
+    void addAssigneeToTeam(organizationId, parent.projectId, data.assigneeId, userId);
   }
   return created;
 }
@@ -474,6 +481,8 @@ export async function updateSubtask(
   const willComplete = data.completed === true;
   const assignment = subtaskAssignmentChange(record.assigneeId ?? null, data.assigneeId);
 
+  const before = snapshotOf(record);
+
   const updated = await sequelize.transaction(async (tx: Transaction) => {
     const updates: Record<string, unknown> = {};
     if (data.title !== undefined) updates.title = data.title;
@@ -553,9 +562,6 @@ export async function updateSubtask(
     }
     if (data.assigneeId !== undefined && data.assigneeId !== null) {
       await ensureTaskMember(organizationId, record.id, data.assigneeId, tx);
-      if (data.assigneeId !== record.assigneeId) {
-        void addAssigneeToTeam(organizationId, ctx.task!.projectId, data.assigneeId, userId);
-      }
     }
 
     const saved = await getSubtaskWithIncludes(record.id, organizationId, tx);
@@ -570,7 +576,16 @@ export async function updateSubtask(
   // Told only when the assignee actually changed. Unrelated edits send nothing.
   if (assignment.notifyUserId !== null) {
     void notifySubtaskAssigned(organizationId, record.id, assignment.notifyUserId, userId);
+    void addAssigneeToTeam(organizationId, ctx.task!.projectId, assignment.notifyUserId, userId);
   }
+  if (assignment.releaseUserId !== null) {
+    void notifyAssignmentRemoved(organizationId, record.id, assignment.releaseUserId, userId);
+  }
+  // The checkbox and the status field are both a choice of status; the stored values show what actually changed.
+  void notifyTaskEdited(organizationId, record.id, userId, before, snapshotOf(record), {
+    statusChosen: true,
+    except: assignment.notifyUserId !== null ? [assignment.notifyUserId] : [],
+  });
   return updated;
 }
 
@@ -591,8 +606,10 @@ export async function deleteSubtask(
     throw new Error('Forbidden');
   }
 
+  const deleted = await deletionFacts(organizationId, record.id);
   const storageKeys = await sequelize.transaction(async (tx: Transaction) =>
     destroyTasksWithDependents(tx, organizationId, [record.id]),
   );
+  void notifyTaskDeleted(organizationId, userId, deleted);
   await removeStoredFiles(organizationId, storageKeys);
 }

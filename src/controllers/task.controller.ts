@@ -56,6 +56,8 @@ export async function listGlobal(req: AuthRequest, res: Response, next: NextFunc
         departmentId: departmentId ? Number(departmentId) : undefined,
         assigneeId: assigneeId ? Number(assigneeId) : undefined,
         dueDate: dueDate as string | undefined,
+      completion: req.query.completion as 'ongoing' | 'completed' | undefined,
+      workflow: req.query.workflow as 'revision' | undefined,
         overdue: overdue === 'true' || overdue === true,
       },
     );

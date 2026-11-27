@@ -1,5 +1,6 @@
 import { Transaction } from 'sequelize';
 import sequelize from '../config/database';
+import { notifyDesignComment } from './task-notifications.service';
 import { DRAFT_NOT_ANNOTATABLE, loadVisibleVersion } from './task-deliverable.service';
 import { isDraft } from './design-visibility';
 import { DeliverableVersionAnnotation } from '../models/task-deliverable-annotation.model';
@@ -103,11 +104,12 @@ export async function createAnnotation(
   }
 
   // A comment would be written to the task history, which would reveal the draft.
-  if (isDraft(await loadVisibleVersion(ctx, taskId, deliverableId, versionId))) {
+  const version = await loadVisibleVersion(ctx, taskId, deliverableId, versionId);
+  if (isDraft(version)) {
     throw new Error(DRAFT_NOT_ANNOTATABLE);
   }
 
-  return sequelize.transaction(async (tx: Transaction) => {
+  const annotation = await sequelize.transaction(async (tx: Transaction) => {
     const record = await DeliverableVersionAnnotation.create(
       {
         organizationId,
@@ -144,7 +146,10 @@ export async function createAnnotation(
       throw new Error('Annotation not found');
     }
     return loaded;
-  }).then(toAnnotationJson);
+  });
+  // Sent only once the comment is saved. It carries neither the comment nor the file name.
+  void notifyDesignComment(organizationId, taskId, userId, version.uploadedBy);
+  return toAnnotationJson(annotation);
 }
 
 export async function deleteAnnotation(

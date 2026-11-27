@@ -356,16 +356,16 @@ export async function decideDeletionRequest(
   });
 
   const project = await Project.findOne({ where: { id: request.projectId, organizationId }, attributes: ['managerId'] });
-  void notify({
-    organizationId,
-    recipients: [project?.managerId ?? request.requestedBy],
-    actorId: actor.userId,
-    type: 'PROJECT_UPDATED',
-    title: approved
-      ? `The Owner approved deleting "${request.projectName}"`
-      : `The Owner rejected deleting "${request.projectName}"`,
-    projectId: approved ? null : request.projectId,
-  });
+  if (!approved) {
+    void notify({
+      organizationId,
+      recipients: [project?.managerId ?? request.requestedBy],
+      actorId: actor.userId,
+      type: 'PROJECT_UPDATED',
+      title: `The Owner rejected deleting "${request.projectName}"`,
+      projectId: request.projectId,
+    });
+  }
   void recordActivity({
     organizationId,
     userId: actor.userId,
