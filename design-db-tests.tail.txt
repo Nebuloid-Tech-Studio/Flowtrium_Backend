@@ -1,0 +1,113 @@
+ts-jest[config] (WARN) 
+    The "ts-jest" config option "isolatedModules" is deprecated and will be removed in v30.0.0. Please use "isolatedModules: true" in /home/runner/work/Flowtrium_Backend/Flowtrium_Backend/tsconfig.json instead, see https://www.typescriptlang.org/tsconfig/#isolatedModules
+  
+  console.log
+    Bootstrap completed — all modules, permissions, roles, and role-permissions are present.
+
+      at Object.bootstrapData (src/bootstrap/index.ts:88:11)
+
+  console.log
+    [DeliverableDownload] request received: {"taskId":"41b6c985-0b11-439d-8792-c3c2a1a0178d","deliverableId":"261a6f47-f723-4e91-8731-d5d678c6eb9c","versionId":"22021828-bf42-4d60-8d1b-fc5cb3784769","isPreview":false,"userId":1,"orgId":"a4945dc2-8cd3-42a1-a00d-125ab0c3cd31"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:209:13)
+
+  console.error
+    [DeliverableDownload] error: Deliverable not found
+
+      251 |     }
+      252 |   } catch (err) {
+    > 253 |     console.error('[DeliverableDownload] error:', (err as Error).message);
+          |             ^
+      254 |     handleTaskServiceError(err, res, next);
+      255 |   }
+      256 | }
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:253:13)
+
+  console.log
+    [FilesAssets] request {
+      organizationId: 'a4945dc2-8cd3-42a1-a00d-125ab0c3cd31',
+      query: { search: 'secretdraft' }
+    }
+
+      at Object.listFilesAssets (src/services/files-assets.service.ts:73:11)
+
+  console.log
+    [FilesAssets] organizationName Tenant A
+
+      at Object.listFilesAssets (src/services/files-assets.service.ts:81:11)
+
+  console.log
+    [FilesAssets] no matching tasks for search
+
+      at Object.listFilesAssets (src/services/files-assets.service.ts:122:15)
+
+  console.log
+    [DeliverableDownload] request received: {"taskId":"8ead542b-3372-4157-97cc-29df78a70209","deliverableId":"33454866-abfd-4577-9d48-dc7ad057f93c","versionId":"bb893bd8-8e21-4cb8-83c7-f5b5708985c7","isPreview":false,"userId":7,"orgId":"40bd174d-eaa7-4711-b100-ca4ea8e4b108"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:209:13)
+
+  console.error
+    [DeliverableDownload] error: Task not found
+
+      251 |     }
+      252 |   } catch (err) {
+    > 253 |     console.error('[DeliverableDownload] error:', (err as Error).message);
+          |             ^
+      254 |     handleTaskServiceError(err, res, next);
+      255 |   }
+      256 | }
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:253:13)
+
+PASS src/__tests__/design-workflow.db.test.ts (11.026 s)
+  private design drafts, explicit submission and review rounds (PostgreSQL)
+    a draft is private to its author
+      ✓ shows the author a Draft, with no public file address (20 ms)
+      ✓ hides it from the owner in every design route (109 ms)
+      ✓ hides it from the manager in every design route (87 ms)
+      ✓ hides it from a project colleague (10 ms)
+      ✓ refuses direct API calls for its file and for decisions (198 ms)
+      ✓ is not served as a static upload (11 ms)
+      ✓ stays out of Approvals, File & Assets, file search and counts (53 ms)
+      ✓ writes no history entry and sends no notification (629 ms)
+      ✓ cannot take comments, which would reveal it (26 ms)
+      ✓ does not become visible to someone who takes the task over (17 ms)
+      ✓ keeps an organization export working with drafts present (35 ms)
+      ✓ can be replaced, keeping one draft, and removed by its author (48 ms)
+      ✓ lets the Owner see a draft the Owner uploaded, and nobody else (50 ms)
+    submission
+      ✓ publishes the drafts and moves the task into review together, telling reviewers once (784 ms)
+      ✓ freezes designs during the review (111 ms)
+      ✓ refuses someone else while the assignee has unsubmitted designs, changing nothing (52 ms)
+      ✓ accepts exactly one of two simultaneous submissions (697 ms)
+      ✓ never leaves a draft behind when an upload races the submission (284 ms)
+    decisions, revision and resubmission
+      ✓ offers decisions to reviewers only, once submitted (27 ms)
+      ✓ keeps the task in review until the round is decided, then returns it (47 ms)
+      ✓ keeps v2 private while reviewers still see the rejected v1 and its feedback (94 ms)
+      ✓ refuses a decision before resubmission (8 ms)
+      ✓ publishes v2 on resubmission and leaves the unchanged approval alone (51 ms)
+      ✓ still needs every required design and the task approval to complete (92 ms)
+    records written before this change
+      ✓ stay visible to reviewers as they were, and are not turned into drafts (9 ms)
+      ✓ cannot be decided outside a review round (20 ms)
+      ✓ become decidable when the task is submitted, without their records changing (42 ms)
+    delegated subtasks
+      ✓ keeps the recipient draft private from the delegator, who reviews it once submitted (248 ms)
+      ✓ does not let another project member move a delegated subtask to themselves (41 ms)
+    what an employee may do through the API
+      ✓ cannot create or delete projects (16 ms)
+      ✓ cannot create, assign or reassign top-level tasks (56 ms)
+      ✓ cannot create tasks even where an old record still names them as project manager (25 ms)
+      ✓ cannot change their own role or permissions (17 ms)
+      ✓ still lets the project manager create a task (68 ms)
+      ✓ still lets an employee delegate a subtask of their own task (59 ms)
+    organization isolation
+      ✓ shows another organization nothing, even with the right ids (110 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       36 passed, 36 total
+Snapshots:   0 total
+Time:        11.272 s
+Ran all test suites matching src/__tests__/design-workflow.db.test.ts.
