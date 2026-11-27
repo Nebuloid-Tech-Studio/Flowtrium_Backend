@@ -12,7 +12,8 @@
     "db:bootstrap": "ts-node src/bootstrap/run.ts",
     "cleanup:orphan-tasks": "ts-node src/scripts/cleanup-orphan-tasks.ts",
     "repair:stuck-design-reviews": "ts-node src/scripts/repair-stuck-design-reviews.ts",
-    "repair:subtask-review-status": "ts-node src/scripts/repair-subtask-review-status.ts"
+    "repair:subtask-review-status": "ts-node src/scripts/repair-subtask-review-status.ts",
+    "retention:report": "ts-node src/scripts/design-retention-report.ts"
   },
   "dependencies": {
     "@types/nodemailer": "^8.0.2",

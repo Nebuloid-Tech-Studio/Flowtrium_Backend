@@ -1,6 +1,7 @@
 import { Response, NextFunction } from 'express';
 import { sendError } from './response';
 import { STATUS_RULE_MESSAGES } from '../services/task-status-rules';
+import { FILE_EXPIRED_MESSAGE } from '../services/design-expiry';
 
 export interface BlockingDeliverableInfo {
   id: string;
@@ -106,6 +107,10 @@ export function handleTaskServiceError(err: unknown, res: Response, next: NextFu
 
   if (message === 'Forbidden') {
     sendError(res, message, 403);
+    return;
+  }
+  if (message === FILE_EXPIRED_MESSAGE) {
+    sendError(res, message, 410);
     return;
   }
   if (NOT_FOUND.has(message)) {

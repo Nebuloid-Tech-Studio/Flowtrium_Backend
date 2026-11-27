@@ -59,10 +59,14 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
   };
   const actor = (who: Who) => [roleOf[who], ids[who], orgA] as const;
 
-  async function newTask(assignee: Who | null = 'employee', title = 'Landing page'): Promise<string> {
+  async function newTask(
+    assignee: Who | null = 'employee',
+    title = 'Landing page',
+    inProject = projectId,
+  ): Promise<string> {
     const task = await M.Task.create({
       organizationId: orgA,
-      projectId,
+      projectId: inProject,
       title,
       statusId: statusIds[assignee ? 'Assigned' : 'Pending'],
       assigneeId: assignee ? ids[assignee] : null,
@@ -906,10 +910,407 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     });
   });
 
+  async function newProject(name: string, managerId = ids.manager): Promise<string> {
+    const projectStatus = await M.ProjectStatus.findOne({ where: { organizationId: orgA, isDefault: true } });
+    const project = await M.Project.create({
+      organizationId: orgA,
+      projectCode: `PRJ-${crypto.randomBytes(4).toString('hex')}`,
+      name,
+      statusId: projectStatus!.id,
+      status: ProjectStatusEnum.ACTIVE,
+      ownerId: ids.owner,
+      managerId,
+      createdBy: ids.owner,
+    });
+    return project.id;
+  }
+
+  describe('completing and reopening a project', () => {
+    let id: string;
+    let taskId: string;
+    let subId: string;
+    let design: { id: string; versionId: string };
+
+    const setStatus = (who: Who | 'otherOwner', body: Record<string, unknown>, projectToChange = id) =>
+      api(who, 'PATCH', `/api/projects/${projectToChange}`, body);
+    const stored = async () => (await M.Project.findByPk(id))!;
+
+    beforeAll(async () => {
+      id = await newProject('Lifecycle');
+      taskId = await newTask('employee', 'Open task', id);
+      subId = (await subtasks.createSubtask(...actor('employee'), taskId, { title: 'Open subtask' })).id;
+      design = await draft('employee', taskId, 'lifecycle');
+      await submit('employee', taskId);
+    });
+
+    it('is refused while a task, a subtask or an approval is outstanding, and says which', async () => {
+      const res = await setStatus('owner', { status: 'COMPLETED' });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('PROJECT_COMPLETION_BLOCKED');
+      expect(res.body.message).toContain('Complete 1 task: "Open task"');
+      expect(res.body.message).toContain('Complete 1 subtask: "Open subtask"');
+      expect(res.body.message).toContain('Decide 1 design awaiting approval');
+      expect(res.body.blockers.tasks).toHaveLength(2);
+      expect(res.body.blockers.approvals).toHaveLength(1);
+      expect((await stored()).status).toBe('ACTIVE');
+    });
+
+    it('cannot be bypassed with a custom completed status or a completion date', async () => {
+      const finished = await M.ProjectStatus.create({
+        organizationId: orgA,
+        name: 'Finished',
+        color: '#000000',
+        sortOrder: 9,
+        isCompleted: true,
+        createdBy: ids.owner,
+      });
+      expect((await setStatus('owner', { statusId: finished.id })).status).toBe(409);
+      expect((await setStatus('owner', { actualCompletionDate: '2026-01-01' })).status).toBe(200);
+      expect((await stored()).actualCompletionDate).toBeNull();
+    });
+
+    it('is refused to employees, to a manager of another project and to another organization', async () => {
+      expect((await setStatus('employee', { status: 'COMPLETED' })).status).toBe(403);
+      const ownersProject = await newProject('Owner run', ids.owner);
+      expect((await setStatus('manager', { status: 'COMPLETED' }, ownersProject)).status).toBe(403);
+      expect((await setStatus('otherOwner', { status: 'COMPLETED' })).status).toBe(404);
+    });
+
+    it('succeeds once everything is done, and the list shows it', async () => {
+      await approve('owner', taskId, design);
+      await reviews.approveTask(...actor('owner'), taskId);
+      await subtasks.updateSubtask(...actor('owner'), taskId, subId, { completed: true });
+
+      expect((await setStatus('manager', { status: 'COMPLETED' })).status).toBe(200);
+      expect((await stored()).status).toBe('COMPLETED');
+      expect((await stored()).actualCompletionDate).not.toBeNull();
+      const listed = await api('owner', 'GET', '/api/projects?limit=100');
+      expect(listed.body.data.projects.find((p: any) => p.id === id).status).toBe('COMPLETED');
+    });
+
+    it('says a completed project is already completed', async () => {
+      const res = await setStatus('owner', { status: 'COMPLETED' });
+      expect(res.status).toBe(409);
+      expect(res.body.message).toBe('This project is already completed.');
+    });
+
+    it('is reopened by an authorized person without touching tasks or approvals', async () => {
+      const before = (await versionRow(design.versionId)).toJSON();
+      expect((await setStatus('employee', { status: 'ACTIVE' })).status).toBe(403);
+      expect((await setStatus('manager', { status: 'ACTIVE' })).status).toBe(200);
+      expect((await stored()).status).toBe('ACTIVE');
+      expect((await stored()).actualCompletionDate).toBeNull();
+      expect(await statusOf(taskId)).toBe(statusIds.Completed);
+      expect(await statusOf(subId)).toBe(statusIds.Completed);
+      expect((await versionRow(design.versionId)).toJSON()).toEqual(before);
+    });
+
+    it('records one completion when two requests arrive together', async () => {
+      const empty = await newProject('Race');
+      const results = await Promise.all([
+        setStatus('owner', { status: 'COMPLETED' }, empty),
+        setStatus('owner', { status: 'COMPLETED' }, empty),
+      ]);
+      expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    });
+  });
+
+  describe('the asset library', () => {
+    let id: string;
+    let taskId: string;
+    const made: Record<string, { id: string; versionId: string }> = {};
+
+    async function named(key: string, fileName: string, requiresApproval = true) {
+      const d = await designs.createDeliverable(...actor('employee'), taskId, { name: key, requiresApproval });
+      const v = await upload('employee', taskId, d.id as string, fileName);
+      made[key] = { id: d.id as string, versionId: v.id as string };
+    }
+    const libraryNames = async () =>
+      (await files.listFilesForTask(orgA, taskId, null)).files.map((f: any) => f.originalName).sort();
+    const FIRST_ROUND = ['brief.pdf', 'keep.png', 'plain.png', 'same.png', 'same.png'];
+
+    beforeAll(async () => {
+      id = await newProject('Library');
+      taskId = await newTask('employee', 'Carousel', id);
+      await named('keep', 'keep.png');
+      await named('rejected', 'turneddown.png');
+      await named('changes', 'rework.png');
+      await named('pending', 'waiting.png');
+      await named('sameOne', 'same.png');
+      await named('sameTwo', 'same.png');
+      await named('plain', 'plain.png', false);
+      const { TaskAttachment } = await import('../models/task-attachment.model');
+      await TaskAttachment.create({
+        organizationId: orgA,
+        taskId,
+        originalName: 'brief.pdf',
+        mimeType: 'application/pdf',
+        fileSize: 10,
+        storageKey: 'aa/brief.pdf',
+        attachmentType: 'FILE',
+        uploadedBy: ids.employee,
+      } as any);
+      await submit('employee', taskId);
+      for (const key of ['keep', 'sameOne', 'sameTwo']) await approve('owner', taskId, made[key]);
+      await designs.rejectVersion(...actor('owner'), taskId, made.rejected.id, made.rejected.versionId, 'Off brand');
+      await designs.requestChangesVersion(...actor('owner'), taskId, made.changes.id, made.changes.versionId, 'Crop');
+      await named('draftOnly', 'unsent.png').catch(() => undefined); // refused during the review
+    });
+
+    it('lists approved and no-approval designs and attachments, keeping same-named designs apart', async () => {
+      expect(await libraryNames()).toEqual(FIRST_ROUND);
+      const listed = (await files.listFilesForTask(orgA, taskId, null)).files.map((f: any) => f.id);
+      expect(listed).toEqual(expect.arrayContaining([made.sameOne.versionId, made.sameTwo.versionId]));
+    });
+
+    it('counts the same files on every screen', async () => {
+      const task = (await files.listTasksForProject(orgA, id, null)).tasks.find((t: any) => t.id === taskId);
+      expect(task).toMatchObject({ fileCount: 5, imageCount: 4, documentCount: 1 });
+      const card = (await files.listProjectsForAssets(orgA, null)).projects.find((p: any) => p.id === id);
+      expect(card).toMatchObject({ fileCount: 5, imageCount: 4, documentCount: 1 });
+      const projectsPage = await api('owner', 'GET', '/api/projects?limit=100');
+      expect(projectsPage.body.data.projects.find((p: any) => p.id === id).fileCount).toBe(5);
+      const all = await files.listFilesAssets(orgA, { projectId: id, limit: 50 }, null);
+      expect(all.pagination.total).toBe(5);
+      expect(all.summary.total).toBe(5);
+    });
+
+    it('keeps rejected and pending designs out of search', async () => {
+      for (const hidden of ['turneddown', 'rework', 'waiting']) {
+        expect(await files.searchFiles(orgA, hidden, null, null)).toEqual([]);
+      }
+      expect(await files.searchFiles(orgA, 'same.png', null, null)).toHaveLength(2);
+    });
+
+    it('keeps the approved version until a replacement is approved', async () => {
+      await approve('owner', taskId, made.pending); // the round is decided and the task returns
+      const keepV2 = await upload('employee', taskId, made.keep.id, 'keep-v2.png');
+      const sameV2 = await upload('employee', taskId, made.sameOne.id, 'same-v2.png');
+      expect(await libraryNames()).toEqual([...FIRST_ROUND, 'waiting.png'].sort());
+
+      await submit('employee', taskId);
+      expect(await libraryNames()).toContain('keep.png');
+      expect(await libraryNames()).not.toContain('keep-v2.png');
+
+      await designs.rejectVersion(...actor('owner'), taskId, made.sameOne.id, sameV2.id, 'Keep the first');
+      await approve('owner', taskId, { id: made.keep.id, versionId: keepV2.id });
+      const now = await libraryNames();
+      expect(now).toContain('keep-v2.png');
+      expect(now).not.toContain('keep.png');
+      expect(now).not.toContain('same-v2.png');
+      expect(now.filter((name: string) => name === 'same.png')).toHaveLength(2);
+    });
+
+    it('leaves the review history complete', async () => {
+      const history = await designs.listVersions(...actor('owner'), taskId, made.keep.id);
+      expect(history.map((v: any) => v.versionNumber)).toEqual([1, 2]);
+      const [turnedDown] = await designs.listVersions(...actor('owner'), taskId, made.rejected.id);
+      expect(turnedDown.decisionComment).toBe('Off brand');
+    });
+
+    it('shows another organization nothing', async () => {
+      await expect(files.listFilesForTask(orgB, taskId, null)).rejects.toThrow('Task not found');
+      const library = await import('../services/asset-library');
+      expect((await library.countProjectFiles(orgB, [id], null)).get(id)?.fileCount).toBe(0);
+    });
+  });
+
+  const longAgo = () => new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+  const age = (versionIds: string[]) =>
+    M.Version.update(
+      { submittedAt: longAgo(), decidedAt: longAgo() },
+      { where: { id: versionIds }, silent: true },
+    );
+
+  describe('file retention', () => {
+    let retention: any;
+    let store: any;
+    let Expiration: any;
+    let taskId: string;
+    let d: { id: string; versionId: string };
+    let approved: string;
+    let rejectedKey: string;
+    let approvedKey: string;
+
+    const eligibleIds = async (options: Record<string, unknown> = {}) =>
+      (await retention.retentionReport({ organizationId: orgA, ...options })).eligible.flatMap((f: any) =>
+        f.versions.map((v: any) => v.id),
+      );
+    const enable = () => (process.env.DESIGN_RETENTION_CLEANUP_ENABLED = 'true');
+
+    beforeAll(async () => {
+      retention = await import('../services/design-retention.service');
+      store = await import('../services/design-storage');
+      Expiration = (await import('../models/design-file-expiration.model')).DesignFileExpiration;
+      taskId = await newTask('employee', 'Retention');
+      d = await draft('employee', taskId, 'retained');
+      await submit('employee', taskId);
+      await annotations.createAnnotation(...actor('owner'), taskId, d.id, d.versionId, {
+        x: 0.2,
+        y: 0.3,
+        comment: 'Move the logo',
+      });
+      await designs.rejectVersion(...actor('owner'), taskId, d.id, d.versionId, 'Wrong palette');
+      approved = (await upload('employee', taskId, d.id, 'retained-v2.png')).id;
+      await submit('employee', taskId);
+      await approve('owner', taskId, { id: d.id, versionId: approved });
+      rejectedKey = (await versionRow(d.versionId)).storageKey;
+      approvedKey = (await versionRow(approved)).storageKey;
+    });
+
+    afterAll(() => {
+      delete process.env.DESIGN_RETENTION_CLEANUP_ENABLED;
+    });
+
+    it('keeps everything on a task under review, and anything newer than the period', async () => {
+      expect(await eligibleIds()).not.toContain(d.versionId);
+      await age([d.versionId, approved]);
+      expect(await eligibleIds()).not.toContain(d.versionId); // the task is still under review
+      await reviews.approveTask(...actor('owner'), taskId);
+      expect(await eligibleIds({ retentionDays: 60 })).not.toContain(d.versionId);
+    });
+
+    it('reports the superseded rejected file in a dry run that changes nothing', async () => {
+      const report = await retention.retentionReport({ organizationId: orgA });
+      const listed = report.eligible.flatMap((f: any) => f.versions.map((v: any) => v.id));
+      expect(listed).toContain(d.versionId);
+      expect(listed).not.toContain(approved);
+      expect(report.retentionDays).toBe(30);
+      expect(report.reclaimableBytes).toBeGreaterThan(0);
+      expect(report.excluded.APPROVED).toBeGreaterThan(0);
+      expect(await Expiration.count()).toBe(0);
+      expect(fs.existsSync(store.privatePathOf(rejectedKey))).toBe(true);
+    });
+
+    it('does not delete anything while cleanup is disabled, which is the default', async () => {
+      await expect(retention.runRetentionCleanup({ organizationId: orgA })).rejects.toThrow('cleanup is disabled');
+      expect((await import('../jobs/design-retention.job')).startDesignRetentionJob()).toBe(false);
+      expect(fs.existsSync(store.privatePathOf(rejectedKey))).toBe(true);
+    });
+
+    it('protects a file that another design or an attachment also uses', async () => {
+      const other = await M.Deliverable.create({
+        organizationId: orgA,
+        taskId,
+        name: 'shares the file',
+        requiresApproval: true,
+        approvalStatus: DeliverableApprovalState.APPROVED,
+        latestVersionNumber: 1,
+        createdBy: ids.employee,
+      });
+      const copy = await M.Version.create({
+        organizationId: orgA,
+        deliverableId: other.id,
+        versionNumber: 1,
+        deliveryType: 'DESIGN',
+        originalName: 'copy.png',
+        storageKey: rejectedKey,
+        approvalStatus: DeliverableApprovalState.APPROVED,
+        uploadedBy: ids.employee,
+      });
+      expect(await eligibleIds()).not.toContain(d.versionId);
+      await copy.destroy();
+      await other.destroy();
+
+      const { TaskAttachment } = await import('../models/task-attachment.model');
+      const attachment = await TaskAttachment.create({
+        organizationId: orgA,
+        taskId,
+        originalName: 'shared.png',
+        storageKey: rejectedKey,
+        attachmentType: 'FILE',
+        uploadedBy: ids.employee,
+      } as any);
+      expect(await eligibleIds()).not.toContain(d.versionId);
+      await attachment.destroy();
+      expect(await eligibleIds()).toContain(d.versionId);
+    });
+
+    it('reports nothing for another organization', async () => {
+      const report = await retention.retentionReport({ organizationId: orgB });
+      expect(report.eligible).toEqual([]);
+      expect(report.excluded).toEqual({});
+    });
+
+    it('records a failed removal without calling the file expired, then succeeds on retry', async () => {
+      enable();
+      const file = store.privatePathOf(rejectedKey);
+      fs.unlinkSync(file);
+      fs.mkdirSync(file); // a folder cannot be removed as a file
+      expect(await retention.runRetentionCleanup({ organizationId: orgA })).toMatchObject({ failed: 1, removed: 0 });
+      const failed = await Expiration.findOne({ where: { versionId: d.versionId } });
+      expect(failed.status).toBe('FAILED');
+      const [stillThere] = await designs.listVersions(...actor('owner'), taskId, d.id);
+      expect(stillThere.fileExpiredAt).toBeNull();
+
+      fs.rmdirSync(file);
+      fs.writeFileSync(file, 'old');
+      expect(await retention.runRetentionCleanup({ organizationId: orgA })).toMatchObject({ failed: 0, removed: 1 });
+      const record = await Expiration.findOne({ where: { versionId: d.versionId } });
+      expect(record.status).toBe('DELETED');
+      expect(record.attempts).toBe(2);
+      expect(fs.existsSync(file)).toBe(false);
+      expect(fs.existsSync(store.privatePathOf(approvedKey))).toBe(true);
+    });
+
+    it('keeps the version, feedback, comments and history, and says the file expired', async () => {
+      const row = await versionRow(d.versionId);
+      expect(row.decisionComment).toBe('Wrong palette');
+      expect(row.storageKey).toBe(rejectedKey);
+      expect(await annotations.listAnnotations(...actor('owner'), taskId, d.id, d.versionId)).toHaveLength(1);
+      const history = await designs.listVersions(...actor('owner'), taskId, d.id);
+      expect(history).toHaveLength(2);
+      expect(history[0].fileExpiredAt).not.toBeNull();
+      expect(history[0].url).toBeNull();
+      expect(history[1].fileExpiredAt).toBeNull();
+
+      const url = `/api/tasks/${taskId}/deliverables/${d.id}/versions/${d.versionId}/download`;
+      const res = await api('owner', 'GET', url);
+      expect(res.status).toBe(410);
+      expect(res.body.message).toContain('retention policy');
+      await expect(designs.downloadVersion(...actor('owner'), taskId, d.id, approved)).resolves.toHaveProperty(
+        'filePath',
+      );
+      expect(await retention.runRetentionCleanup({ organizationId: orgA })).toMatchObject({ removed: 0, failed: 0 });
+    });
+
+    it('removes a legacy local upload only inside the uploads folder', async () => {
+      const legacy = await M.Deliverable.create({
+        organizationId: orgA,
+        taskId,
+        name: 'legacy local',
+        requiresApproval: true,
+        approvalStatus: DeliverableApprovalState.APPROVED,
+        latestVersionNumber: 2,
+        createdBy: ids.employee,
+      });
+      const make = (versionNumber: number, status: DeliverableApprovalState, storageKey: string) =>
+        M.Version.create({
+          organizationId: orgA,
+          deliverableId: legacy.id,
+          versionNumber,
+          deliveryType: 'DESIGN',
+          originalName: 'legacy.png',
+          storageKey,
+          approvalStatus: status,
+          uploadedBy: ids.employee,
+        });
+      fs.mkdirSync(path.join(uploadDir, 'zz'), { recursive: true });
+      for (const name of ['old.png', 'current.png']) fs.writeFileSync(path.join(uploadDir, 'zz', name), name);
+      const old = await make(1, DeliverableApprovalState.REJECTED, 'zz/old.png');
+      const current = await make(2, DeliverableApprovalState.APPROVED, 'zz/current.png');
+      await age([old.id, current.id]);
+
+      expect(await retention.runRetentionCleanup({ organizationId: orgA })).toMatchObject({ removed: 1 });
+      expect(fs.existsSync(path.join(uploadDir, 'zz', 'old.png'))).toBe(false);
+      expect(fs.existsSync(path.join(uploadDir, 'zz', 'current.png'))).toBe(true);
+    });
+  });
+
   // Last: it removes the earlier designs so that only its own are waiting for Drive.
   describe('with Google Drive connected', () => {
     const drive = {
-      files: [] as Array<{ id: string; name: string; key: string | null; body: Buffer }>,
+      files: [] as Array<{ id: string; name: string; key: string | null; body: Buffer; trashed?: boolean }>,
       uploads: 0,
       mode: 'ok' as 'ok' | 'down' | 'lose-answer',
     };
@@ -924,7 +1325,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         list: async ({ q }: { q: string }) => {
           if (drive.mode === 'down') throw unavailable();
           const key = /value='([0-9a-f]+)'/.exec(q)?.[1];
-          return { data: { files: drive.files.filter((f) => f.key === key).map((f) => ({ id: f.id })) } };
+          return {
+            data: { files: drive.files.filter((f) => f.key === key && !f.trashed).map((f) => ({ id: f.id })) },
+          };
         },
         create: async ({ requestBody, media }: any) => {
           if (drive.mode === 'down') throw unavailable();
@@ -949,10 +1352,25 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
           return { data: {} };
         },
         get: async ({ fileId, alt }: { fileId: string; alt?: string }) => {
-          const found = drive.files.find((f) => f.id === fileId)!;
+          if (drive.mode === 'down') throw unavailable();
+          const found = drive.files.find((f) => f.id === fileId);
+          if (!found) throw Object.assign(new Error('File not found'), { status: 404 });
           return alt === 'media'
             ? { data: Readable.from([found.body]) }
-            : { data: { mimeType: 'image/png', name: found.name } };
+            : {
+                data: {
+                  id: found.id,
+                  mimeType: 'image/png',
+                  name: found.name,
+                  trashed: found.trashed === true,
+                  appProperties: found.key ? { flowtriumUpload: found.key } : undefined,
+                },
+              };
+        },
+        update: async ({ fileId, requestBody }: { fileId: string; requestBody: { trashed?: boolean } }) => {
+          const found = drive.files.find((f) => f.id === fileId)!;
+          found.trashed = requestBody.trashed === true;
+          return { data: { id: fileId } };
         },
       },
     };
@@ -1084,6 +1502,82 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       await sync.syncPendingDesigns(orgA);
       expect(inDrive('driverevise-v2.png')).toHaveLength(1);
       expect(inDrive('driverevise.png')).toHaveLength(1);
+    });
+
+    it('trashes only Drive files Flowtrium can prove it uploaded, and retries a failure', async () => {
+      const retention = await import('../services/design-retention.service');
+      const { DesignFileExpiration } = await import('../models/design-file-expiration.model');
+      const taskId = await newTask();
+
+      // A rejected version Flowtrium uploaded itself, then replaced and approved.
+      const d = await draft('employee', taskId, 'driveold');
+      await submit('employee', taskId);
+      await settle();
+      await sync.syncPendingDesigns(orgA);
+      await designs.rejectVersion(...actor('owner'), taskId, d.id, d.versionId, 'Old');
+      const second = await upload('employee', taskId, d.id, 'driveold-v2.png');
+      await submit('employee', taskId);
+      await settle();
+      await sync.syncPendingDesigns(orgA);
+      await approve('owner', taskId, { id: d.id, versionId: second.id });
+      await reviews.approveTask(...actor('owner'), taskId);
+
+      // Two older Drive records: one without Flowtrium's tag, one Drive no longer shows to this app.
+      const legacy = async (name: string, driveFileId: string) => {
+        const design = await M.Deliverable.create({
+          organizationId: orgA,
+          taskId,
+          name,
+          requiresApproval: true,
+          approvalStatus: DeliverableApprovalState.APPROVED,
+          latestVersionNumber: 2,
+          createdBy: ids.employee,
+        });
+        const row = (versionNumber: number, status: DeliverableApprovalState, fileId: string) =>
+          M.Version.create({
+            organizationId: orgA,
+            deliverableId: design.id,
+            versionNumber,
+            deliveryType: 'DESIGN',
+            originalName: `${name}.png`,
+            storageKey: fileId,
+            driveFileId: fileId,
+            approvalStatus: status,
+            uploadedBy: ids.employee,
+          });
+        const old = await row(1, DeliverableApprovalState.REJECTED, driveFileId);
+        const current = await row(2, DeliverableApprovalState.APPROVED, `${driveFileId}current`);
+        await age([old.id, current.id]);
+        return old.id as string;
+      };
+      drive.files.push({ id: 'untaggedfile', name: 'theirs.png', key: null, body: Buffer.from('x') });
+      const untagged = await legacy('untagged', 'untaggedfile');
+      const invisible = await legacy('invisible', 'invisiblefile');
+      await age([d.versionId, second.id]);
+
+      process.env.DESIGN_RETENTION_CLEANUP_ENABLED = 'true';
+      try {
+        drive.mode = 'down';
+        const failed = await retention.runRetentionCleanup({ organizationId: orgA });
+        expect(failed.removed).toBe(0);
+        expect(failed.failed).toBeGreaterThan(0);
+        expect(drive.files.some((f) => f.trashed)).toBe(false);
+
+        drive.mode = 'ok';
+        const result = await retention.runRetentionCleanup({ organizationId: orgA });
+        expect(result).toMatchObject({ removed: 1, notManaged: 2, failed: 0 });
+      } finally {
+        delete process.env.DESIGN_RETENTION_CLEANUP_ENABLED;
+      }
+
+      expect(inDrive('driveold.png')[0].trashed).toBe(true);
+      expect(inDrive('driveold-v2.png')[0].trashed).toBeFalsy();
+      expect(inDrive('theirs.png')[0].trashed).toBeFalsy();
+      expect((await DesignFileExpiration.findOne({ where: { versionId: d.versionId } }))?.status).toBe('DELETED');
+      for (const versionId of [untagged, invisible]) {
+        const record = await DesignFileExpiration.findOne({ where: { versionId } });
+        expect(record?.status).not.toBe('DELETED');
+      }
     });
 
     it('deletes the private file of a replaced or removed draft, and of a deleted task', async () => {

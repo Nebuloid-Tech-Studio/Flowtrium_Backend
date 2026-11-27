@@ -21,6 +21,14 @@ import { Role } from '../models/role.model';
 import { Role as RoleEnum, TaskType, ProjectStatus as ProjectStatusEnum, ProjectPriority, ProjectVisibility, ProjectApprovalState } from '../types';
 import { getProjectCreationDefaults } from './project-defaults.service';
 import { progressFromUnits, unitTotalsFromTask } from './task-progress.service';
+import { TaskAuthorizationService } from './task-authorization.service';
+import { countProjectFiles } from './asset-library';
+import {
+  PROJECT_ALREADY_COMPLETED,
+  ProjectCompletionBlockedError,
+  hasBlockers,
+  projectCompletionBlockers,
+} from './project-completion';
 
 interface ProjectQuery {
   page?: number;
@@ -452,9 +460,21 @@ export async function getProjects(
     tasksByProject.set(task.projectId, list);
   }
 
+  const memberScope = await new TaskAuthorizationService().resolveGlobalAccess(
+    currentUserRole,
+    currentUserId,
+    organizationId,
+  );
+  const fileCounts = await countProjectFiles(
+    organizationId,
+    projectIds,
+    memberScope === null ? null : { projectIds: memberScope, userId: currentUserId },
+  );
+
   for (const p of rows) {
     const projectTasks = tasksByProject.get(p.id) || [];
     (p as any).progress = progressFromUnits(unitsForProjectRows(projectTasks));
+    p.setDataValue('fileCount' as any, fileCounts.get(p.id)?.fileCount ?? 0);
   }
 
   return {
@@ -523,9 +543,9 @@ export async function updateProject(
     throw new Error('Forbidden');
   }
 
-  const project = await Project.findOne({
+  let project = (await Project.findOne({
     where: { id: projectId, organizationId },
-  });
+  })) as Project;
 
   if (!project) {
     throw new Error('Project not found');
@@ -546,22 +566,81 @@ export async function updateProject(
     }
   }
 
-  // Archiving stamps who did it and when; restoring clears those stamps again.
-  const { status, ...rest } = data;
-  const statusChanges: Record<string, unknown> = {};
-  if (status !== undefined) {
-    statusChanges.status = status;
-    if (status === ProjectStatusEnum.ARCHIVED) {
-      statusChanges.archivedAt = new Date();
-      statusChanges.archivedBy = currentUserId;
-    } else if (project.status === ProjectStatusEnum.ARCHIVED) {
-      statusChanges.archivedAt = null;
-      statusChanges.archivedBy = null;
+  // Archiving stamps who did it and when; restoring clears those stamps again. The completion date belongs to the
+  // completion itself, so a request cannot set it on a project that is not completed.
+  const { status, actualCompletionDate, ...rest } = data;
+  let previousStatus = project.status;
+  let before = project.toJSON() as Record<string, unknown>;
+
+  await sequelize.transaction(async (tx: Transaction) => {
+    // The row lock makes two completion requests run one after the other: the second one finds it completed.
+    const locked = await Project.findOne({
+      where: { id: projectId, organizationId },
+      transaction: tx,
+      lock: tx.LOCK.UPDATE,
+    });
+    if (!locked) {
+      throw new Error('Project not found');
     }
-  }
-  const previousStatus = project.status;
-  const before = project.toJSON() as Record<string, unknown>;
-  await project.update({ ...rest, ...statusChanges, updatedBy: currentUserId });
+    project = locked;
+    previousStatus = locked.status;
+    before = locked.toJSON() as Record<string, unknown>;
+
+    const wasCompleted = locked.status === ProjectStatusEnum.COMPLETED;
+    if (status === ProjectStatusEnum.COMPLETED && wasCompleted && Object.keys(rest).length === 0) {
+      throw new Error(PROJECT_ALREADY_COMPLETED);
+    }
+
+    // A custom project status marked "completed" counts as completing too, so it is held to the same requirements.
+    const requestedStatus =
+      rest.statusId && rest.statusId !== locked.statusId
+        ? await ProjectStatus.findOne({ where: { id: rest.statusId, organizationId }, transaction: tx })
+        : null;
+    const completing =
+      !wasCompleted && (status === ProjectStatusEnum.COMPLETED || requestedStatus?.isCompleted === true);
+    if (completing) {
+      const blockers = await projectCompletionBlockers(organizationId, projectId, tx);
+      if (hasBlockers(blockers)) {
+        throw new ProjectCompletionBlockedError(blockers);
+      }
+    }
+
+    const statusChanges: Record<string, unknown> = {};
+    if (status !== undefined) {
+      statusChanges.status = status;
+      if (status === ProjectStatusEnum.ARCHIVED) {
+        statusChanges.archivedAt = new Date();
+        statusChanges.archivedBy = currentUserId;
+      } else if (locked.status === ProjectStatusEnum.ARCHIVED) {
+        statusChanges.archivedAt = null;
+        statusChanges.archivedBy = null;
+      }
+    }
+
+    if (status === ProjectStatusEnum.COMPLETED && !wasCompleted) {
+      statusChanges.actualCompletionDate = actualCompletionDate || new Date().toISOString().slice(0, 10);
+    } else if (status !== undefined && status !== ProjectStatusEnum.COMPLETED && status !== ProjectStatusEnum.ARCHIVED) {
+      // Reopening (or restoring): the project is no longer complete. Its tasks, their approvals and history are not
+      // touched; they simply become editable again.
+      statusChanges.actualCompletionDate = null;
+      const currentCustom = await ProjectStatus.findOne({
+        where: { id: locked.statusId, organizationId },
+        transaction: tx,
+      });
+      if (!rest.statusId && currentCustom?.isCompleted) {
+        const open = await ProjectStatus.findOne({
+          where: { organizationId, isCompleted: false, isArchived: false },
+          order: [['isDefault', 'DESC'], ['sortOrder', 'ASC']],
+          transaction: tx,
+        });
+        if (open) statusChanges.statusId = open.id;
+      }
+    } else if (actualCompletionDate !== undefined && wasCompleted) {
+      statusChanges.actualCompletionDate = actualCompletionDate;
+    }
+
+    await locked.update({ ...rest, ...statusChanges, updatedBy: currentUserId }, { transaction: tx });
+  });
 
   const base = { organizationId, userId: currentUserId, projectId: project.id, subject: project.name };
   if (status !== undefined && status !== previousStatus) {

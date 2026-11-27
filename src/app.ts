@@ -70,6 +70,9 @@ async function start(): Promise<void> {
     startReminderJob();
     const { startDesignDriveSyncJob } = await import('./jobs/design-drive-sync.job');
     startDesignDriveSyncJob();
+    // Does nothing unless DESIGN_RETENTION_CLEANUP_ENABLED is "true".
+    const { startDesignRetentionJob } = await import('./jobs/design-retention.job');
+    startDesignRetentionJob();
     const { startWorkzenLiveScreensJob } = await import('./jobs/workzen-live-screens.job');
     startWorkzenLiveScreensJob();
 

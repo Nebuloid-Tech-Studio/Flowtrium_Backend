@@ -19,6 +19,7 @@ import {
   workingDraft,
 } from './design-visibility';
 import { integratorsFor } from './design-submission.service';
+import { FILE_EXPIRED_MESSAGE, expiredFileDates, markExpiredFiles } from './design-expiry';
 import {
   isPrivateKey,
   privatePathOf,
@@ -147,6 +148,9 @@ function toDeliverableJson(deliverable: TaskDeliverable, access: DraftAccess): R
   };
 }
 
+const versionsShownIn = (design: Record<string, unknown>) =>
+  [design.latestVersion, design.lastSubmittedVersion] as Array<Record<string, unknown> | null>;
+
 async function loadDeliverable(
   organizationId: string,
   taskId: string,
@@ -248,10 +252,12 @@ export async function listDeliverables(
   });
   const integrators = await integratorsFor(organizationId, taskId);
 
-  return rows
+  const designs = rows
     .map((row) => ({ row, access: accessFor(ctx, integrators.get(row.id) ?? null) }))
     .filter(({ row, access }) => canSeeDeliverable(row, (row as any).versions ?? [], access))
     .map(({ row, access }) => toDeliverableJson(row, access));
+  await markExpiredFiles(organizationId, designs.flatMap(versionsShownIn));
+  return designs;
 }
 
 export async function getDeliverable(
@@ -268,7 +274,9 @@ export async function getDeliverable(
   }
 
   const { record, access } = await loadVisibleDeliverable(ctx, taskId, deliverableId);
-  return toDeliverableJson(record, access);
+  const design = toDeliverableJson(record, access);
+  await markExpiredFiles(organizationId, versionsShownIn(design));
+  return design;
 }
 
 export async function createDeliverable(
@@ -498,7 +506,7 @@ export async function listVersions(
   const isOwner = userRole === Role.OWNER;
   const canApproveStage = taskAuthorization.canApproveStage(ctx, 'manager');
   const inReviewRound = await isInReview(organizationId, ctx.task);
-  return rows
+  const versions: Array<Record<string, unknown>> = rows
     .filter((row) => canSeeVersion(row, access))
     .map((row) => {
       const canDecide = canDecideDesignVersion({
@@ -513,6 +521,8 @@ export async function listVersions(
       });
       return { ...(toVersionJson(row, taskId) as Record<string, unknown>), canDecide };
     });
+  await markExpiredFiles(organizationId, versions);
+  return versions;
 }
 
 export async function getVersion(
@@ -530,7 +540,9 @@ export async function getVersion(
   }
 
   const record = await loadVisibleVersion(ctx, taskId, deliverableId, versionId);
-  return toVersionJson(record, taskId) as Record<string, unknown>;
+  const version = toVersionJson(record, taskId) as Record<string, unknown>;
+  await markExpiredFiles(organizationId, [version]);
+  return version;
 }
 
 /**
@@ -1097,6 +1109,9 @@ export async function downloadVersion(
   }
 
   const record = await loadVisibleVersion(ctx, taskId, deliverableId, versionId);
+  if ((await expiredFileDates(organizationId, [record.id])).has(record.id)) {
+    throw new Error(FILE_EXPIRED_MESSAGE);
+  }
 
   const driveId = driveIdOf(record);
   if (driveId) {

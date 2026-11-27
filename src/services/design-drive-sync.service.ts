@@ -45,6 +45,9 @@ async function pendingFiles(
       WHERE v."storageKey" LIKE :prefix
         AND v."driveFileId" IS NULL
         AND v."approvalStatus" IS DISTINCT FROM 'DRAFT'
+        AND NOT EXISTS (
+          SELECT 1 FROM "design_file_expirations" e WHERE e."versionId" = v."id" AND e."status" = 'DELETED'
+        )
         ${organizationId ? 'AND v."organizationId" = :organizationId' : ''}
       GROUP BY v."organizationId", v."storageKey"
       ORDER BY random()

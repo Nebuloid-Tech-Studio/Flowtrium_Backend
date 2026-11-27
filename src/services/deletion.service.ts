@@ -80,6 +80,7 @@ export async function purgeOrganization(organizationId: string, actorEmail: stri
   // Tables from the licensing and support steps. A purge must not fail on a database where their migration has
   // not been applied yet, so each cleanup runs only when its table exists. Missing tables are skipped, never created.
   const optionalTables = [
+    'design_file_expirations',
     'support_ticket_messages',
     'support_tickets',
     'organization_upgrade_requests',
@@ -98,6 +99,9 @@ export async function purgeOrganization(organizationId: string, actorEmail: stri
   const statements = [
     'DELETE FROM "attendance_sessions" WHERE "organizationId" = :id',
     'DELETE FROM "device_agents" WHERE "organizationId" = :id',
+    ...(existingTables.has('design_file_expirations')
+      ? ['DELETE FROM "design_file_expirations" WHERE "organizationId" = :id']
+      : []),
     'DELETE FROM "deliverable_version_annotations" WHERE "organizationId" = :id',
     'DELETE FROM "task_deliverable_versions" WHERE "organizationId" = :id',
     'DELETE FROM "project_attachments" WHERE "organizationId" = :id',

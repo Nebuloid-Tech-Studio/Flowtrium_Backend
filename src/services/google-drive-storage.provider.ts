@@ -47,6 +47,27 @@ export class GoogleDriveStorageProvider implements StorageProvider {
     return created;
   }
 
+  /**
+   * Moves a file to the trash only if Drive shows the tag Flowtrium puts on its own uploads. Returns false, leaving the
+   * file alone, when there is no tag or the file cannot be seen (which is also how Drive answers for files this app did
+   * not create, so a missing file proves nothing). Other failures are thrown so the removal is retried.
+   */
+  async trashIfManaged(fileId: string): Promise<boolean> {
+    const drive = await googleDriveService.getAuthenticatedDriveClient(this.orgId);
+    let found;
+    try {
+      found = await drive.files.get({ fileId, fields: 'id,appProperties,trashed', supportsAllDrives: true });
+    } catch (err) {
+      if (extractDriveErrorStatus(err) === 404) return false;
+      throw err;
+    }
+    if (!found.data.appProperties?.[DRIVE_UPLOAD_KEY_PROPERTY]) return false;
+    if (!found.data.trashed) {
+      await drive.files.update({ fileId, requestBody: { trashed: true }, supportsAllDrives: true });
+    }
+    return true;
+  }
+
   async saveAndReturnKey(file: SaveFileInput): Promise<string | null> {
     let drive;
     try {

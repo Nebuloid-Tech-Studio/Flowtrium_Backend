@@ -1,5 +1,6 @@
 import { Response, NextFunction } from 'express';
 import * as projectService from '../services/project.service';
+import { PROJECT_ALREADY_COMPLETED, ProjectCompletionBlockedError } from '../services/project-completion';
 import { sendSuccess, sendError } from '../utils/response';
 import { AuthRequest } from '../types';
 
@@ -90,6 +91,14 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
     const project = await projectService.updateProject(req.user!.role, req.user!.userId, req.user!.orgId, req.params.id as string, req.body);
     sendSuccess(res, project, 'Project updated successfully');
   } catch (err) {
+    if (err instanceof ProjectCompletionBlockedError) {
+      res.status(409).json({ success: false, code: err.code, message: err.message, blockers: err.blockers });
+      return;
+    }
+    if (err instanceof Error && err.message === PROJECT_ALREADY_COMPLETED) {
+      sendError(res, err.message, 409);
+      return;
+    }
     if (err instanceof Error && err.message === 'Project not found') {
       sendError(res, err.message, 404);
       return;

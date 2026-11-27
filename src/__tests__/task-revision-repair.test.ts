@@ -7,6 +7,7 @@ jest.mock('../models/task-deliverable.model', () => ({ TaskDeliverable: { findOn
 jest.mock('../models/task-deliverable-version.model', () => ({ TaskDeliverableVersion: { findOne: jest.fn() } }));
 jest.mock('../models/task-comment.model', () => ({ TaskComment: { create: jest.fn() } }));
 jest.mock('../models/task-integration.model', () => ({ TaskIntegration: {} }));
+jest.mock('../models/design-file-expiration.model', () => ({ DesignFileExpiration: {} }));
 jest.mock('../models/user.model', () => ({ User: {} }));
 jest.mock('../services/task-activity.service', () => ({
   createActivityLog: jest.fn(),

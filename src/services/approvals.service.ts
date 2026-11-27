@@ -9,6 +9,7 @@ import { TaskDeliverableVersion } from '../models/task-deliverable-version.model
 import { DeliverableApprovalState, Role, TaskPriority, AttachmentType } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
 import { toVersionJson } from './task-deliverable.service';
+import { markExpiredFiles } from './design-expiry';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -361,6 +362,11 @@ export async function listApprovals(
     const start = (page - 1) * limit;
     paginatedItems = items.slice(start, start + limit);
   }
+
+  await markExpiredFiles(
+    organizationId,
+    items.map((item) => item.latestVersion as Record<string, unknown> | null),
+  );
 
   const { summary, statusCounts } = await computeInboxStats(
     organizationId,
