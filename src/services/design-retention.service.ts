@@ -51,14 +51,24 @@ export interface EligibleFile {
   versions: Array<{ id: string; reason: RetentionReason; since: Date }>;
 }
 
-export interface RetentionReport {
+/** What the rules allow to be removed, before anything is measured. */
+export interface RetentionPlan {
   retentionDays: number;
   eligible: EligibleFile[];
-  /** From the sizes recorded at upload. Drive files still have to pass the ownership check at cleanup time. */
-  reclaimableBytes: number;
-  reclaimableByKind: Record<StorageKind, number>;
   /** How many versions are kept, by the first reason that keeps them. */
   excluded: Partial<Record<FileExclusion, number>>;
+}
+
+export interface RetentionReport extends RetentionPlan {
+  /** Eligible files found on this server, with their sizes as measured on disk. */
+  confirmed: { files: number; bytes: number; privateBytes: number; localBytes: number };
+  /**
+   * Eligible by the rules but not checked with Google Drive: the report does not contact Drive. Some may carry no
+   * Flowtrium tag and would be left alone, so this is an estimate (from sizes recorded at upload), not reclaimable space.
+   */
+  driveUnverified: { files: number; estimatedBytes: number };
+  /** Eligible records whose file is not on this server. Nothing would be reclaimed for them. */
+  missingOnServer: number;
 }
 
 export interface RetentionOptions {
@@ -139,7 +149,7 @@ async function usedElsewhere(identities: string[], tx: Transaction): Promise<Set
   return used;
 }
 
-async function evaluate(options: RetentionOptions, tx: Transaction): Promise<RetentionReport> {
+async function evaluate(options: RetentionOptions, tx: Transaction): Promise<RetentionPlan> {
   const retentionDays = options.retentionDays ?? retentionDaysFrom(process.env.DESIGN_RETENTION_DAYS);
   const now = options.now ?? new Date();
 
@@ -226,24 +236,61 @@ async function evaluate(options: RetentionOptions, tx: Transaction): Promise<Ret
     return false;
   });
 
-  const reclaimableByKind: Record<StorageKind, number> = { PRIVATE: 0, LOCAL: 0, DRIVE: 0 };
-  for (const file of eligible) reclaimableByKind[file.kind] += file.fileSize;
+  return { retentionDays, eligible, excluded };
+}
 
-  return {
-    retentionDays,
-    eligible,
-    reclaimableBytes: eligible.reduce((sum, file) => sum + file.fileSize, 0),
-    reclaimableByKind,
-    excluded,
-  };
+/** Where a file kept on this server is. Refuses a stored key that would lead outside its storage folder. */
+function serverPathOf(file: EligibleFile): string {
+  if (file.kind === 'PRIVATE') return privatePathOf(file.identity);
+  const root = path.resolve(new LocalStorageProvider().rootDir);
+  const absolute = path.resolve(root, file.identity);
+  // Only inside the uploads folder, and never the private folder, whatever a stored key says.
+  if (!absolute.startsWith(root + path.sep) || absolute.startsWith(privateRoot() + path.sep)) {
+    throw new Error('The stored path is outside the uploads folder');
+  }
+  return absolute;
+}
+
+/** The size of the file on disk, or null when there is no such file. Only reads. */
+async function sizeOnServer(file: EligibleFile): Promise<number | null> {
+  try {
+    const stat = await fs.stat(serverPathOf(file));
+    return stat.isFile() ? stat.size : null;
+  } catch {
+    return null;
+  }
+}
+
+async function measure(plan: RetentionPlan): Promise<RetentionReport> {
+  const confirmed = { files: 0, bytes: 0, privateBytes: 0, localBytes: 0 };
+  const driveUnverified = { files: 0, estimatedBytes: 0 };
+  let missingOnServer = 0;
+  for (const file of plan.eligible) {
+    if (file.kind === 'DRIVE') {
+      driveUnverified.files += 1;
+      driveUnverified.estimatedBytes += file.fileSize;
+      continue;
+    }
+    const size = await sizeOnServer(file);
+    if (size === null) {
+      missingOnServer += 1;
+      continue;
+    }
+    confirmed.files += 1;
+    confirmed.bytes += size;
+    if (file.kind === 'PRIVATE') confirmed.privateBytes += size;
+    else confirmed.localBytes += size;
+  }
+  return { ...plan, confirmed, driveUnverified, missingOnServer };
 }
 
 /** What cleanup would remove and what it would keep. Changes nothing: the database transaction is read-only. */
 export async function retentionReport(options: RetentionOptions = {}): Promise<RetentionReport> {
-  return sequelize.transaction(async (tx: Transaction) => {
+  const plan = await sequelize.transaction(async (tx: Transaction) => {
     await sequelize.query('SET TRANSACTION READ ONLY', { transaction: tx });
     return evaluate(options, tx);
   });
+  return measure(plan);
 }
 
 type Removal = 'removed' | 'not-managed';
@@ -257,17 +304,7 @@ async function removeFile(file: EligibleFile): Promise<Removal> {
     return (await provider.trashIfManaged(file.identity)) ? 'removed' : 'not-managed';
   }
 
-  let absolute: string;
-  if (file.kind === 'PRIVATE') {
-    absolute = privatePathOf(file.identity);
-  } else {
-    const root = path.resolve(new LocalStorageProvider().rootDir);
-    absolute = path.resolve(root, file.identity);
-    // Only inside the uploads folder, and never the private folder, whatever a stored key says.
-    if (!absolute.startsWith(root + path.sep) || absolute.startsWith(privateRoot() + path.sep)) {
-      throw new Error('The stored path is outside the uploads folder');
-    }
-  }
+  const absolute = serverPathOf(file);
   try {
     await fs.unlink(absolute);
   } catch (err) {

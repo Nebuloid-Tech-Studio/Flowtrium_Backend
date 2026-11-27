@@ -27,6 +27,7 @@ import {
 import { STATUS_REVIEW_BLOCKED } from './task-status-rules';
 import { assertCompletionAllowed, assertStatusChangeAllowed, lockTaskForStatus } from './task-status-guard.service';
 import { tasksNeedingRevision } from './task-revision-state';
+import { lockOpenProject } from './project-lock';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -314,6 +315,7 @@ export async function createSubtask(
   }
 
   const created = await sequelize.transaction(async (tx: Transaction) => {
+    await lockOpenProject(organizationId, parent.projectId, tx);
     let sortOrder = data.sortOrder;
     if (sortOrder === undefined) {
       const max = (await Task.max('sortOrder', {
@@ -490,6 +492,7 @@ export async function updateSubtask(
     const finishing = data.progress !== undefined && data.progress >= 100 && (record.progress ?? 0) < 100;
     const statusTouched = data.completed !== undefined || data.statusId !== undefined || finishing;
     if (statusTouched) {
+      await lockOpenProject(organizationId, record.projectId, tx);
       const locked = await lockTaskForStatus(organizationId, record.id, tx);
       const current = await TaskStatus.findOne({ where: { id: locked.statusId, organizationId }, transaction: tx });
       let target: string | undefined;

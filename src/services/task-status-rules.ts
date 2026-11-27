@@ -11,6 +11,8 @@ export const COMPLETE_NEEDS_APPROVAL =
 export const COMPLETE_NEEDS_DESIGN_APPROVAL =
   'This has designs that need approval. Submit it for review; it is completed when it is approved.';
 export const REOPEN_REQUIRED = 'This was completed through review. Only the Owner can reopen it, using "Reopen Task".';
+export const PROJECT_COMPLETED_LOCKED =
+  'This project is completed. Reopen the project before adding or reopening its tasks.';
 
 export const STATUS_RULE_MESSAGES = [
   STATUS_REVIEW_BLOCKED,
@@ -18,6 +20,7 @@ export const STATUS_RULE_MESSAGES = [
   COMPLETE_NEEDS_APPROVAL,
   COMPLETE_NEEDS_DESIGN_APPROVAL,
   REOPEN_REQUIRED,
+  PROJECT_COMPLETED_LOCKED,
 ];
 
 export type ReviewPhase = 'none' | 'in_review' | 'revision' | 'completed';

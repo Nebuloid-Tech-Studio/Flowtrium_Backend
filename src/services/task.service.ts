@@ -26,6 +26,7 @@ import { destroyTasksWithDependents, removeStoredFiles } from './task-deletion.s
 import { STATUS_REVIEW_BLOCKED } from './task-status-rules';
 import { assertCompletionAllowed, assertStatusChangeAllowed, lockTaskForStatus } from './task-status-guard.service';
 import { tasksNeedingRevision } from './task-revision-state';
+import { lockOpenProject } from './project-lock';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -512,6 +513,7 @@ export async function createTask(
   }
 
   const created = await sequelize.transaction(async (t: Transaction) => {
+    await lockOpenProject(organizationId, projectId, t);
     const task = await Task.create(
       {
         organizationId,
@@ -622,6 +624,7 @@ export async function updateTask(
     const statusRequested = data.statusId !== undefined && data.statusId !== task.statusId;
     const finishing = data.progress !== undefined && data.progress >= 100 && task.progress < 100;
     if (statusRequested || finishing) {
+      await lockOpenProject(organizationId, task.projectId, t);
       const locked = await lockTaskForStatus(organizationId, task.id, t);
       if (locked.statusId !== task.statusId) {
         throw new Error('The task changed while you were deciding. Reload and try again.');

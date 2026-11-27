@@ -26,6 +26,8 @@ router.get('/create', requirePermission('CREATE_PROJECTS', AccessLevel.CREATE_UP
 router.post('/', requirePermission('CREATE_PROJECTS', AccessLevel.CREATE_UPDATE), createProjectValidation, validate, projectController.create);
 // Viewing is decided per project in the service: staff see the projects they are on or hold tasks in.
 router.get('/', projectController.list);
+// The page's cards, counted across every project the viewer may open. Declared before "/:id".
+router.get('/summary', projectController.summary);
 router.get('/:id', projectIdParam, validate, projectController.getById);
 router.patch('/:id', requirePermission('EDIT_PROJECTS', AccessLevel.CREATE_UPDATE), [...projectIdParam, ...updateProjectValidation], validate, projectController.update);
 router.delete('/:id', requirePermission('DELETE_PROJECTS', AccessLevel.FULL), projectIdParam, validate, projectController.remove);

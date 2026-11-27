@@ -1,5 +1,6 @@
 import { Response, NextFunction } from 'express';
 import * as projectService from '../services/project.service';
+import { projectSummary } from '../services/project-summary.service';
 import { PROJECT_ALREADY_COMPLETED, ProjectCompletionBlockedError } from '../services/project-completion';
 import { sendSuccess, sendError } from '../utils/response';
 import { AuthRequest } from '../types';
@@ -64,6 +65,15 @@ export async function list(req: AuthRequest, res: Response, next: NextFunction):
       order: order as 'ASC' | 'DESC' | undefined,
     });
     sendSuccess(res, result, 'Projects fetched successfully');
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function summary(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const counts = await projectSummary(req.user!.role, req.user!.userId, req.user!.orgId, projectService.staffProjectIds);
+    sendSuccess(res, counts, 'Project summary fetched successfully');
   } catch (err) {
     next(err);
   }

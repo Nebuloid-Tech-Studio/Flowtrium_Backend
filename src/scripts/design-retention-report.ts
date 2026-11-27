@@ -20,13 +20,21 @@ async function main(): Promise<void> {
     });
 
     console.log(`Design file retention, dry run (period: ${report.retentionDays} days)`);
-    console.log(`Eligible files: ${report.eligible.length}`);
-    console.log(`Estimated reclaimable storage: ${megabytes(report.reclaimableBytes)}`);
-    console.log(`  private storage: ${megabytes(report.reclaimableByKind.PRIVATE)}`);
-    console.log(`  local uploads:   ${megabytes(report.reclaimableByKind.LOCAL)}`);
+    console.log(`Eligible by the retention rules: ${report.eligible.length} file(s)`);
     console.log(
-      `  Google Drive:    ${megabytes(report.reclaimableByKind.DRIVE)} (only files Drive shows as uploaded and tagged by Flowtrium would be removed; not checked here)`,
+      `Confirmed reclaimable on this server: ${megabytes(report.confirmed.bytes)} in ${report.confirmed.files} file(s), measured on disk`,
     );
+    console.log(`  private storage: ${megabytes(report.confirmed.privateBytes)}`);
+    console.log(`  local uploads:   ${megabytes(report.confirmed.localBytes)}`);
+    console.log(
+      `Google Drive, NOT confirmed: ${report.driveUnverified.files} file(s), about ${megabytes(report.driveUnverified.estimatedBytes)} by recorded size`,
+    );
+    console.log(
+      '  Drive was not contacted. Only files it shows with Flowtrium\'s upload tag would be removed; untagged ones are kept.',
+    );
+    if (report.missingOnServer > 0) {
+      console.log(`Eligible records with no file on this server (nothing to reclaim): ${report.missingOnServer}`);
+    }
     console.log('Kept, by reason (design versions):');
     for (const [reason, count] of Object.entries(report.excluded).sort()) console.log(`  ${reason}: ${count}`);
 
@@ -36,7 +44,8 @@ async function main(): Promise<void> {
           [
             `org=${file.organizationId}`,
             `kind=${file.kind}`,
-            `size=${file.fileSize}`,
+            file.kind === 'DRIVE' ? 'drive=unverified' : 'server',
+            `recordedSize=${file.fileSize}`,
             `versions=${file.versions.map((v) => `${v.id}:${v.reason}:${v.since.toISOString().slice(0, 10)}`).join(',')}`,
           ].join(' | '),
         );

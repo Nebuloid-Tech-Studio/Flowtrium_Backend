@@ -1176,10 +1176,27 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(listed).toContain(d.versionId);
       expect(listed).not.toContain(approved);
       expect(report.retentionDays).toBe(30);
-      expect(report.reclaimableBytes).toBeGreaterThan(0);
+      expect(report.confirmed.files).toBe(1);
+      expect(report.confirmed.bytes).toBe(fs.statSync(store.privatePathOf(rejectedKey)).size);
+      expect(report.confirmed.privateBytes).toBe(report.confirmed.bytes);
+      expect(report.driveUnverified).toEqual({ files: 0, estimatedBytes: 0 });
+      expect(report.missingOnServer).toBe(0);
+      expect(report).not.toHaveProperty('reclaimableBytes');
       expect(report.excluded.APPROVED).toBeGreaterThan(0);
       expect(await Expiration.count()).toBe(0);
       expect(fs.existsSync(store.privatePathOf(rejectedKey))).toBe(true);
+    });
+
+    it('does not call space reclaimable when the file is not on the server', async () => {
+      const file = store.privatePathOf(rejectedKey);
+      fs.renameSync(file, `${file}.aside`);
+      try {
+        const report = await retention.retentionReport({ organizationId: orgA });
+        expect(report.confirmed).toEqual({ files: 0, bytes: 0, privateBytes: 0, localBytes: 0 });
+        expect(report.missingOnServer).toBe(1);
+      } finally {
+        fs.renameSync(`${file}.aside`, file);
+      }
     });
 
     it('does not delete anything while cleanup is disabled, which is the default', async () => {
@@ -1307,6 +1324,254 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     });
   });
 
+  describe('a completed project takes no new or reopened work', () => {
+    const complete = (projectToComplete: string) =>
+      api('owner', 'PATCH', `/api/projects/${projectToComplete}`, { status: 'COMPLETED' });
+    const createTask = (inProject: string) =>
+      api('manager', 'POST', `/api/projects/${inProject}/tasks`, { title: 'Late arrival', deadline: '2030-01-01' });
+    const openTasks = (inProject: string) =>
+      M.Task.count({ where: { projectId: inProject, statusId: Object.values(statusIds).filter((s) => s !== statusIds.Completed) } });
+
+    /**
+     * Holds the lock a completion holds, starts an operation, and completes the project only once that operation is
+     * waiting. This is the exact interleaving that used to let work slip in.
+     */
+    async function duringCompletion(projectToComplete: string, operation: () => Promise<unknown>) {
+      const tx = await db.transaction();
+      await M.Project.findOne({ where: { id: projectToComplete }, transaction: tx, lock: tx.LOCK.UPDATE });
+      let finished = false;
+      const outcome = operation().then(
+        () => 'saved',
+        (err: Error) => err.message,
+      );
+      void outcome.then(() => (finished = true));
+      await settle();
+      const waited = !finished;
+      await M.Project.update({ status: 'COMPLETED' }, { where: { id: projectToComplete }, transaction: tx });
+      await tx.commit();
+      return { waited, outcome: await outcome };
+    }
+
+    async function projectWithFinishedWork() {
+      const id = await newProject('Finished work');
+      const parentId = await newTask('employee', 'Done parent', id);
+      const subId = (await subtasks.createSubtask(...actor('employee'), parentId, { title: 'Done sub' })).id;
+      await subtasks.updateSubtask(...actor('employee'), parentId, subId, { completed: true });
+      await taskService.updateTask(...actor('owner'), parentId, { statusId: statusIds.Completed });
+      return { id, parentId, subId };
+    }
+
+    const REFUSED = 'This project is completed. Reopen the project before adding or reopening its tasks.';
+
+    it('makes a task creation wait for the completion, then refuses it', async () => {
+      const id = await newProject('Task race');
+      const result = await duringCompletion(id, () =>
+        taskService.createTask(...actor('manager'), id, { title: 'Slipping in', deadline: '2030-01-01' }),
+      );
+      expect(result).toEqual({ waited: true, outcome: REFUSED });
+      expect(await M.Task.count({ where: { projectId: id } })).toBe(0);
+    });
+
+    it('does the same for a new subtask', async () => {
+      const { id, parentId } = await projectWithFinishedWork();
+      const result = await duringCompletion(id, () =>
+        subtasks.createSubtask(...actor('employee'), parentId, { title: 'Slipping in' }),
+      );
+      expect(result).toEqual({ waited: true, outcome: REFUSED });
+      expect(await M.Task.count({ where: { parentTaskId: parentId } })).toBe(1);
+    });
+
+    it('does the same for work being reopened, keeping its completed history', async () => {
+      const first = await projectWithFinishedWork();
+      const reopened = await duringCompletion(first.id, () =>
+        reviews.rejectTask(...actor('owner'), first.parentId, 'Reopen'),
+      );
+      expect(reopened).toEqual({ waited: true, outcome: REFUSED });
+      expect(await statusOf(first.parentId)).toBe(statusIds.Completed);
+
+      const second = await projectWithFinishedWork();
+      const unticked = await duringCompletion(second.id, () =>
+        subtasks.updateSubtask(...actor('owner'), second.parentId, second.subId, { completed: false }),
+      );
+      expect(unticked).toEqual({ waited: true, outcome: REFUSED });
+      expect(await statusOf(second.subId)).toBe(statusIds.Completed);
+
+      const third = await projectWithFinishedWork();
+      const edited = await duringCompletion(third.id, () =>
+        taskService.updateTask(...actor('owner'), third.parentId, { statusId: statusIds['In Progress'] }),
+      );
+      expect(edited).toEqual({ waited: true, outcome: REFUSED });
+      expect(await statusOf(third.parentId)).toBe(statusIds.Completed);
+    });
+
+    it('never ends with a completed project holding open work, however the two requests race', async () => {
+      for (let round = 0; round < 8; round++) {
+        const id = await newProject(`Free race ${round}`);
+        const [completion, creation] = await Promise.all([complete(id), createTask(id)]);
+        const done = (await M.Project.findByPk(id))!.status === 'COMPLETED';
+        if (done) {
+          expect(await openTasks(id)).toBe(0);
+          expect(creation.status).not.toBe(201);
+        } else {
+          expect(creation.status).toBe(201);
+          expect(completion.status).toBe(409);
+        }
+      }
+    });
+
+    it('accepts new work again only after an explicit reopen, and never by moving a task in', async () => {
+      const id = await newProject('Closed');
+      expect((await complete(id)).status).toBe(200);
+      expect((await createTask(id)).status).toBe(403);
+
+      const elsewhere = await newTask('employee', 'Elsewhere');
+      const moved = await api('owner', 'PATCH', `/api/tasks/${elsewhere}`, { projectId: id });
+      expect(moved.status).toBeGreaterThanOrEqual(400);
+      expect((await M.Task.findByPk(elsewhere))!.projectId).toBe(projectId);
+
+      expect((await api('owner', 'PATCH', `/api/projects/${id}`, { status: 'ACTIVE' })).status).toBe(200);
+      expect((await createTask(id)).status).toBe(201);
+    });
+  });
+
+  describe('project summary cards', () => {
+    const summaryOf = async (who: Who | 'otherOwner') => {
+      const res = await api(who, 'GET', '/api/projects/summary');
+      expect(res.status).toBe(200);
+      return res.body.data;
+    };
+    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+
+    it('counts every project the viewer may open, not one page, and only that organization', async () => {
+      const ownerBefore = await summaryOf('owner');
+      const { createDefaultTaskStatuses } = await import('../services/task-status.service');
+      const theirs = Object.fromEntries(
+        (await createDefaultTaskStatuses(orgB, ids.otherOwner)).map((s) => [s.name, s.id]),
+      );
+      const projectStatus = await M.ProjectStatus.create({
+        organizationId: orgB,
+        name: 'Active',
+        color: '#000000',
+        sortOrder: 1,
+        isDefault: true,
+        createdBy: ids.otherOwner,
+      });
+      const make = async (extra: Record<string, unknown> = {}) =>
+        (
+          await M.Project.create({
+            organizationId: orgB,
+            projectCode: `PRJ-${crypto.randomBytes(4).toString('hex')}`,
+            name: 'B project',
+            statusId: projectStatus.id,
+            status: 'ACTIVE',
+            ownerId: ids.otherOwner,
+            managerId: ids.otherOwner,
+            createdBy: ids.otherOwner,
+            ...extra,
+          })
+        ).id as string;
+
+      for (let i = 0; i < 10; i++) await make(); // more than one page of the list
+      const open = await make({ deadline: day(-3) });
+      await make({ status: 'DELAYED' });
+      await make({ status: 'ON_HOLD', deadline: day(3) });
+      await make({ endDate: day(5) });
+      const completed = await make({ status: 'COMPLETED', deadline: day(-3) });
+      await make({ deadline: day(-3), archivedAt: new Date() });
+
+      const work = async (inProject: string, statusName: string) =>
+        (
+          await M.Task.create({
+            organizationId: orgB,
+            projectId: inProject,
+            title: 'B task',
+            statusId: theirs[statusName],
+            createdBy: ids.otherOwner,
+            taskType: TaskType.TASK,
+            priority: 'MEDIUM',
+            progress: 0,
+          })
+        ).id as string;
+      const design = (taskId: string, approvalStatus: DeliverableApprovalState | null) =>
+        M.Deliverable.create({
+          organizationId: orgB,
+          taskId,
+          name: 'B design',
+          requiresApproval: true,
+          approvalStatus,
+          latestVersionNumber: approvalStatus ? 1 : null,
+          createdBy: ids.otherOwner,
+        });
+
+      await work(open, 'Under Review');
+      // A pending design on a task under review is part of that one review.
+      await design(await work(open, 'Under Review'), DeliverableApprovalState.PENDING_APPROVAL);
+      await design(await work(open, 'Assigned'), DeliverableApprovalState.PENDING_APPROVAL);
+      await design(await work(open, 'Assigned'), null); // only a draft: nothing was submitted
+      await work(completed, 'Under Review'); // nobody can decide it there
+
+      expect(await summaryOf('otherOwner')).toEqual({
+        activeProjects: 12,
+        delayedProjects: 2,
+        upcomingDeadlines: 2,
+        pendingApprovals: 3,
+      });
+      expect(await summaryOf('owner')).toEqual(ownerBefore);
+    });
+
+    it('follows role permissions', async () => {
+      expect(await summaryOf('outsider')).toEqual({
+        activeProjects: 0,
+        delayedProjects: 0,
+        upcomingDeadlines: 0,
+        pendingApprovals: 0,
+      });
+
+      const managerBefore = await summaryOf('manager');
+      const ownerBefore = await summaryOf('owner');
+      const ownerRun = await newProject('Owner only', ids.owner);
+      await M.Project.update({ deadline: day(-2) }, { where: { id: ownerRun } });
+      expect((await summaryOf('manager')).delayedProjects).toBe(managerBefore.delayedProjects);
+      expect((await summaryOf('owner')).delayedProjects).toBe(ownerBefore.delayedProjects + 1);
+
+      // A project member counts the top-level review they may open, not someone else's subtask.
+      const shared = await newProject('Shared');
+      await M.ProjectMember.create({ organizationId: orgA, projectId: shared, userId: ids.colleague, roleInProject: 'MEMBER' });
+      const colleagueBefore = (await summaryOf('colleague')).pendingApprovals;
+      const parentId = await newTask('employee', 'Shared parent', shared);
+      const subId = (
+        await subtasks.createSubtask(...actor('employee'), parentId, { title: 'Private sub', assigneeId: ids.recipient })
+      ).id;
+      await submit('recipient', subId);
+      expect((await summaryOf('colleague')).pendingApprovals).toBe(colleagueBefore);
+      await submit('employee', parentId);
+      expect((await summaryOf('colleague')).pendingApprovals).toBe(colleagueBefore + 1);
+    });
+
+    it('changes with project, task and approval actions', async () => {
+      const before = await summaryOf('owner');
+      const id = await newProject('Counted');
+      await M.Project.update({ deadline: day(-1) }, { where: { id } });
+      const taskId = await newTask('employee', 'Counted task', id);
+      expect(await summaryOf('owner')).toMatchObject({
+        activeProjects: before.activeProjects + 1,
+        delayedProjects: before.delayedProjects + 1,
+        pendingApprovals: before.pendingApprovals,
+      });
+
+      await submit('employee', taskId);
+      expect((await summaryOf('owner')).pendingApprovals).toBe(before.pendingApprovals + 1);
+      await reviews.approveTask(...actor('owner'), taskId);
+      expect((await summaryOf('owner')).pendingApprovals).toBe(before.pendingApprovals);
+
+      expect((await api('owner', 'PATCH', `/api/projects/${id}`, { status: 'COMPLETED' })).status).toBe(200);
+      expect(await summaryOf('owner')).toMatchObject({
+        activeProjects: before.activeProjects,
+        delayedProjects: before.delayedProjects,
+      });
+    });
+  });
+
   // Last: it removes the earlier designs so that only its own are waiting for Drive.
   describe('with Google Drive connected', () => {
     const drive = {
@@ -1387,6 +1652,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       jest.spyOn(googleDrive, 'resolveTaskUploadFolder').mockResolvedValue('task-folder');
       jest.spyOn(googleDrive, 'ensureFlowtriumRootFolder').mockResolvedValue('root-folder');
 
+      // Review comments point at versions, so they go first.
+      const { DeliverableVersionAnnotation } = await import('../models/task-deliverable-annotation.model');
+      await DeliverableVersionAnnotation.destroy({ where: { organizationId: orgA } });
       await M.Version.destroy({ where: { organizationId: orgA } });
       await M.Deliverable.destroy({ where: { organizationId: orgA } });
       const { OrganizationIntegration } = await import('../models/organization-integration.model');
@@ -1554,6 +1822,15 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       const untagged = await legacy('untagged', 'untaggedfile');
       const invisible = await legacy('invisible', 'invisiblefile');
       await age([d.versionId, second.id]);
+
+      // The dry run does not contact Drive, so even with Drive unreachable it reports, and confirms nothing there.
+      drive.mode = 'down';
+      const dryRun = await retention.retentionReport({ organizationId: orgA });
+      expect(dryRun.eligible).toHaveLength(3);
+      expect(dryRun.driveUnverified.files).toBe(3);
+      expect(dryRun.confirmed).toEqual({ files: 0, bytes: 0, privateBytes: 0, localBytes: 0 });
+      expect(drive.files.some((f) => f.trashed)).toBe(false);
+      drive.mode = 'ok';
 
       process.env.DESIGN_RETENTION_CLEANUP_ENABLED = 'true';
       try {

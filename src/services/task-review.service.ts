@@ -26,6 +26,7 @@ import { getRequiredDeliverableApprovalState } from './task-deliverable.service'
 import { publishDrafts } from './design-submission.service';
 import { syncPendingDesigns } from './design-drive-sync.service';
 import { isRevisionState } from './task-revision-state';
+import { lockOpenProject } from './project-lock';
 import { DeliverableApprovalGateError } from '../utils/task-service-error';
 import { driveIdOf, getStorageProvider } from './storage.service';
 import { notifyReviewRequested, notifyTaskDecision } from './task-notifications.service';
@@ -781,6 +782,7 @@ export async function rejectTask(
   const oldStatusName = currentStatus?.name || null;
 
   await sequelize.transaction(async (tx: Transaction) => {
+    await lockOpenProject(organizationId, task.projectId, tx);
     const locked = await lockTask(organizationId, taskId, tx);
     if (locked.statusId !== oldStatusId) {
       throw new Error(TASK_CHANGED_DURING_DECISION);
