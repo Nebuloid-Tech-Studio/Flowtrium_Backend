@@ -1,0 +1,120 @@
+      52 | }
+      53 |
+      54 | function getOAuth2Client(): OAuth2Client {
+
+      at logGoogleApiError (src/services/google-drive.service.ts:51:11)
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:725:22)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:814:5)
+
+    console.error
+      [GoogleChat] auto_join context: {"orgId":"org-1","userId":1,"email":"employee@example.com","existingMemberUserId":2,"spaceId":"SPACE-1"}
+
+      724 |     const details = extractGaxiosDetails(err);
+      725 |     logGoogleApiError('[GoogleChat] auto_join membership_create failed', err);
+    > 726 |     console.error(
+          |             ^
+      727 |       `[GoogleChat] auto_join context: ${JSON.stringify({
+      728 |         orgId,
+      729 |         userId,
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:726:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:814:5)
+
+    console.error
+      [GoogleChat] auto_join skipped: {"orgId":"org-1","userId":1,"email":"employee@example.com","spaceId":"SPACE-1","reason":"Organization Google Chat space exists, but no connected organization member is available to add this user"}
+
+      712 |       reason: 'Organization Google Chat space exists, but no connected organization member is available to add this user',
+      713 |     };
+    > 714 |     console.error(
+          |             ^
+      715 |       `[GoogleChat] auto_join skipped: ${JSON.stringify(details)}`,
+      716 |     );
+      717 |     return { status: 'no_member_available', reason: details.reason };
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:714:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:917:5)
+
+FAIL src/__tests__/workzen-live-contract.test.ts (86.841 s)
+  ● error mapping to safe frontend responses › HTTP 429 VIEWER_LINK_TOO_MANY_PENDING becomes RATE_LIMITED (429)
+
+    thrown: "Exceeded timeout of 5000 ms for a test.
+    Add a timeout value to this test to increase the timeout, if this is a long-running test. See https://jestjs.io/docs/api#testname-fn-timeout."
+
+      at _getError (node_modules/jest-circus/build/jestAdapterInit.js:1985:12)
+          at Array.map (<anonymous>)
+
+    Cause:
+        thrown: "Exceeded timeout of 5000 ms for a test.
+        Add a timeout value to this test to increase the timeout, if this is a long-running test. See https://jestjs.io/docs/api#testname-fn-timeout."
+
+          314 |   ];
+          315 |
+        > 316 |   it.each(table)('HTTP %i %s becomes %s (%i)', async (httpStatus, workzenCode, liveCode, liveStatus) => {
+              |                 ^
+          317 |     // A fresh response for every attempt: reads retry transient statuses (429), and a body can be read only once.
+          318 |     // Retry-After: 0 exercises all retries with real timers, leaving Response.json's asynchronous body reads alone.
+          319 |     global.fetch = jest.fn(async () => json(
+
+          at eachBind (node_modules/jest-each/build/index.js:54:13)
+          at src/__tests__/workzen-live-contract.test.ts:316:17
+          at Object.<anonymous> (src/__tests__/workzen-live-contract.test.ts:286:1)
+
+PASS src/__tests__/google-calendar.test.ts (130.9 s)
+PASS src/__tests__/workzen-adapter-contract.test.ts
+PASS src/__tests__/subtask-assignment.test.ts
+PASS src/__tests__/task-revision-repair.test.ts
+PASS src/__tests__/task-design-rejection.test.ts
+PASS src/__tests__/verification-guard.test.ts
+PASS src/__tests__/subtask-approval.test.ts
+PASS src/__tests__/design-approval-rights.test.ts
+PASS src/__tests__/design-retention-rules.test.ts
+PASS src/__tests__/workzen-foundation.test.ts
+PASS src/__tests__/oauth-state.test.ts
+(node:2272) [JEST-01] DeprecationWarning: 'matchers' property was accessed on [Object] after it was soft deleted
+  Jest deletes objects that were set on the global scope between test files to reduce memory leaks.
+  Currently it only "soft" deletes them and emits this warning if those objects were accessed after their deletion.
+  In future versions of Jest, this behavior will change to "on", which will likely fail tests.
+  You can change the behavior in your test configuration now to reduce memory usage.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+PASS src/__tests__/workzen-webhook.test.ts
+PASS src/__tests__/workzen-attendance.test.ts
+PASS src/__tests__/organization-chat-space.test.ts
+PASS src/__tests__/workzen-matching.test.ts
+PASS src/__tests__/crypto.test.ts
+PASS src/__tests__/task-status-rules.test.ts
+PASS src/__tests__/attendance.test.ts
+PASS src/__tests__/project-summary-rules.test.ts
+A worker process has failed to exit gracefully and has been force exited. This is likely caused by tests leaking due to improper teardown. Try running with --detectOpenHandles to find leaks. Active timers can also cause this, ensure that .unref() was called on them.
+
+Summary of all failing tests
+FAIL src/__tests__/workzen-live-contract.test.ts (86.841 s)
+  ● error mapping to safe frontend responses › HTTP 429 VIEWER_LINK_TOO_MANY_PENDING becomes RATE_LIMITED (429)
+
+    thrown: "Exceeded timeout of 5000 ms for a test.
+    Add a timeout value to this test to increase the timeout, if this is a long-running test. See https://jestjs.io/docs/api#testname-fn-timeout."
+
+      at _getError (node_modules/jest-circus/build/jestAdapterInit.js:1985:12)
+          at Array.map (<anonymous>)
+
+    Cause:
+        thrown: "Exceeded timeout of 5000 ms for a test.
+        Add a timeout value to this test to increase the timeout, if this is a long-running test. See https://jestjs.io/docs/api#testname-fn-timeout."
+
+          314 |   ];
+          315 |
+        > 316 |   it.each(table)('HTTP %i %s becomes %s (%i)', async (httpStatus, workzenCode, liveCode, liveStatus) => {
+              |                 ^
+          317 |     // A fresh response for every attempt: reads retry transient statuses (429), and a body can be read only once.
+          318 |     // Retry-After: 0 exercises all retries with real timers, leaving Response.json's asynchronous body reads alone.
+          319 |     global.fetch = jest.fn(async () => json(
+
+          at eachBind (node_modules/jest-each/build/index.js:54:13)
+          at src/__tests__/workzen-live-contract.test.ts:316:17
+          at Object.<anonymous> (src/__tests__/workzen-live-contract.test.ts:286:1)
+
+
+Test Suites: 1 failed, 5 skipped, 21 passed, 22 of 27 total
+Tests:       1 failed, 173 skipped, 489 passed, 663 total
+Snapshots:   0 total
+Time:        470.069 s
+Ran all test suites.
