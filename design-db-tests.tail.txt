@@ -1,0 +1,120 @@
+      ✓ stays out of Approvals, File & Assets, file search and counts (38 ms)
+      ✓ writes no history entry and sends no notification (621 ms)
+      ✓ cannot take comments, which would reveal it (14 ms)
+      ✓ does not become visible to someone who takes the task over (219 ms)
+      ✓ can be replaced, keeping one draft, and removed by its author (46 ms)
+      ✓ lets the Owner see a draft the Owner uploaded, and nobody else (34 ms)
+    submission
+      ✓ publishes the drafts and moves the task into review together, telling reviewers once (763 ms)
+      ✓ freezes designs during the review (101 ms)
+      ✓ refuses someone else while the assignee has unsubmitted designs, changing nothing (39 ms)
+      ✓ accepts exactly one of two simultaneous submissions (681 ms)
+      ✓ never leaves a draft behind when an upload races the submission (232 ms)
+    decisions, revision and resubmission
+      ✓ offers decisions to reviewers only, once submitted (27 ms)
+      ✓ keeps the task in review until the round is decided, then returns it (42 ms)
+      ✓ keeps v2 private while reviewers still see the rejected v1 and its feedback (77 ms)
+      ✓ refuses a decision before resubmission (8 ms)
+      ✓ publishes v2 on resubmission and leaves the unchanged approval alone (59 ms)
+      ✓ still needs every required design and the task approval to complete (71 ms)
+    records written before this change
+      ✓ stay visible to reviewers as they were, and are not turned into drafts (9 ms)
+      ✓ cannot be decided outside a review round (21 ms)
+      ✓ become decidable when the task is submitted, without their records changing (46 ms)
+    delegated subtasks
+      ✓ keeps the recipient draft private from the delegator, who reviews it once submitted (235 ms)
+      ✓ does not let another project member move a delegated subtask to themselves (36 ms)
+    what an employee may do through the API
+      ✓ cannot create or delete projects (15 ms)
+      ✓ cannot create, assign or reassign top-level tasks (42 ms)
+      ✓ cannot create tasks even where an old record still names them as project manager (15 ms)
+      ✓ cannot change their own role or permissions (13 ms)
+      ✓ still lets the project manager create a task (38 ms)
+      ✓ still lets an employee delegate a subtask of their own task (30 ms)
+    organization isolation
+      ✓ shows another organization nothing, even with the right ids (80 ms)
+    what an export contains
+      ✓ leaves every unsubmitted draft out of the organization export, records and files alike (39 ms)
+      ✓ gives a person their own drafts in their personal export, and nobody else theirs (31 ms)
+    completing a subtask cannot skip approval
+      ✓ is refused at every stage until the review approves it (793 ms)
+      ✓ still lets a subtask with no review requirement be ticked and unticked (81 ms)
+      ✓ holds a parent task to its design approvals too, whoever completes it (46 ms)
+    review status integrity
+      ✓ does not let anyone, the Owner included, edit a task out of review (110 ms)
+      ✓ keeps a subtask in review when a saved form or an unticked box arrives (63 ms)
+      ✓ can decide a task that is under review without a submission record (62 ms)
+    every view agrees that returned work needs revision
+      ✓ flags it in task lists, subtask lists and the detail page, until it is resubmitted (377 ms)
+    completing and reopening a project
+      ✓ is refused while a task, a subtask or an approval is outstanding, and says which (15 ms)
+      ✓ cannot be bypassed with a custom completed status or a completion date (24 ms)
+      ✓ is refused to employees, to a manager of another project and to another organization (19 ms)
+      ✓ succeeds once everything is done, and the list shows it (110 ms)
+      ✓ says a completed project is already completed (10 ms)
+      ✓ is reopened by an authorized person without touching tasks or approvals (26 ms)
+      ✓ records one completion when two requests arrive together (34 ms)
+    the asset library
+      ✓ lists approved and no-approval designs and attachments, keeping same-named designs apart (7 ms)
+      ✓ counts the same files on every screen (41 ms)
+      ✓ keeps rejected and pending designs out of search (9 ms)
+      ✓ keeps the approved version until a replacement is approved (135 ms)
+      ✓ leaves the review history complete (16 ms)
+      ✓ shows another organization nothing (3 ms)
+    file retention
+      ✓ keeps everything on a task under review, and anything newer than the period (42 ms)
+      ✓ reports the superseded rejected file in a dry run that changes nothing (7 ms)
+      ✓ does not call space reclaimable when the file is not on the server (8 ms)
+      ✓ does not delete anything while cleanup is disabled, which is the default (7 ms)
+      ✓ protects a file that another design or an attachment also uses (22 ms)
+      ✓ reports nothing for another organization (3 ms)
+      ✓ records a failed removal without calling the file expired, then succeeds on retry (47 ms)
+      ✓ keeps the version, feedback, comments and history, and says the file expired (48 ms)
+      ✓ removes a legacy local upload only inside the uploads folder (19 ms)
+    a completed project takes no new or reopened work
+      ✓ makes a task creation wait for the completion, then refuses it (606 ms)
+      ✓ does the same for a new subtask (645 ms)
+      ✓ does the same for work being reopened, keeping its completed history (1957 ms)
+      ✓ never ends with a completed project holding open work, however the two requests race (218 ms)
+      ✓ accepts new work again only after an explicit reopen, and never by moving a task in (72 ms)
+    project summary cards
+      ✓ counts every project the viewer may open, not one page, and only that organization (52 ms)
+      ✓ follows role permissions (135 ms)
+      ✓ changes with project, task and approval actions (131 ms)
+    project tabs, task creation choices and closed projects
+      ✓ closes the custom completed status loophole for tasks, subtasks and the lock (69 ms)
+      ✓ reopens such a project into an open status, keeping its work (62 ms)
+      ✓ takes no new tasks or subtasks while archived, and says so (34 ms)
+      ✓ still answers Forbidden to anyone without the right, whether the project is open or closed (81 ms)
+      ✓ offers only open projects the person may create tasks in (62 ms)
+      ✓ says why there is nothing to offer (13 ms)
+      ✓ splits the list into tabs whose totals match the counts, across pages and roles (230 ms)
+    workflow notifications
+      ✓ tells only the new assignee about an assignment, once (4224 ms)
+      ✓ tells both sides of a reassignment, and combines other changes into one notice (3038 ms)
+      ✓ sends one notice for two identical comments arriving together, and another for a different one (1221 ms)
+      ✓ sends a reply to the people who already commented (623 ms)
+      ✓ never reaches someone who cannot open the subtask, even when they are mentioned (1228 ms)
+      ✓ stays inside the organization whatever a caller asks for (607 ms)
+      ✓ sends nothing when the change is rolled back (1233 ms)
+      ✓ sends each reviewer one notice per round, naming no files, and says when it is a resubmission (3245 ms)
+      ✓ tells the right people about a project being created, changed, completed, reopened and deleted (6061 ms)
+      ✓ tells the people on a deleted task, without linking to it (1225 ms)
+      ✓ reminds once per stage, even when two runs overlap, and not about ineligible work (31 ms)
+      ✓ keeps unread counts and read state per person, and drops links to what can no longer be opened (1249 ms)
+    the task list tabs
+      ✓ counts every matching task, keeps completed ones out of overdue, and filters returned work (107 ms)
+    with Google Drive connected
+      ✓ sends nothing to Drive while a design is a draft (681 ms)
+      ✓ keeps the submission and the file when Drive fails, then copies it once on retry (696 ms)
+      ✓ reuses an upload whose answer was lost instead of copying it again (666 ms)
+      ✓ copies a file once when two retries run together (664 ms)
+      ✓ keeps a revised version out of Drive until it is resubmitted (1927 ms)
+      ✓ trashes only Drive files Flowtrium can prove it uploaded, and retries a failure (1435 ms)
+      ✓ deletes the private file of a replaced or removed draft, and of a deleted task (74 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       101 passed, 101 total
+Snapshots:   0 total
+Time:        46.957 s
+Ran all test suites matching src/__tests__/design-workflow.db.test.ts.
