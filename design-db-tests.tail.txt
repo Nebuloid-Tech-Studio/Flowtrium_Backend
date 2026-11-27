@@ -1,0 +1,120 @@
+
+      at src/services/design-retention.service.ts:401:17
+      at node_modules/sequelize/src/sequelize.js:1197:18
+      at Object.runRetentionCleanup (src/services/design-retention.service.ts:334:5)
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:2026:24)
+
+PASS src/__tests__/design-workflow.db.test.ts (21.754 s)
+  private design drafts, explicit submission and review rounds (PostgreSQL)
+    a draft is private to its author
+      ✓ shows the author a Draft, with no public file address (14 ms)
+      ✓ hides it from the owner in every design route (86 ms)
+      ✓ hides it from the manager in every design route (65 ms)
+      ✓ hides it from a project colleague (7 ms)
+      ✓ refuses direct API calls for its file and for decisions (154 ms)
+      ✓ is not served as a static upload (6 ms)
+      ✓ stays out of Approvals, File & Assets, file search and counts (39 ms)
+      ✓ writes no history entry and sends no notification (621 ms)
+      ✓ cannot take comments, which would reveal it (13 ms)
+      ✓ does not become visible to someone who takes the task over (13 ms)
+      ✓ can be replaced, keeping one draft, and removed by its author (33 ms)
+      ✓ lets the Owner see a draft the Owner uploaded, and nobody else (41 ms)
+    submission
+      ✓ publishes the drafts and moves the task into review together, telling reviewers once (745 ms)
+      ✓ freezes designs during the review (87 ms)
+      ✓ refuses someone else while the assignee has unsubmitted designs, changing nothing (48 ms)
+      ✓ accepts exactly one of two simultaneous submissions (669 ms)
+      ✓ never leaves a draft behind when an upload races the submission (211 ms)
+    decisions, revision and resubmission
+      ✓ offers decisions to reviewers only, once submitted (23 ms)
+      ✓ keeps the task in review until the round is decided, then returns it (42 ms)
+      ✓ keeps v2 private while reviewers still see the rejected v1 and its feedback (74 ms)
+      ✓ refuses a decision before resubmission (7 ms)
+      ✓ publishes v2 on resubmission and leaves the unchanged approval alone (40 ms)
+      ✓ still needs every required design and the task approval to complete (74 ms)
+    records written before this change
+      ✓ stay visible to reviewers as they were, and are not turned into drafts (11 ms)
+      ✓ cannot be decided outside a review round (17 ms)
+      ✓ become decidable when the task is submitted, without their records changing (39 ms)
+    delegated subtasks
+      ✓ keeps the recipient draft private from the delegator, who reviews it once submitted (217 ms)
+      ✓ does not let another project member move a delegated subtask to themselves (34 ms)
+    what an employee may do through the API
+      ✓ cannot create or delete projects (14 ms)
+      ✓ cannot create, assign or reassign top-level tasks (52 ms)
+      ✓ cannot create tasks even where an old record still names them as project manager (17 ms)
+      ✓ cannot change their own role or permissions (12 ms)
+      ✓ still lets the project manager create a task (27 ms)
+      ✓ still lets an employee delegate a subtask of their own task (30 ms)
+    organization isolation
+      ✓ shows another organization nothing, even with the right ids (80 ms)
+    what an export contains
+      ✓ leaves every unsubmitted draft out of the organization export, records and files alike (41 ms)
+      ✓ gives a person their own drafts in their personal export, and nobody else theirs (31 ms)
+    completing a subtask cannot skip approval
+      ✓ is refused at every stage until the review approves it (782 ms)
+      ✓ still lets a subtask with no review requirement be ticked and unticked (55 ms)
+      ✓ holds a parent task to its design approvals too, whoever completes it (45 ms)
+    review status integrity
+      ✓ does not let anyone, the Owner included, edit a task out of review (86 ms)
+      ✓ keeps a subtask in review when a saved form or an unticked box arrives (71 ms)
+      ✓ can decide a task that is under review without a submission record (47 ms)
+    every view agrees that returned work needs revision
+      ✓ flags it in task lists, subtask lists and the detail page, until it is resubmitted (299 ms)
+    completing and reopening a project
+      ✓ is refused while a task, a subtask or an approval is outstanding, and says which (13 ms)
+      ✓ cannot be bypassed with a custom completed status or a completion date (24 ms)
+      ✓ is refused to employees, to a manager of another project and to another organization (22 ms)
+      ✓ succeeds once everything is done, and the list shows it (84 ms)
+      ✓ says a completed project is already completed (11 ms)
+      ✓ is reopened by an authorized person without touching tasks or approvals (22 ms)
+      ✓ records one completion when two requests arrive together (41 ms)
+    the asset library
+      ✓ lists approved and no-approval designs and attachments, keeping same-named designs apart (7 ms)
+      ✓ counts the same files on every screen (35 ms)
+      ✓ keeps rejected and pending designs out of search (5 ms)
+      ✓ keeps the approved version until a replacement is approved (129 ms)
+      ✓ leaves the review history complete (17 ms)
+      ✓ shows another organization nothing (4 ms)
+    file retention
+      ✓ keeps everything on a task under review, and anything newer than the period (45 ms)
+      ✓ reports the superseded rejected file in a dry run that changes nothing (7 ms)
+      ✓ does not call space reclaimable when the file is not on the server (5 ms)
+      ✓ does not delete anything while cleanup is disabled, which is the default (8 ms)
+      ✓ protects a file that another design or an attachment also uses (16 ms)
+      ✓ reports nothing for another organization (3 ms)
+      ✓ records a failed removal without calling the file expired, then succeeds on retry (43 ms)
+      ✓ keeps the version, feedback, comments and history, and says the file expired (50 ms)
+      ✓ removes a legacy local upload only inside the uploads folder (16 ms)
+    a completed project takes no new or reopened work
+      ✓ makes a task creation wait for the completion, then refuses it (608 ms)
+      ✓ does the same for a new subtask (639 ms)
+      ✓ does the same for work being reopened, keeping its completed history (1910 ms)
+      ✓ never ends with a completed project holding open work, however the two requests race (219 ms)
+      ✓ accepts new work again only after an explicit reopen, and never by moving a task in (58 ms)
+    project summary cards
+      ✓ counts every project the viewer may open, not one page, and only that organization (50 ms)
+      ✓ follows role permissions (118 ms)
+      ✓ changes with project, task and approval actions (85 ms)
+    project tabs, task creation choices and closed projects
+      ✓ closes the custom completed status loophole for tasks, subtasks and the lock (67 ms)
+      ✓ reopens such a project into an open status, keeping its work (54 ms)
+      ✓ takes no new tasks or subtasks while archived, and says so (30 ms)
+      ✓ still answers Forbidden to anyone without the right, whether the project is open or closed (82 ms)
+      ✓ offers only open projects the person may create tasks in (67 ms)
+      ✓ says why there is nothing to offer (17 ms)
+      ✓ splits the list into tabs whose totals match the counts, across pages and roles (219 ms)
+    with Google Drive connected
+      ✓ sends nothing to Drive while a design is a draft (657 ms)
+      ✓ keeps the submission and the file when Drive fails, then copies it once on retry (685 ms)
+      ✓ reuses an upload whose answer was lost instead of copying it again (653 ms)
+      ✓ copies a file once when two retries run together (653 ms)
+      ✓ keeps a revised version out of Drive until it is resubmitted (1918 ms)
+      ✓ trashes only Drive files Flowtrium can prove it uploaded, and retries a failure (1398 ms)
+      ✓ deletes the private file of a replaced or removed draft, and of a deleted task (89 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       88 passed, 88 total
+Snapshots:   0 total
+Time:        21.945 s
+Ran all test suites matching src/__tests__/design-workflow.db.test.ts.
