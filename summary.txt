@@ -1,0 +1,12 @@
+job=database status=success sha=2e74c5476e2ddf5a2b59c545334b97ea1ec7bff7 run=46417998648.1
+=== design-db-tests.log
+Test Suites: 1 passed, 1 total
+Tests:       161 passed, 161 total
+Snapshots:   0 total
+Time:        79.381 s
+=== live-db-tests.log
+Test Suites: 1 passed, 1 total
+Tests:       60 passed, 60 total
+Snapshots:   0 total
+Time:        36.148 s
+=== migration.log
