@@ -7,7 +7,7 @@ import express from 'express';
 import { Server } from 'http';
 import { PassThrough, Readable } from 'stream';
 import zlib from 'zlib';
-import { Sequelize } from 'sequelize';
+import { Op, Sequelize } from 'sequelize';
 import { DeliverableApprovalState, ProjectStatus as ProjectStatusEnum, Role as AppRole, TaskType } from '../types';
 
 // Opt-in: needs DESIGN_WORKFLOW_DB_TESTS=1 and a LOCAL PostgreSQL server. It creates and removes an isolated database
@@ -1796,14 +1796,18 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       await taskService.updateTask(...actor('owner'), taskId, { assigneeId: ids.colleague });
       expect(await types('colleague', taskId)).toEqual(['TASK_ASSIGNED']);
       const removed = (await inbox('employee', { type: 'TASK_UPDATED' })).filter((n: any) =>
-        n.title.includes('Handed over'),
+        n.message.includes('Handed over'),
       );
-      expect(removed.map((n: any) => n.title)).toEqual(['You are no longer assigned to "Handed over"']);
+      expect(removed.map((n: any) => n.title)).toEqual(['Assignment Removed']);
+      expect(removed[0].message).toContain('owner Test removed your assignment to the task "Handed over"');
 
       await taskService.updateTask(...actor('owner'), taskId, { deadline: '2030-02-02', priority: 'HIGH' });
       const changed = await inbox('colleague', { taskId, type: 'TASK_UPDATED' });
       expect(changed).toHaveLength(1);
-      expect(changed[0].message).toBe('Deadline: 2030-02-02. Priority: High');
+      expect(changed[0].title).toBe('Task Updated');
+      expect(changed[0].message).toBe(
+        'owner Test changed the deadline for "Handed over" from 1 January 2030 to 2 February 2030. The priority changed from Medium to High.',
+      );
       expect(await inbox('owner', { taskId })).toEqual([]);
     });
 
@@ -1847,9 +1851,16 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         recipients: [ids.otherOwner, ids.outsider],
         type: 'TASK_UPDATED',
         title: 'Cross boundary',
+        message: 'Must not arrive.',
         taskId,
       });
-      await notify({ organizationId: orgB, recipients: [ids.employee], type: 'TASK_UPDATED', title: 'Wrong org' });
+      await notify({
+        organizationId: orgB,
+        recipients: [ids.employee],
+        type: 'TASK_UPDATED',
+        title: 'Wrong org',
+        message: 'Must not arrive.',
+      });
       await settle();
       expect(await M.Notification.count({ where: { title: ['Cross boundary', 'Wrong org'] } })).toBe(0);
     });
@@ -1913,10 +1924,16 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       await upload('employee', taskId, first.id, 'secret-gamma.png');
       await submit('employee', taskId);
       const again = await inbox('owner', { taskId, type: 'REVIEW_REQUESTED' });
-      expect(again.map((n: any) => n.title)).toContain('"Two designs" was resubmitted for your review');
+      expect(again.map((n: any) => n.title)).toContain('Resubmitted for Review');
+      expect(again.map((n: any) => n.message).join(' ')).toContain('employee Test resubmitted "Two designs"');
 
       const all = await M.Notification.findAll({ where: { taskId } });
-      for (const notice of all) expect(`${notice.title} ${notice.message}`).not.toContain('secret-');
+      // No notice names a file. Only a decision names its design, which by then has been submitted.
+      for (const notice of all) {
+        const wording = `${notice.title} ${notice.message}`;
+        expect(wording).not.toContain('.png');
+        if (notice.type !== 'DESIGN_DECISION') expect(wording).not.toContain('secret-');
+      }
 
       // A design notification opens that design's review page.
       const { listNotifications } = await import('../services/notification.service');
@@ -1938,7 +1955,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         managerId: ids.manager,
       });
       const about = async (who: Who) => (await inbox(who, { projectId: created.id })).map((n: any) => n.title);
-      expect(await about('manager')).toEqual(['You are the manager of the new project "Announced"']);
+      expect(await about('manager')).toEqual(['Project Assigned']);
       expect(await about('owner')).toEqual([]);
       await M.ProjectMember.create({ organizationId: orgA, projectId: created.id, userId: ids.colleague, roleInProject: 'MEMBER' });
 
@@ -1946,33 +1963,33 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         projects.updateProject(AppRole.OWNER, ids.owner, orgA, created.id, body);
       await change({ deadline: '2030-03-03', priority: 'HIGH' });
       const changed = await inbox('colleague', { projectId: created.id });
-      expect(changed.map((n: any) => n.title)).toEqual(['The project "Announced" was updated']);
-      expect(changed[0].message).toContain('Deadline changed to 2030-03-03');
-      expect(changed[0].message).toContain('Priority changed to High');
+      expect(changed.map((n: any) => n.title)).toEqual(['Project Updated']);
+      expect(changed[0].message).toContain('owner Test set the deadline of the "Announced" project to 3 March 2030.');
+      expect(changed[0].message).toContain('The priority changed from Medium to High.');
 
       for (const status of ['COMPLETED', 'ACTIVE', 'ARCHIVED', 'ACTIVE'] as const) {
         await change({ status });
         await settle();
       }
       expect((await about('colleague')).slice(1)).toEqual(
-        ['completed', 'reopened', 'archived', 'restored'].map((event) => `The project "Announced" was ${event}`),
+        ['Completed', 'Reopened', 'Archived', 'Restored'].map((event) => `Project ${event}`),
       );
       expect(await about('outsider')).toEqual([]);
 
       await projects.deleteProject(AppRole.OWNER, ids.owner, orgA, created.id);
-      const gone = await inbox('colleague', { title: 'A project you were part of was deleted' });
+      const gone = await inbox('colleague', { title: 'Project Deleted' });
       expect(gone).toHaveLength(1);
-      expect(gone[0].projectId).toBeNull();
-      expect(await M.Notification.count({ where: { title: 'The project "Announced" was deleted' } })).toBe(0);
+      expect(gone[0]).toMatchObject({ projectId: null, message: 'A project you were part of was deleted.' });
     });
 
     it('tells the people on a deleted task, without linking to it', async () => {
       const taskId = await assignedByManager('Short lived');
       await settle();
       await taskService.deleteTask(...actor('owner'), taskId);
-      const rows = await inbox('employee', { title: 'The task "Short lived" was deleted' });
-      expect(rows).toHaveLength(1);
-      expect(rows[0].taskId).toBeNull();
+      const rows = await inbox('employee', { title: 'Task Deleted' });
+      const about = rows.filter((n: any) => n.message.includes('"Short lived"'));
+      expect(about).toHaveLength(1);
+      expect(about[0].taskId).toBeNull();
     });
 
     it('reminds once per stage, even when two runs overlap, and not about ineligible work', async () => {
@@ -2090,7 +2107,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       const taskId = await newTask('employee', 'Falcon brief', id);
       await comments.addComment(...actor('owner'), taskId, '@colleague Test the codename is Falcon');
       const [mention] = await sent('colleague', { taskId, type: 'MENTION' });
-      expect((await byId('colleague', mention.id))!.title).toContain('Falcon brief');
+      expect((await byId('colleague', mention.id))!.message).toBe(
+        'owner Test mentioned you in a comment on "Falcon brief": "@colleague Test the codename is Falcon"',
+      );
 
       await members.removeProjectMember(orgA, id, ids.colleague, actorOwner());
       await settle();
@@ -2116,8 +2135,14 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       for (const secret of ['Falcon', id, taskId]) expect(everything).not.toContain(secret);
 
       // They are told, in words that name nothing, because nothing of the project is theirs any more.
-      const removal = (await shown('colleague')).find((n) => n.title === 'You were removed from a project');
-      expect(removal).toMatchObject({ projectId: null, taskId: null, message: null, available: true });
+      const removal = (await shown('colleague')).find((n) => n.title === 'Removed from Project');
+      expect(removal).toMatchObject({
+        projectId: null,
+        taskId: null,
+        actorName: null,
+        message: 'You were removed from a project.',
+        available: true,
+      });
     });
 
     it('names the project to someone removed who still holds work in it', async () => {
@@ -2126,7 +2151,8 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       await newTask('colleague', 'Still theirs', id);
       await members.removeProjectMember(orgA, id, ids.colleague, actorOwner());
       const [notice] = await sent('colleague', { projectId: id });
-      expect(notice.title).toBe('You were removed from the project "Kept involvement"');
+      expect(notice.title).toBe('Removed from Project');
+      expect(notice.message).toBe('owner Test removed you from the "Kept involvement" project.');
       expect(await byId('colleague', notice.id)).toMatchObject({ projectId: id, available: true });
     });
 
@@ -2139,6 +2165,8 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         title: 'The project "Old secret" was deleted',
       });
       expect(await byId('colleague', row.id)).toMatchObject({ title: GENERIC, actorName: null, available: false });
+      // Written by hand without a message, which the service no longer does.
+      await row.destroy();
     });
 
     it('applies a removed View Tasks permission when sending and when reading', async () => {
@@ -2206,7 +2234,8 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
 
       const [forManager] = await sent('manager', { taskId, type: 'DESIGN_DECISION' });
       const [forAssignee] = await sent('employee', { taskId, type: 'DESIGN_DECISION' });
-      expect(forAssignee.title).toBe('A design on "Reviewed design" was approved');
+      expect(forAssignee.title).toBe('Design Approved');
+      expect(forAssignee.message).toBe('owner Test approved the design "manager-made" on "Reviewed design".');
       expect(await byId('manager', forManager.id)).toMatchObject({ taskId, deliverableId: d.id });
       expect(await byId('employee', forAssignee.id)).toMatchObject({ taskId, deliverableId: null });
 
@@ -2237,7 +2266,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         return { parentId, subId: sub.id as string, d };
       }
       const copies = (who: Who, taskId: string) =>
-        sent(who, { taskId, type: 'TASK_UPDATED' }).then((rows) => rows.filter((n: any) => /copied/.test(n.title)));
+        sent(who, { taskId, type: 'TASK_UPDATED' }).then((rows) => rows.filter((n: any) => /copied/i.test(n.title)));
 
       // Copied by the parent's assignee: only the designer is left to tell, and cannot open the parent.
       const first = await approvedSubtaskDesign('Copy');
@@ -2255,10 +2284,76 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(await copies('employee', second.parentId)).toHaveLength(1);
       expect(await copies('recipient', second.subId)).toHaveLength(1);
       const all = await M.Notification.findAll({ where: { taskId: [second.parentId, second.subId] } });
-      for (const notice of all.filter((n: any) => /copied/.test(n.title))) {
+      for (const notice of all.filter((n: any) => /copied/i.test(n.title))) {
         expect(`${notice.title} ${notice.message}`).not.toContain('-hidden');
       }
       expect(await copies('manager', second.parentId)).toEqual([]);
+    });
+  });
+
+  describe('notification messages', () => {
+    const rowsFor = async (who: Who, where: Record<string, unknown>) => {
+      await settle();
+      const rows = await M.Notification.findAll({ where: { userId: ids[who], ...where } });
+      return rows.map((row: any) => row.toJSON());
+    };
+    const listFor = async (who: Who) => {
+      const res = await api(who, 'GET', '/api/notifications?limit=50');
+      expect(res.status).toBe(200);
+      return res.body.data.notifications as any[];
+    };
+
+    it('stores every notification with a message that reads as one', async () => {
+      await settle();
+      // Everything the earlier scenarios produced.
+      const rows = (await M.Notification.findAll({ where: { organizationId: orgA } })).map((row: any) => row.toJSON());
+      expect(await M.Notification.count({ where: { organizationId: orgA, message: { [Op.is]: null } } })).toBe(0);
+      expect(rows.length).toBeGreaterThan(20);
+      for (const row of rows) {
+        expect(row.title.trim()).not.toBe('');
+        expect((row.message ?? '').trim()).not.toBe('');
+        expect(row.message).not.toBe(row.title);
+        expect(row.message).not.toMatch(/undefined|\bnull\b|NaN|\[object/);
+        expect(row.message).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+      }
+    });
+
+    it("names a subtask's parent only while the reader may open it", async () => {
+      const parentId = await newTask('employee', 'Guarded parent');
+      const sub = await subtasks.createSubtask(...actor('employee'), parentId, {
+        title: 'Open sub',
+        assigneeId: ids.recipient,
+      });
+      const [assigned] = await rowsFor('recipient', { taskId: sub.id, type: 'TASK_ASSIGNED' });
+      expect(assigned.title).toBe('Subtask Assigned');
+      expect(assigned.message).toContain('employee Test assigned you the subtask "Open sub" under "Guarded parent"');
+      const shownNow = (await listFor('recipient')).find((n) => n.id === assigned.id);
+      expect(shownNow.message).toBe(assigned.message);
+
+      // Off the project team they keep the subtask but lose the parent.
+      await M.ProjectMember.destroy({ where: { projectId, userId: ids.recipient } });
+      const shownLater = (await listFor('recipient')).find((n) => n.id === assigned.id);
+      expect(shownLater).toMatchObject({ available: true, taskId: sub.id });
+      expect(shownLater.message).not.toContain('Guarded parent');
+      expect(shownLater.message.trim()).not.toBe('');
+    });
+
+    it('gives an older record without a message a fallback, without rewriting it', async () => {
+      const taskId = await newTask('employee', 'Older record');
+      const row = await M.Notification.create({
+        organizationId: orgA,
+        userId: ids.employee,
+        actorId: ids.owner,
+        type: 'COMMENT_ADDED',
+        title: 'owner Test commented on "Older record"',
+        message: '   ',
+        taskId,
+        projectId,
+      });
+      const item = (await listFor('employee')).find((n) => n.id === row.id);
+      expect(item).toMatchObject({ title: row.title, message: 'There is a new comment on a task you follow.' });
+      expect((await M.Notification.findByPk(row.id))!.message).toBe('   ');
+      await row.destroy();
     });
   });
 

@@ -987,8 +987,9 @@ export async function updateTask(
   const reassigned = data.assigneeId !== undefined && data.assigneeId !== previousAssigneeId;
   const newAssigneeId = reassigned ? data.assigneeId ?? null : null;
   if (newAssigneeId !== null) {
-    void notifyTaskAssigned(organizationId, updated.id, newAssigneeId, userId);
-    void addAssigneeToTeam(organizationId, updated.projectId, newAssigneeId, userId);
+    void addAssigneeToTeam(organizationId, updated.projectId, newAssigneeId, userId).finally(() =>
+      notifyTaskAssigned(organizationId, updated.id, newAssigneeId, userId),
+    );
   }
   if (reassigned && previousAssigneeId) {
     void notifyAssignmentRemoved(organizationId, updated.id, previousAssigneeId, userId);

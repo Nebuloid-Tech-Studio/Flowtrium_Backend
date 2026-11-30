@@ -6,7 +6,8 @@ import { ProjectDeletionRequest, DeletionRequestStatus } from '../models/project
 import { Role as RoleEnum } from '../types';
 import { notify } from './notification.service';
 import { accessChecker } from './notification-access';
-import { SAFE_NOTICES } from './notification-redaction';
+import { compose, safeNotice } from './notification-messages';
+import { actorName } from './notification-actor';
 import { recordActivity } from './activity-event.service';
 
 /**
@@ -25,6 +26,16 @@ export const CO_MANAGER_PERMISSION_KEYS = [
 ] as const;
 
 export type CoManagerPermissionKey = (typeof CO_MANAGER_PERMISSION_KEYS)[number];
+
+/** What each permission is called in a notification. */
+const PERMISSION_NAMES: Record<CoManagerPermissionKey, string> = {
+  canCreateTasks: 'creating tasks',
+  canEditTasks: 'editing tasks',
+  canSubmitWork: 'submitting work',
+  canApproveWork: 'approving work',
+  canAddEmployees: 'adding employees',
+  canManageSubtasks: 'managing subtasks',
+};
 export type CoManagerPermissions = Record<CoManagerPermissionKey, boolean>;
 
 export interface CoManagerActor {
@@ -188,14 +199,16 @@ export async function addCoManager(
   const perms = pickPermissions(permissions);
   await ProjectCoManager.create({ organizationId, projectId, userId, grantedBy: actor.userId, ...perms });
 
-  void notify({
-    organizationId,
-    recipients: [userId],
-    actorId: actor.userId,
-    type: 'PROJECT_UPDATED',
-    title: `You are now a co-manager of "${project.name}"`,
-    projectId,
-  });
+  void actorName(organizationId, actor.userId).then((name) =>
+    notify({
+      organizationId,
+      recipients: [userId],
+      actorId: actor.userId,
+      type: 'PROJECT_UPDATED',
+      ...compose.coManagerAdded({ actor: name, project: project.name }),
+      projectId,
+    }),
+  );
   void recordActivity({
     organizationId,
     userId: actor.userId,
@@ -226,14 +239,21 @@ export async function updateCoManager(
 
   const changed = CO_MANAGER_PERMISSION_KEYS.filter((key) => before[key] !== perms[key]);
   if (changed.length > 0) {
-    void notify({
-      organizationId,
-      recipients: [userId],
-      actorId: actor.userId,
-      type: 'PROJECT_UPDATED',
-      title: `Your co-manager permissions on "${project.name}" changed`,
-      projectId,
-    });
+    void actorName(organizationId, actor.userId).then((name) =>
+      notify({
+        organizationId,
+        recipients: [userId],
+        actorId: actor.userId,
+        type: 'PROJECT_UPDATED',
+        ...compose.coManagerChanged({
+          actor: name,
+          project: project.name,
+          turnedOn: changed.filter((key) => perms[key]).map((key) => PERMISSION_NAMES[key]),
+          turnedOff: changed.filter((key) => !perms[key]).map((key) => PERMISSION_NAMES[key]),
+        }),
+        projectId,
+      }),
+    );
     void recordActivity({
       organizationId,
       userId: actor.userId,
@@ -287,8 +307,11 @@ async function notifyRemovedCoManager(
       actorId,
       type: 'PROJECT_UPDATED',
       ...(access.readable
-        ? { title: `You were removed as co-manager of "${project.name}"`, projectId: project.id }
-        : { title: SAFE_NOTICES.coManagerRemoved }),
+        ? {
+            ...compose.coManagerRemoved({ actor: await actorName(organizationId, actorId), project: project.name }),
+            projectId: project.id,
+          }
+        : safeNotice('coManagerRemoved')),
     });
   } catch (err) {
     console.error('Failed to send notification:', err);
@@ -320,8 +343,7 @@ export async function requestProjectDeletion(organizationId: string, projectId: 
     recipients: await ownerIds(organizationId),
     actorId: actor.userId,
     type: 'PROJECT_UPDATED',
-    title: `Deletion of "${project.name}" was requested`,
-    message: 'The project manager is waiting for your decision.',
+    ...compose.deletionRequested({ actor: await actorName(organizationId, actor.userId), project: project.name }),
     projectId,
   });
   void recordActivity({
@@ -383,7 +405,10 @@ export async function decideDeletionRequest(
       recipients: [project?.managerId ?? request.requestedBy],
       actorId: actor.userId,
       type: 'PROJECT_UPDATED',
-      title: `The Owner rejected deleting "${request.projectName}"`,
+      ...compose.deletionRejected({
+        actor: await actorName(organizationId, actor.userId),
+        project: request.projectName,
+      }),
       projectId: request.projectId,
     });
   }

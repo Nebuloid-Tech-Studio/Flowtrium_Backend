@@ -1,7 +1,7 @@
 // What a person is shown of a notification once they can no longer open what it is about.
 
+import { SAFE_NOTICES } from '../services/notification-messages';
 import {
-  SAFE_NOTICES,
   UNAVAILABLE_TITLE,
   presentNotice,
   type FullNotice,
@@ -60,15 +60,23 @@ describe('a notification with no reference to check', () => {
   const bare = { ...full, taskId: null, parentTaskId: null, projectId: null, deliverableId: null };
 
   it('keeps a safe deletion or removal wording, and nothing else', () => {
-    for (const title of Object.values(SAFE_NOTICES)) {
-      expect(presentNotice({ ...bare, type: 'PROJECT_UPDATED', title }, open)).toMatchObject({
-        type: 'PROJECT_UPDATED',
-        title,
-        message: null,
-        actorName: null,
-        available: true,
-      });
+    for (const { title, message, earlierTitle } of Object.values(SAFE_NOTICES)) {
+      // As stored now, and as stored before these notices had a message.
+      for (const stored of [{ title, message }, { title: earlierTitle, message: null }]) {
+        expect(presentNotice({ ...bare, type: 'PROJECT_UPDATED', ...stored }, open)).toMatchObject({
+          type: 'PROJECT_UPDATED',
+          title,
+          message,
+          actorName: null,
+          available: true,
+        });
+      }
     }
+  });
+
+  it('does not let a safe title carry any other message', () => {
+    const forged = { ...bare, title: SAFE_NOTICES.taskDeleted.title, message: 'Asha deleted "Secret launch"' };
+    expect(presentNotice(forged, open)).toMatchObject({ title: UNAVAILABLE_TITLE, message: null, available: false });
   });
 
   it('withholds any other wording, such as an older notice naming what was deleted', () => {

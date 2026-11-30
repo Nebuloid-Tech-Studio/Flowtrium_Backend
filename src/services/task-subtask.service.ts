@@ -384,8 +384,11 @@ export async function createSubtask(
 
   // Told only once the subtask is saved. Giving it to yourself sends nothing (notify skips the actor).
   if (data.assigneeId) {
-    void notifySubtaskAssigned(organizationId, created.id, data.assigneeId, userId);
-    void addAssigneeToTeam(organizationId, parent.projectId, data.assigneeId, userId);
+    // They join the team first: whether the notification may name the parent depends on it.
+    const assigneeId = data.assigneeId;
+    void addAssigneeToTeam(organizationId, parent.projectId, assigneeId, userId).finally(() =>
+      notifySubtaskAssigned(organizationId, created.id, assigneeId, userId),
+    );
   }
   return created;
 }
@@ -581,8 +584,10 @@ export async function updateSubtask(
 
   // Told only when the assignee actually changed. Unrelated edits send nothing.
   if (assignment.notifyUserId !== null) {
-    void notifySubtaskAssigned(organizationId, record.id, assignment.notifyUserId, userId);
-    void addAssigneeToTeam(organizationId, ctx.task!.projectId, assignment.notifyUserId, userId);
+    const assigneeId = assignment.notifyUserId;
+    void addAssigneeToTeam(organizationId, ctx.task!.projectId, assigneeId, userId).finally(() =>
+      notifySubtaskAssigned(organizationId, record.id, assigneeId, userId),
+    );
   }
   if (assignment.releaseUserId !== null) {
     void notifyAssignmentRemoved(organizationId, record.id, assignment.releaseUserId, userId);

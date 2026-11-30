@@ -1,6 +1,6 @@
 // The task list's counts, and when a deadline reminder is due.
 
-import { dateIn, reminderStage, reminderText } from '../services/deadline-reminder-rules';
+import { dateIn, reminderKey, reminderStage, reminderText } from '../services/deadline-reminder-rules';
 import { REVISION_KEY, countTasks, finishedLate, type CountedTask } from '../services/task-list-rules';
 
 const TODAY = '2026-11-27';
@@ -77,7 +77,10 @@ describe('deadline reminder stages', () => {
       reminderText('Brief', '2026-11-29', 'DUE_SOON').message,
     ];
     expect(new Set(messages).size).toBe(4);
-    // A renamed task does not remind again: the message holds no title.
-    expect(reminderText('Renamed', '2026-11-28', 'DUE_SOON').message).toBe(messages[0]);
+    // A renamed task does not remind again: the key read from the message does not depend on the title.
+    expect(reminderKey(reminderText('Renamed', '2026-11-28', 'DUE_SOON').message)).toBe(reminderKey(messages[0]));
+    expect(new Set(messages.map(reminderKey)).size).toBe(4);
+    // A reminder stored in the earlier wording counts as the same one.
+    expect(reminderKey('Deadline 2026-11-28: due within 24 hours')).toBe(reminderKey(messages[0]));
   });
 });

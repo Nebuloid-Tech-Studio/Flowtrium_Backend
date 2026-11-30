@@ -854,6 +854,7 @@ async function applyDecision(
     throw new Error('Forbidden');
   }
 
+  let designName: string | null = null;
   const saved = await sequelize.transaction(async (tx: Transaction) => {
     // Task first, then design: the same lock order as uploads and submission. Concurrent decisions run one at a time.
     const task = await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
@@ -885,6 +886,7 @@ async function applyDecision(
     }
 
     assertDecisionAllowed(deliverable, version);
+    designName = deliverable.name;
 
     // Submitted designs are decided only while the task is in a review round.
     if (!(await isInReview(organizationId, task))) {
@@ -930,7 +932,7 @@ async function applyDecision(
   });
 
   // Told only once the decision is saved.
-  void notifyDesignDecision(organizationId, taskId, userId, saved.uploadedBy, nextStatus, comment);
+  void notifyDesignDecision(organizationId, taskId, userId, saved.uploadedBy, nextStatus, comment, designName);
   const loaded = await loadVersion(organizationId, deliverableId, saved.id);
   return toVersionJson(loaded, taskId) as Record<string, unknown>;
 }

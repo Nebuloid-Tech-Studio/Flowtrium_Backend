@@ -9,6 +9,7 @@ import {
   notifyProjectCreated,
   notifyProjectDeleted,
 } from './task-notifications.service';
+import { ValueChange, formatDay } from './notification-messages';
 import { destroyTasksWithDependents, removeStoredFiles } from './task-deletion.service';
 import { Project } from '../models/project.model';
 import { ProjectCoManager } from '../models/project-co-manager.model';
@@ -702,28 +703,28 @@ export async function updateProject(
           ? 'completed'
           : 'reopened'
         : null;
-  const changes: string[] = [];
+  const changes: ValueChange[] = [];
   if (!event && status !== undefined && status !== previousStatus) {
-    changes.push(`Status changed from ${statusLabel(previousStatus)} to ${statusLabel(status)}`);
+    changes.push({ field: 'status', from: statusLabel(previousStatus), to: statusLabel(status) });
   }
   const dueBefore = String(before.deadline ?? before.endDate ?? '').slice(0, 10);
   const dueAfter = String(project.deadline ?? project.endDate ?? '').slice(0, 10);
   if (dueBefore !== dueAfter) {
-    changes.push(dueAfter ? `Deadline changed to ${dueAfter}` : 'Deadline removed');
+    changes.push({ field: 'deadline', from: formatDay(dueBefore), to: formatDay(dueAfter) });
   }
   if (project.priority !== before.priority) {
-    changes.push(`Priority changed to ${statusLabel(project.priority)}`);
+    changes.push({ field: 'priority', from: statusLabel(before.priority), to: statusLabel(project.priority) });
   }
   // Said above or in their own notification, or not something the team needs named.
   const saidElsewhere = new Set(['managerId', 'deadline', 'endDate', 'priority', ...(event ? ['statusId'] : [])]);
-  const visibleFields = changedFields
+  const otherFields = changedFields
     .filter((key) => !HIDDEN_FIELDS.has(key) && !saidElsewhere.has(key))
     .map(fieldLabel);
-  if (visibleFields.length > 0) changes.push(`Changed: ${visibleFields.join(', ')}`);
   const previousManagerId = before.managerId as number | null;
   void notifyProjectChanged(organizationId, project.id, currentUserId, {
     event,
     changes,
+    otherFields,
     previousManagerId: previousManagerId !== project.managerId ? previousManagerId : undefined,
   });
   return project;

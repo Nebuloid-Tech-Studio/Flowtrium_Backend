@@ -8,7 +8,7 @@ jest.mock('../models/task-member.model', () => ({ TaskMember: { destroy: jest.fn
 jest.mock('../models/project.model', () => ({ Project: {} }));
 jest.mock('../models/project-status.model', () => ({ ProjectStatus: {} }));
 jest.mock('../models/project-member.model', () => ({ ProjectMember: { findOne: jest.fn() } }));
-jest.mock('../models/user.model', () => ({ User: { findAll: jest.fn() } }));
+jest.mock('../models/user.model', () => ({ User: { findAll: jest.fn(), findOne: jest.fn(async () => ({ name: 'Rahul' })) } }));
 jest.mock('../models/role.model', () => ({ Role: {} }));
 jest.mock('../models/task-status.model', () => ({ TaskStatus: {} }));
 jest.mock('../models/notification.model', () => ({ Notification: { findAndCountAll: jest.fn(), count: jest.fn() } }));
@@ -93,8 +93,8 @@ describe('the assignment notification', () => {
       recipients: [NEW_ASSIGNEE],
       actorId: ASSIGNER,
       type: 'TASK_ASSIGNED',
-      title: 'You were assigned subtask "Draft the brief"',
-      message: 'Task: Launch plan · Project: Launch',
+      title: 'Subtask Assigned',
+      message: 'Rahul assigned you the subtask "Draft the brief" under "Launch plan" in the "Launch" project.',
       taskId: SUBTASK,
       projectId: 'project-1',
     });

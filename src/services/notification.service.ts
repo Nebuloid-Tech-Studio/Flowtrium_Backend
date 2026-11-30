@@ -7,39 +7,16 @@ import sequelize from '../config/database';
 import { activeInOrganization } from './notification-audience';
 import { accessChecker } from './notification-access';
 import { FullNotice, presentNotice } from './notification-redaction';
+import {
+  NOTIFICATION_TYPES,
+  NotificationType,
+  clipMessage,
+  fallbackMessage,
+  mentionsParent,
+} from './notification-messages';
 
-export type NotificationType =
-  | 'TASK_ASSIGNED'
-  | 'REVIEW_REQUESTED'
-  | 'TASK_APPROVED'
-  | 'TASK_REJECTED'
-  | 'TASK_REOPENED'
-  | 'COMMENT_ADDED'
-  | 'DESIGN_DECISION'
-  | 'ADDED_TO_PROJECT'
-  | 'DEADLINE_REMINDER'
-  | 'MENTION'
-  | 'PROJECT_UPDATED'
-  | 'FILE_SHARED'
-  | 'TASK_UPDATED'
-  | 'DESIGN_COMMENT';
-
-export const NOTIFICATION_TYPES: NotificationType[] = [
-  'TASK_ASSIGNED',
-  'REVIEW_REQUESTED',
-  'TASK_APPROVED',
-  'TASK_REJECTED',
-  'TASK_REOPENED',
-  'COMMENT_ADDED',
-  'DESIGN_DECISION',
-  'ADDED_TO_PROJECT',
-  'DEADLINE_REMINDER',
-  'MENTION',
-  'PROJECT_UPDATED',
-  'FILE_SHARED',
-  'TASK_UPDATED',
-  'DESIGN_COMMENT',
-];
+export { NOTIFICATION_TYPES };
+export type { NotificationType };
 
 /** The subset of user ids who have muted this notification type. */
 export async function mutedRecipients(userIds: number[], type: NotificationType): Promise<Set<number>> {
@@ -54,7 +31,8 @@ interface NotifyInput {
   actorId?: number | null;
   type: NotificationType;
   title: string;
-  message?: string | null;
+  /** Required: every notification says what happened. Wording comes from notification-messages. */
+  message: string;
   taskId?: string | null;
   projectId?: string | null;
 }
@@ -124,8 +102,9 @@ export async function notify(input: NotifyInput): Promise<void> {
         userId,
         actorId: input.actorId ?? null,
         type: input.type,
-        title: input.title.slice(0, 255),
-        message: input.message ?? null,
+        title: input.title.trim().slice(0, 255) || 'Notification',
+        // The last resort, should a caller ever pass a blank one.
+        message: clipMessage(input.message?.trim() || fallbackMessage(input.type)),
         taskId: input.taskId ?? null,
         projectId: input.projectId ?? null,
       })),
@@ -189,6 +168,14 @@ export async function listNotifications(
         (await checker.mayReviewDesigns(userId, n.taskId)),
     ),
   );
+  // A subtask's message may name its parent, which not everyone who can open the subtask may open.
+  const parentClosed = await Promise.all(
+    rows.map(async (n, index) => {
+      const parentId = n.taskId ? parentOf.get(n.taskId) : null;
+      if (!parentId || !access[index].readable || !mentionsParent(n.message)) return false;
+      return !(await checker.check(person, { type: n.type, taskId: parentId, projectId: null })).readable;
+    }),
+  );
   const designRows = rows.filter((_, index) => reviewable[index]);
   const deliverableOf =
     designRows.length > 0
@@ -201,7 +188,7 @@ export async function listNotifications(
         id: n.id,
         type: n.type,
         title: n.title,
-        message: n.message,
+        message: parentClosed[index] ? fallbackMessage(n.type) : n.message,
         taskId: n.taskId,
         parentTaskId: n.taskId ? parentOf.get(n.taskId) ?? null : null,
         projectId: n.projectId,
