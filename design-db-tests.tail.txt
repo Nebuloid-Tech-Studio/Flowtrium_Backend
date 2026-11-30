@@ -1,0 +1,120 @@
+      ✓ sends a reply to the people who already commented (630 ms)
+      ✓ never reaches someone who cannot open the subtask, even when they are mentioned (1247 ms)
+      ✓ stays inside the organization whatever a caller asks for (608 ms)
+      ✓ sends nothing when the change is rolled back (1245 ms)
+      ✓ sends each reviewer one notice per round, naming no files, and says when it is a resubmission (3375 ms)
+      ✓ tells the right people about a project being created, changed, completed, reopened and deleted (6077 ms)
+      ✓ tells the people on a deleted task, without linking to it (1239 ms)
+      ✓ reminds once per stage, even when two runs overlap, and not about ineligible work (58 ms)
+      ✓ keeps unread counts and read state per person, and drops links to what can no longer be opened (1257 ms)
+    notification confidentiality, permissions and later events
+      ✓ redacts everything on the responses once a person is removed from the project (1349 ms)
+      ✓ names the project to someone removed who still holds work in it (638 ms)
+      ✓ withholds an older notice that names something and has no reference (31 ms)
+      ✓ applies a removed View Tasks permission when sending and when reading (1472 ms)
+      ✓ names a shared file only to people who may view it (3198 ms)
+      ✓ tells the uploader and the assignee about an approval, once when they are one person (1299 ms)
+      ✓ links a design's review page only to someone permitted to review it (1699 ms)
+      ✓ tells only those who may see the copied draft that a subtask design reached its parent (9355 ms)
+    notification messages
+      ✓ stores every notification with a message that reads as one (656 ms)
+      ✓ names a subtask's parent only while the reader may open it (1423 ms)
+      ✓ withholds design names, comments and feedback once the task is closed to the reader (2030 ms)
+      ✓ adds the assignee to the team and tells them only once the assignment is saved (1244 ms)
+      ✓ gives an older record without a message a fallback, without rewriting it (145 ms)
+    the hierarchical task list
+      ✓ lists parents with every subtask under them, each once, with its own details (93 ms)
+      ✓ shows a project member only the subtasks they could open, and counts only those (168 ms)
+      ✓ lists a subtask alone, with nothing of its parent, for someone who cannot open the parent (77 ms)
+      ✓ shows the parent for context when only a subtask matches, without counting it (46 ms)
+      ✓ pages by family and never splits one (31 ms)
+      ✓ shows all of an ongoing parent in Ongoing, and its completed work in Completed too (43 ms)
+      ✓ finds a completed subtask from Ongoing without counting it or its parent as ongoing (65 ms)
+      ✓ keeps Tasks as parents only (14 ms)
+    a parent task does not open every subtask of it
+      ✓ lists on the parent page only what each person may open, with matching counts (79 ms)
+      ✓ refuses the other ways of reading or changing a closed subtask (212 ms)
+      ✓ keeps it out of search, the calendar, activity logs and the dashboard (181 ms)
+      ✓ keeps its files and their counts out of Files and Assets (36 ms)
+      ✓ leaves a subtask open to whoever created it while nobody is assigned to it (106 ms)
+      ✓ hides a subtask's title in the description of a design copied from it (313 ms)
+    the task list tabs
+      ✓ counts every matching task, keeps completed ones out of overdue, and filters returned work (198 ms)
+    with Google Drive connected
+      ✓ sends nothing to Drive while a design is a draft (678 ms)
+      ✓ keeps the submission and the file when Drive fails, then copies it once on retry (732 ms)
+      ✓ reuses an upload whose answer was lost instead of copying it again (696 ms)
+      ✓ copies a file once when two retries run together (704 ms)
+      ✓ keeps a revised version out of Drive until it is resubmitted (1985 ms)
+      ✓ trashes only Drive files Flowtrium can prove it uploaded, and retries a failure (1565 ms)
+      ✓ deletes the private file of a replaced or removed draft, and of a deleted task (110 ms)
+    the design approvals list
+      ✓ offers Review to the Owner, their own work included (138 ms)
+      ✓ offers Review to an Admin (126 ms)
+      ✓ offers Review to the project manager, never their own work or upload, nor what the Owner assigned (135 ms)
+      ✓ offers Review to whoever assigned the task (81 ms)
+      ✓ offers Review to a co-manager who may approve (128 ms)
+      ✓ offers Review to the employee doing the work (91 ms)
+      ✓ lists only what is theirs to approve or to follow (58 ms)
+      ✓ offers nothing to someone whose Edit Approvals permission was reduced (39 ms)
+      ✓ needs both View Approvals and View Tasks (68 ms)
+      ✓ refuses filters it does not know (41 ms)
+      ✓ shows another organization none of it: records, counts or project choices (15 ms)
+      ✓ gives each card the number its list holds, for every viewer (917 ms)
+      ✓ calls the last seven calendar days in the organization timezone recent (43 ms)
+      ✓ combines search, project, status and submission dates, in the organization timezone (89 ms)
+      ✓ reaches every one of more than a hundred records, once, in a stable order (2132 ms)
+      ✓ keeps a hidden subtask out of records, search and project choices, and never names its parent (102 ms)
+      ✓ counts assigned work and past submissions as mine, and names the submitter rather than the uploader (108 ms)
+      ✓ keeps closed projects in the history and lets nothing be decided in them (217 ms)
+      ✓ refuses to save a decision in a project archived while it was being made (8 ms)
+      ✓ follows a design out of review, through resubmission and past a newer private draft (640 ms)
+      ✓ gives every timezone name the same answers, and each card the number its filter lists (723 ms)
+      ✓ tells the project page which task reviews wait on each viewer (87 ms)
+    review obligations: what each person must decide now
+      ✓ gives the Owner every review and design they may decide, and no one else the Owner-assigned one (72 ms)
+      ✓ gives a co-manager with approval rights what the manager gets, and only that (25 ms)
+      ✓ gives nothing to an assignee, a submitter or someone with no review to make (70 ms)
+      ✓ shows another organization none of these records (14 ms)
+      ✓ follows review decisions, resubmission and approval; reading does not clear an obligation (394 ms)
+      ✓ lets nobody decide when their Edit Approvals permission is restricted (17 ms)
+      ✓ marks and filters the global task list by the same obligations, and flags a parent with its waiting subtasks (185 ms)
+      ✓ keeps the parent of a waiting subtask in the Needs my review view, with the count beside it (66 ms)
+      ✓ serves a cached answer that a review decision clears at once (194 ms)
+      ✓ pages the task reviews most urgent first, with no page missing a review (1134 ms)
+      ✓ is served on the approvals route, with the same total (83 ms)
+    review obligations beyond one page, subtasks, and the cache
+      ✓ counts and pages every review beyond the first hundred, with the same answer everywhere (354 ms)
+      ✓ answers the same obligation the same way for the list, the count and the decision rule (40 ms)
+      ✕ lets a subtask go to review, show on its parent, be approved, and come back after a return (202 ms)
+      ✓ serves a count a stale store still holds until a write goes through the API, and then clears it (98 ms)
+      ✓ refuses a decision by permission even while a stale count still lists it (145 ms)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › review obligations beyond one page, subtasks, and the cache › lets a subtask go to review, show on its parent, be approved, and come back after a return
+
+    expect(received).toMatchObject(expected)
+
+    - Expected  - 1
+    + Received  + 1
+
+      Object {
+    -   "canDecideReview": false,
+    +   "canDecideReview": true,
+        "subtasksAwaitingReview": 1,
+      }
+
+      4039 |       expect(await waiting()).toContain(sub.id);
+      4040 |       const shown = await parentRow();
+    > 4041 |       expect(shown.parent).toMatchObject({ subtasksAwaitingReview: 1, canDecideReview: false });
+           |                            ^
+      4042 |       expect(shown.child).toMatchObject({ canDecideReview: true });
+      4043 |
+      4044 |       // Sent back: it leaves the manager's list and the parent's count, and the employee can resubmit it.
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:4041:28)
+
+Test Suites: 1 failed, 1 total
+Tests:       1 failed, 165 passed, 166 total
+Snapshots:   0 total
+Time:        91.069 s
+Ran all test suites matching src/__tests__/design-workflow.db.test.ts.
