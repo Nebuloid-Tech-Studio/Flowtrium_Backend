@@ -13,7 +13,12 @@ import { TaskDeliverable } from '../models/task-deliverable.model';
 import { OrganizationSetting } from '../models/organization.model';
 import { Role } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
-import { decidableDesignIds, mayDecideApprovals, mayDecideTaskReview } from './approval-eligibility';
+import {
+  decidableDesignIds,
+  decidableTaskReviews,
+  mayDecideApprovals,
+  mayDecideTaskReview,
+} from './approval-eligibility';
 import { findTaskStatusByName } from './task-activity.service';
 import { dateIn, usableTimezone } from './approval-list-rules';
 import {
@@ -26,6 +31,7 @@ import {
   urgencyRank,
 } from './approval-obligation-rules';
 import { Project } from '../models/project.model';
+import { getCachedObligations, invalidateOrganization } from './review-obligation-cache';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -177,33 +183,22 @@ export async function reviewObligations(
 }
 
 /**
- * The same answer, reused for a short time per viewer. Every review decision, submission and status or assignment change
- * in the organization clears the organization's entries, so a count changes as soon as the work does. The short time
- * limit covers changes that come from elsewhere, such as project membership.
+ * The same answer, kept briefly per viewer in the shared store (review-obligation-cache). Writes clear the organization's
+ * answers (see the review-cache middleware). Decisions never read this: they check permissions on each request.
  */
-const CACHE_MS = 15_000;
-const cache = new Map<string, { at: number; value: Promise<ReviewObligations> }>();
-
 export function cachedReviewObligations(
   userRole: Role,
   userId: number,
   organizationId: string,
 ): Promise<ReviewObligations> {
-  const key = `${organizationId}:${userId}:${userRole}`;
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
-  const value = reviewObligations(userRole, userId, organizationId);
-  cache.set(key, { at: Date.now(), value });
-  // A failed answer is never kept.
-  value.catch(() => cache.delete(key));
-  return value;
+  return getCachedObligations(organizationId, userId, userRole, () =>
+    reviewObligations(userRole, userId, organizationId),
+  );
 }
 
-/** Forget what this organization's viewers were shown: called after any change that can move an obligation. */
+/** Forget what this organization's viewers were shown. */
 export function invalidateReviewObligations(organizationId: string): void {
-  for (const key of [...cache.keys()]) {
-    if (key.startsWith(`${organizationId}:`)) cache.delete(key);
-  }
+  invalidateOrganization(organizationId);
 }
 
 export interface TaskReviewRow {
@@ -234,7 +229,15 @@ export async function taskReviewPage(
     const [groupB, dayB] = urgencyRank(b.deadline, result.today);
     return groupA - groupB || dayA.localeCompare(dayB) || a.id.localeCompare(b.id);
   });
-  const slice = ordered.slice((page - 1) * limit, page * limit);
+  const candidates = ordered.slice((page - 1) * limit, page * limit);
+  // The page is checked again now, against the current permissions and assignments, before anything is shown. The cache
+  // can be a few seconds old; this check cannot, and it costs the same few queries whatever the page holds.
+  const current = await Task.findAll({
+    where: { organizationId, id: candidates.map((item) => item.taskId) },
+    attributes: ['id', 'projectId', 'parentTaskId', 'taskType', 'assigneeId', 'assignedBy', 'createdBy', 'deadline'],
+  });
+  const stillDecidable = await decidableTaskReviews(userRole, userId, organizationId, current);
+  const slice = candidates.filter((item) => stillDecidable.has(item.taskId));
   const projectIds = [...new Set(slice.map((item) => item.projectId).filter((id): id is string => !!id))];
   const projects = projectIds.length
     ? await Project.findAll({ where: { organizationId, id: projectIds }, attributes: ['id', 'name'] })

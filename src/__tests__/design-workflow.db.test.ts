@@ -229,6 +229,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     const app = express();
     app.use(express.json());
     app.use('/uploads', draftUploadGuard, express.static(uploadDir));
+    app.use('/api', (await import('../middlewares/review-cache.middleware')).clearReviewCacheAfterWrites);
     app.use('/api/projects', (await import('../routes/project.routes')).default);
     app.use('/api/approvals', (await import('../routes/approvals.routes')).default);
     app.use('/api/users', (await import('../routes/user.routes')).default);
@@ -3915,6 +3916,224 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(owner.body.data.taskReviews).toHaveProperty('overdue');
       const outsider = await api('outsider', 'GET', '/api/approvals/obligations');
       expect(outsider.body.data.total).toBe(baseline.outsider.total);
+    });
+  });
+
+  describe('review obligations beyond one page, subtasks, and the cache', () => {
+    const roleFor = (who: Who) => roleOf[who];
+    const sharedRule = async (who: Who) => {
+      const { reviewObligations } = await import('../services/approval-obligations');
+      return reviewObligations(roleFor(who), ids[who], orgA);
+    };
+    let bulkProject = '';
+    const bulk: string[] = [];
+
+    beforeAll(async () => {
+      bulkProject = await newProject('Bulk reviews');
+      // More than two pages of work for the manager, all assigned by the manager and due on various days.
+      const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+      for (let i = 0; i < 105; i++) {
+        const row = await M.Task.create({
+          organizationId: orgA,
+          projectId: bulkProject,
+          title: `Bulk ${i}`,
+          taskType: TaskType.TASK,
+          statusId: statusIds['Under Review'],
+          assigneeId: ids.employee,
+          assignedBy: ids.manager,
+          createdBy: ids.manager,
+          priority: 'MEDIUM',
+          progress: 0,
+          deadline: i % 3 === 0 ? yesterday : null,
+        });
+        bulk.push(row.id);
+      }
+      // Rows written directly do not pass through the API, so earlier answers are cleared here.
+      (await import('../services/approval-obligations')).invalidateReviewObligations(orgA);
+    });
+
+    it('counts and pages every review beyond the first hundred, with the same answer everywhere', async () => {
+      const owner = await api('owner', 'GET', '/api/approvals/obligations');
+      expect(owner.body.data.byProject[bulkProject]).toBe(105);
+
+      // The task reviews list, page by page: every one of the 105 appears exactly once.
+      const seen: string[] = [];
+      const first = await api('owner', 'GET', '/api/approvals/task-reviews?limit=50&page=1');
+      const totalPages = first.body.data.pagination.totalPages;
+      for (let page = 1; page <= totalPages; page++) {
+        const res = await api('owner', 'GET', `/api/approvals/task-reviews?limit=50&page=${page}`);
+        seen.push(...res.body.data.items.filter((i: any) => i.projectId === bulkProject).map((i: any) => i.taskId));
+      }
+      expect(seen.length).toBe(105);
+      expect(new Set(seen)).toEqual(new Set(bulk));
+
+      // The Tasks list, flat and by type ALL, pages through the same 105 for the manager.
+      const listed: string[] = [];
+      let pages = 1;
+      for (let page = 1; page <= pages; page++) {
+        const res = await taskService.getGlobalTasks(...actor('manager'), {
+          needsMyReview: true,
+          projectId: bulkProject,
+          type: 'ALL',
+          page,
+          limit: 40,
+        });
+        pages = res.pagination.totalPages;
+        listed.push(...res.tasks.map((t: any) => t.id));
+      }
+      expect(listed.length).toBe(105);
+      expect(new Set(listed)).toEqual(new Set(bulk));
+    });
+
+    it('answers the same obligation the same way for the list, the count and the decision rule', async () => {
+      const result = await sharedRule('manager');
+      const inBulk = result.taskReviewItems.filter((i) => bulk.includes(i.id)).length;
+      expect(inBulk).toBe(105);
+      expect(result.byProject[bulkProject]).toBe(105);
+    });
+
+    it('lets a subtask go to review, show on its parent, be approved, and come back after a return', async () => {
+      const project = await newProject('Subtask lifecycle');
+      const parent = await M.Task.create({
+        organizationId: orgA,
+        projectId: project,
+        title: 'Lifecycle parent',
+        taskType: TaskType.TASK,
+        statusId: statusIds['Under Review'],
+        assigneeId: ids.employee,
+        assignedBy: ids.manager,
+        createdBy: ids.manager,
+        priority: 'MEDIUM',
+        progress: 0,
+      });
+      const sub = await M.Task.create({
+        organizationId: orgA,
+        projectId: project,
+        parentTaskId: parent.id,
+        title: 'Lifecycle subtask',
+        taskType: TaskType.SUBTASK,
+        statusId: statusIds.Assigned,
+        assigneeId: ids.employee,
+        assignedBy: ids.manager,
+        createdBy: ids.manager,
+        priority: 'MEDIUM',
+        progress: 0,
+      });
+      const waiting = async () => (await sharedRule('manager')).taskReviewItems.map((i) => i.id);
+      const parentRow = async () => {
+        const view = await taskService.getGlobalTasks(...actor('manager'), {
+          projectId: project,
+          type: 'ALL',
+          view: 'hierarchy',
+          limit: 100,
+        });
+        const rows: any[] = view.tasks.flatMap((t: any) => [t, ...(t.children ?? [])]);
+        return { parent: rows.find((t) => t.id === parent.id), child: rows.find((t) => t.id === sub.id) };
+      };
+
+      (await import('../services/approval-obligations')).invalidateReviewObligations(orgA);
+      expect(await waiting()).not.toContain(sub.id);
+
+      // The employee submits the subtask: the manager now has one review to decide.
+      await reviews.submitForReview(...actor('employee'), sub.id);
+      expect(await waiting()).toContain(sub.id);
+      const shown = await parentRow();
+      expect(shown.parent).toMatchObject({ subtasksAwaitingReview: 1, canDecideReview: false });
+      expect(shown.child).toMatchObject({ canDecideReview: true });
+
+      // Sent back: it leaves the manager's list and the parent's count, and the employee can resubmit it.
+      await reviews.rejectTask(...actor('manager'), sub.id, 'Revise the copy');
+      expect(await waiting()).not.toContain(sub.id);
+      expect((await parentRow()).parent).toMatchObject({ subtasksAwaitingReview: 0 });
+      await reviews.submitForReview(...actor('employee'), sub.id);
+      expect(await waiting()).toContain(sub.id);
+
+      // Approved: the review is gone for good, the subtask is completed, and it cannot be submitted again.
+      await reviews.approveTask(...actor('manager'), sub.id);
+      expect(await waiting()).not.toContain(sub.id);
+      expect((await parentRow()).parent).toMatchObject({ subtasksAwaitingReview: 0 });
+      await expect(reviews.submitForReview(...actor('employee'), sub.id)).rejects.toThrow();
+    });
+
+    it('serves a count a stale store still holds until a write goes through the API, and then clears it', async () => {
+      const { cachedReviewObligations } = await import('../services/approval-obligations');
+      const cachedHas = async (id: string) =>
+        (await cachedReviewObligations(AppRole.OWNER, ids.owner, orgA)).taskReviewItems.some((i) => i.id === id);
+      const target = bulk[1];
+      expect(await cachedHas(target)).toBe(true);
+
+      // A change made directly in the database, outside the API, is not seen until a write clears the store.
+      await M.Task.update({ statusId: statusIds.Assigned }, { where: { id: target } });
+      expect(await cachedHas(target)).toBe(true);
+
+      // Any successful write in the organization clears it: here, renaming another task.
+      const renamed = await api('owner', 'PATCH', `/api/tasks/${bulk[0]}`, { title: 'Bulk renamed' });
+      expect(renamed.status).toBe(200);
+      expect(await cachedHas(target)).toBe(false);
+
+      await M.Task.update({ statusId: statusIds['Under Review'] }, { where: { id: target } });
+      (await import('../services/approval-obligations')).invalidateReviewObligations(orgA);
+    });
+
+    it('refuses a decision by permission even while a stale count still lists it', async () => {
+      const { cachedReviewObligations } = await import('../services/approval-obligations');
+      const target = bulk[2];
+      const design = await M.Deliverable.create({
+        organizationId: orgA,
+        taskId: target,
+        name: 'Stale count design',
+        requiresApproval: true,
+        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
+        latestVersionNumber: 1,
+        createdBy: ids.employee,
+      });
+      const version = await M.Version.create({
+        organizationId: orgA,
+        deliverableId: design.id,
+        versionNumber: 1,
+        deliveryType: 'DESIGN',
+        originalName: 'stale.png',
+        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
+        uploadedBy: ids.employee,
+        submittedBy: ids.employee,
+        submittedAt: new Date(),
+      });
+      (await import('../services/approval-obligations')).invalidateReviewObligations(orgA);
+      const cachedDesigns = async () =>
+        (await cachedReviewObligations(AppRole.MANAGER, ids.manager, orgA)).designApprovalItems.map((i) => i.id);
+      expect(await cachedDesigns()).toContain(design.id);
+
+      const permission = await (await import('../models/permission.model')).Permission.findOne({
+        where: { key: 'EDIT_APPROVALS' },
+      });
+      const { UserPermissionOverride } = await import('../models/permission-override.model');
+      const where = { organizationId: orgA, userId: ids.manager, permissionId: permission!.id };
+      // Set directly, so the store is not cleared: the count still lists the design.
+      await UserPermissionOverride.create({ ...where, accessLevel: 'NONE' });
+      try {
+        // The stored count still lists the design, but what is shown is checked now: nothing is offered for decision,
+        // and the review list shows nothing for this project.
+        const freshRows = await taskService.getGlobalTasks(...actor('manager'), {
+          projectId: bulkProject,
+          type: 'ALL',
+          limit: 100,
+        });
+        expect(freshRows.tasks.length).toBeGreaterThan(0);
+        expect(freshRows.tasks.every((t: any) => t.canDecideReview === false)).toBe(true);
+        const freshList = await api('manager', 'GET', '/api/approvals/task-reviews?limit=100');
+        expect(freshList.body.data.items.filter((i: any) => i.projectId === bulkProject)).toEqual([]);
+        expect(await cachedDesigns()).toContain(design.id);
+        const refused = await api(
+          'manager',
+          'POST',
+          `/api/tasks/${target}/deliverables/${design.id}/versions/${version.id}/approve`,
+          {},
+        );
+        expect(refused.status).toBe(403);
+        expect((await M.Version.findByPk(version.id))!.approvalStatus).toBe(DeliverableApprovalState.PENDING_APPROVAL);
+      } finally {
+        await UserPermissionOverride.destroy({ where });
+      }
     });
   });
 

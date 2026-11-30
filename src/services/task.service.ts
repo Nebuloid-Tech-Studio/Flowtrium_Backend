@@ -713,7 +713,9 @@ export async function getGlobalTasks(
   const { cachedReviewObligations } = await import('./approval-obligations');
   const { timingOf } = await import('./approval-obligation-rules');
   const review = await cachedReviewObligations(userRole, userId, organizationId);
-  const reviewable = new Set(review.taskReviewItems.map((item) => item.id));
+  // Whether a row can be decided is checked now for the rows on this page, not read from the cache.
+  const { decidableTaskReviews } = await import('./approval-eligibility');
+  const reviewable = await decidableTaskReviews(userRole, userId, organizationId, rows);
   const tasks = rows.map((task) => ({
     ...mapTaskListItem(task, permissionsByTask.get(task.id)!),
     needsRevision: revisions.has(task.id),

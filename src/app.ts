@@ -1,3 +1,4 @@
+import { clearReviewCacheAfterWrites } from './middlewares/review-cache.middleware';
 import 'reflect-metadata';
 import dotenv from 'dotenv';
 dotenv.config();
@@ -39,6 +40,8 @@ app.use('/api', (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
   next();
 });
+// Every successful write clears its organization's cached review counts, so they reflect the change at once.
+app.use('/api', clearReviewCacheAfterWrites);
 app.use('/api', routes);
 
 app.use((_req, res) => {
