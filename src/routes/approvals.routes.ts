@@ -13,5 +13,6 @@ router.use(requirePermission('VIEW_APPROVALS'));
 router.use(requirePermission('VIEW_TASKS'));
 
 router.get('/', listApprovalsValidation, validate, approvalsController.list);
+router.get('/obligations', approvalsController.obligations);
 
 export default router;

@@ -3600,4 +3600,208 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       });
     });
   });
+  describe('review obligations: what each person must decide now', () => {
+    let obligations: typeof import('../services/approval-obligations');
+    let rules: typeof import('../services/approval-list-rules');
+    let CoManager: any;
+    let Override: any;
+    let Permission: any;
+    let today = '';
+    let yesterday = '';
+    const obl: Record<string, string> = {};
+    let designD1 = { id: '', versionId: '' };
+    const baseline: Record<string, { total: number; overdue: number; dueToday: number }> = {};
+
+    const WHO = ['owner', 'manager', 'recipient', 'employee', 'colleague', 'outsider'] as const;
+
+    /** One viewer's obligations: totals, and the ids of this fixture's records among them. */
+    async function obligationsOf(who: Who | 'otherOwner') {
+      const role = who === 'otherOwner' ? AppRole.OWNER : roleOf[who as Who];
+      const orgId = who === 'otherOwner' ? orgB : orgA;
+      const result = await obligations.reviewObligations(role, ids[who], orgId);
+      return {
+        total: result.total,
+        overdue: result.taskReviews.overdue + result.designApprovals.overdue,
+        dueToday: result.taskReviews.dueToday + result.designApprovals.dueToday,
+        taskIds: result.taskReviewItems.map((i) => i.id),
+        designIds: result.designApprovalItems.map((i) => i.id),
+      };
+    }
+    const ours = (list: string[]) => list.filter((id) => Object.values(obl).includes(id)).sort();
+    const expectedOurs = (names: string[]) => names.map((n) => obl[n]).sort();
+
+    beforeAll(async () => {
+      obligations = await import('../services/approval-obligations');
+      rules = await import('../services/approval-list-rules');
+      CoManager = (await import('../models/project-co-manager.model')).ProjectCoManager;
+      Override = (await import('../models/permission-override.model')).UserPermissionOverride;
+      Permission = (await import('../models/permission.model')).Permission;
+      today = rules.dateIn('Asia/Kolkata', new Date());
+      yesterday = rules.shiftDay(today, -1);
+
+      // Baselines first: other fixtures in the organization may already have obligations for these people.
+      for (const who of WHO) baseline[who] = await obligationsOf(who);
+      baseline.otherOwner = await obligationsOf('otherOwner');
+
+      const project = await newProject('Obligations');
+      await M.ProjectMember.create({ organizationId: orgA, projectId: project, userId: ids.colleague, roleInProject: 'MEMBER' });
+      await M.ProjectMember.create({ organizationId: orgA, projectId: project, userId: ids.employee, roleInProject: 'MEMBER' });
+      await CoManager.create({ organizationId: orgA, projectId: project, userId: ids.recipient, canApproveWork: true });
+      const task = async (key: string, extra: Record<string, unknown>) => {
+        const row = await M.Task.create({
+          organizationId: orgA,
+          projectId: project,
+          title: `Obligation ${key}`,
+          taskType: TaskType.TASK,
+          statusId: statusIds['Under Review'],
+          assigneeId: ids.employee,
+          assignedBy: ids.manager,
+          createdBy: ids.manager,
+          priority: 'MEDIUM',
+          progress: 0,
+          ...extra,
+        });
+        obl[key] = row.id;
+        return row;
+      };
+      // Assigned by the manager, due today: the manager, the co-manager and the Owner decide it; the assignee does not.
+      await task('T1', { deadline: today });
+      // Assigned by the Owner, overdue: only the Owner decides it.
+      await task('T2', { assignedBy: ids.owner, deadline: yesterday });
+      // A subtask of T1 given to someone outside the project: the manager (who runs it) and the co-manager decide it.
+      await task('T3', { parentTaskId: obl.T1, taskType: TaskType.SUBTASK, assigneeId: ids.outsider });
+      // Assigned to the colleague: the manager decides it; the colleague does not.
+      await task('T4', { assigneeId: ids.colleague });
+      // Not under review: nothing to decide.
+      await task('T5', { statusId: statusIds.Assigned });
+
+      // A design submitted on T4, awaiting a decision: one more obligation, distinct from T4's own review.
+      const deliverable = await M.Deliverable.create({
+        organizationId: orgA,
+        taskId: obl.T4,
+        name: 'Obligation design',
+        requiresApproval: true,
+        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
+        latestVersionNumber: 1,
+        createdBy: ids.colleague,
+      });
+      const version = await M.Version.create({
+        organizationId: orgA,
+        deliverableId: deliverable.id,
+        versionNumber: 1,
+        deliveryType: 'DESIGN',
+        originalName: 'obligation.png',
+        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
+        uploadedBy: ids.employee,
+        submittedBy: ids.colleague,
+        submittedAt: new Date(),
+      });
+      designD1 = { id: deliverable.id, versionId: version.id };
+      obl.D1 = deliverable.id;
+      // A design on T5, which is not under review: nobody can decide it, so it is not an obligation.
+      const notInReview = await M.Deliverable.create({
+        organizationId: orgA,
+        taskId: obl.T5,
+        name: 'Not in review',
+        requiresApproval: true,
+        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
+        latestVersionNumber: 1,
+        createdBy: ids.employee,
+      });
+      await M.Version.create({
+        organizationId: orgA,
+        deliverableId: notInReview.id,
+        versionNumber: 1,
+        deliveryType: 'DESIGN',
+        originalName: 'not-in-review.png',
+        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
+        uploadedBy: ids.employee,
+        submittedBy: ids.employee,
+        submittedAt: new Date(),
+      });
+    });
+
+    it('gives the Owner every review and design they may decide, and no one else the Owner-assigned one', async () => {
+      const owner = await obligationsOf('owner');
+      expect(ours(owner.taskIds)).toEqual(expectedOurs(['T1', 'T2', 'T3', 'T4']));
+      expect(ours(owner.designIds)).toEqual(expectedOurs(['D1']));
+      expect(owner.total - baseline.owner.total).toBe(5);
+      expect(owner.overdue - baseline.owner.overdue).toBe(1); // T2
+      expect(owner.dueToday - baseline.owner.dueToday).toBe(1); // T1
+
+      const manager = await obligationsOf('manager');
+      expect(ours(manager.taskIds)).toEqual(expectedOurs(['T1', 'T3', 'T4']));
+      expect(ours(manager.designIds)).toEqual(expectedOurs(['D1']));
+      expect(manager.total - baseline.manager.total).toBe(4);
+    });
+
+    it('gives a co-manager with approval rights what the manager gets, and only that', async () => {
+      const recipient = await obligationsOf('recipient');
+      expect(ours(recipient.taskIds)).toEqual(expectedOurs(['T1', 'T3', 'T4']));
+      expect(ours(recipient.designIds)).toEqual(expectedOurs(['D1']));
+    });
+
+    it('gives nothing to an assignee, a submitter or someone with no review to make', async () => {
+      for (const who of ['employee', 'colleague', 'outsider'] as const) {
+        const result = await obligationsOf(who);
+        expect(ours(result.taskIds)).toEqual([]);
+        expect(ours(result.designIds)).toEqual([]);
+        expect(result.total).toBe(baseline[who].total);
+      }
+    });
+
+    it('shows another organization none of these records', async () => {
+      const theirs = await obligationsOf('otherOwner');
+      expect(ours(theirs.taskIds)).toEqual([]);
+      expect(ours(theirs.designIds)).toEqual([]);
+      expect(theirs.total).toBe(baseline.otherOwner.total);
+    });
+
+    it('follows review decisions, resubmission and approval; reading does not clear an obligation', async () => {
+      const before = await obligationsOf('owner');
+      await reviews.getTaskReviewPage(...actor('owner'), obl.T4);
+      await designs.listVersions(...actor('manager'), obl.T4, designD1.id);
+      await api('owner', 'GET', '/api/approvals/obligations');
+      expect(await obligationsOf('owner')).toEqual(before);
+
+      // Rejecting T1 sends it back: it is no longer awaiting review, so nobody decides it.
+      await reviews.rejectTask(...actor('manager'), obl.T1, 'Please revise');
+      expect(ours((await obligationsOf('owner')).taskIds)).not.toContain(obl.T1);
+      expect(ours((await obligationsOf('manager')).taskIds)).not.toContain(obl.T1);
+
+      // Resubmitted: it waits for a decision again.
+      await reviews.submitForReview(...actor('employee'), obl.T1);
+      expect(ours((await obligationsOf('owner')).taskIds)).toContain(obl.T1);
+
+      // Approving the design removes that obligation alone; the task review it belongs to stays.
+      await designs.approveVersion(...actor('manager'), obl.T4, designD1.id, designD1.versionId);
+      const after = await obligationsOf('manager');
+      expect(ours(after.designIds)).not.toContain(designD1.id);
+      expect(ours(after.taskIds)).toContain(obl.T4);
+    });
+
+    it('lets nobody decide when their Edit Approvals permission is restricted', async () => {
+      const permission = await Permission.findOne({ where: { key: 'EDIT_APPROVALS' } });
+      const where = { organizationId: orgA, userId: ids.manager, permissionId: permission.id };
+      await Override.create({ ...where, accessLevel: 'NONE' });
+      try {
+        const result = await obligationsOf('manager');
+        expect(ours(result.taskIds)).toEqual([]);
+        expect(ours(result.designIds)).toEqual([]);
+        expect(result.total).toBe(0); // nothing at all while the permission is restricted
+      } finally {
+        await Override.destroy({ where });
+      }
+    });
+
+    it('is served on the approvals route, with the same total', async () => {
+      const owner = await api('owner', 'GET', '/api/approvals/obligations');
+      expect(owner.status).toBe(200);
+      expect(owner.body.data.total).toBe((await obligationsOf('owner')).total);
+      expect(owner.body.data.taskReviews).toHaveProperty('overdue');
+      const outsider = await api('outsider', 'GET', '/api/approvals/obligations');
+      expect(outsider.body.data.total).toBe(baseline.outsider.total);
+    });
+  });
+
 });
