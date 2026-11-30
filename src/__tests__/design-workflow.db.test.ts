@@ -3610,6 +3610,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     let yesterday = '';
     const obl: Record<string, string> = {};
     let designD1 = { id: '', versionId: '' };
+    let obligationsProject = '';
     const baseline: Record<string, { total: number; overdue: number; dueToday: number }> = {};
 
     const WHO = ['owner', 'manager', 'recipient', 'employee', 'colleague', 'outsider'] as const;
@@ -3644,6 +3645,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       baseline.otherOwner = await obligationsOf('otherOwner');
 
       const project = await newProject('Obligations');
+      obligationsProject = project;
       await M.ProjectMember.create({ organizationId: orgA, projectId: project, userId: ids.colleague, roleInProject: 'MEMBER' });
       await M.ProjectMember.create({ organizationId: orgA, projectId: project, userId: ids.employee, roleInProject: 'MEMBER' });
       await CoManager.create({ organizationId: orgA, projectId: project, userId: ids.recipient, canApproveWork: true });
@@ -3796,7 +3798,12 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
 
     it('marks and filters the global task list by the same obligations, and flags a parent with its waiting subtasks', async () => {
       // After the lifecycle above: T1 is back under review, T4 still is, and the design on T4 is approved.
-      const managerList = await taskService.getGlobalTasks(...actor('manager'), { needsMyReview: true, limit: 100 });
+      // Scoped to this fixture's project: the organization holds more reviews for the manager than one page lists.
+      const managerList = await taskService.getGlobalTasks(...actor('manager'), {
+        needsMyReview: true,
+        projectId: obligationsProject,
+        limit: 100,
+      });
       const listedForManager = managerList.tasks.map((t: any) => t.id);
       expect(listedForManager).toEqual(expect.arrayContaining([obl.T1, obl.T3, obl.T4]));
       expect(listedForManager).not.toContain(obl.T2);
@@ -3804,13 +3811,63 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(managerList.tasks.filter((t: any) => t.id === obl.T4)[0]).toMatchObject({ canDecideReview: true });
 
       // The parent of a waiting subtask says so, without the subtask being opened by the viewer.
-      const ownerList = await taskService.getGlobalTasks(...actor('owner'), { limit: 100 });
+      const ownerList = await taskService.getGlobalTasks(...actor('owner'), { projectId: obligationsProject, limit: 100 });
       const parent = ownerList.tasks.find((t: any) => t.id === obl.T1);
       expect(parent.subtasksAwaitingReview).toBeGreaterThanOrEqual(1);
 
       // Nobody sees a filter of other people's work: the employee has nothing to review in this fixture.
-      const employeeList = await taskService.getGlobalTasks(...actor('employee'), { needsMyReview: true, limit: 100 });
+      const employeeList = await taskService.getGlobalTasks(...actor('employee'), {
+        needsMyReview: true,
+        projectId: obligationsProject,
+        limit: 100,
+      });
       expect(employeeList.tasks.map((t: any) => t.id).filter((id: string) => Object.values(obl).includes(id))).toEqual([]);
+    });
+
+    it('keeps the parent of a waiting subtask in the Needs my review view, with the count beside it', async () => {
+      // A parent the manager may not decide (the Owner assigned it), with one subtask the manager may decide.
+      const parent = await M.Task.create({
+        organizationId: orgA,
+        projectId: obligationsProject,
+        title: 'Obligation parent P',
+        taskType: TaskType.TASK,
+        statusId: statusIds['Under Review'],
+        assigneeId: ids.employee,
+        assignedBy: ids.owner,
+        createdBy: ids.manager,
+        priority: 'MEDIUM',
+        progress: 0,
+      });
+      const child = await M.Task.create({
+        organizationId: orgA,
+        projectId: obligationsProject,
+        parentTaskId: parent.id,
+        title: 'Obligation child S',
+        taskType: TaskType.SUBTASK,
+        statusId: statusIds['Under Review'],
+        assigneeId: ids.outsider,
+        assignedBy: ids.manager,
+        createdBy: ids.manager,
+        priority: 'MEDIUM',
+        progress: 0,
+      });
+      // New work is not yet announced to the cache: clear it, as a review action would.
+      (await import('../services/approval-obligations')).invalidateReviewObligations(orgA);
+
+      const view = await taskService.getGlobalTasks(...actor('manager'), {
+        needsMyReview: true,
+        projectId: obligationsProject,
+        type: 'ALL',
+        view: 'hierarchy',
+        limit: 100,
+      });
+      const rows: any[] = view.tasks.flatMap((t: any) => [t, ...(t.children ?? [])]);
+      const shown = rows.map((t) => t.id);
+      expect(shown).toContain(child.id);
+      expect(shown).toContain(parent.id); // context: the parent is listed although the manager may not decide it
+      expect(shown).not.toContain(obl.T2);
+      expect(rows.find((t) => t.id === child.id)).toMatchObject({ canDecideReview: true });
+      expect(rows.find((t) => t.id === parent.id)).toMatchObject({ canDecideReview: false, subtasksAwaitingReview: 1 });
     });
 
     it('serves a cached answer that a review decision clears at once', async () => {
