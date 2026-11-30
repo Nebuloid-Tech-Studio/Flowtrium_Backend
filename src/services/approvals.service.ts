@@ -259,7 +259,6 @@ async function loadItems(
         name: d.name,
         description: d.description,
         requiresApproval: d.requiresApproval,
-        description: d.description,
         deliveryType: latest.deliveryType,
         approvalStatus: latest.approvalStatus,
         latestVersionNumber: latest.versionNumber,

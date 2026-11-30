@@ -3385,7 +3385,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(pending.pagination.total).toBe(1);
       // The tabs keep their numbers while one of them is selected.
       expect(pending.statusCounts).toEqual(all.statusCounts);
-      expect((await listAs('owner', { ...filters, search: 'combined FILTERS' })).pagination.total).toBe(2);
+      // The search also matches the project's name, which every design in it carries. On that day three designs were
+      // submitted (the one at 00:10 the next day is not), and their names are not searched for here.
+      expect((await listAs('owner', { ...filters, search: 'combined FILTERS' })).pagination.total).toBe(3);
     });
 
     it('reaches every one of more than a hundred records, once, in a stable order', async () => {
@@ -3472,6 +3474,8 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         expect(item.latestVersion.uploader.name).toBe('employee Test');
         expect(item.latestVersion.submittedAt).toBeTruthy();
       } finally {
+        // Versions first: the design refers to them, and the task must not outlive its design in the shared project.
+        await M.Version.destroy({ where: { deliverableId: sent.id } });
         await M.Deliverable.destroy({ where: { id: sent.id } });
         await M.Task.destroy({ where: { id: sent.taskId } });
       }
@@ -3558,7 +3562,8 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(await waiting('recipient')).toEqual(
         ['by-colleague', 'by-manager', 'manager-own', 'manager-upload', 'owner-own'],
       );
-      expect(await waiting('employee')).toEqual([]);
+      // Not a member of this project, so the project's tasks are not listed to them at all.
+      await expect(waiting('employee')).rejects.toThrow('Forbidden');
       await expect(reviews.approveTask(...actor('manager'), rows['by-owner'].taskId)).rejects.toThrow('Forbidden');
       await restricted('manager', 'EDIT_APPROVALS', 'NONE', async () => {
         expect(await waiting('manager')).toEqual([]);
