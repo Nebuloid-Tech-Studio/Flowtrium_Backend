@@ -1,0 +1,7 @@
+ts-jest[config] (WARN) 
+    The "ts-jest" config option "isolatedModules" is deprecated and will be removed in v30.0.0. Please use "isolatedModules: true" in /home/runner/work/Flowtrium_Backend/Flowtrium_Backend/tsconfig.json instead, see https://www.typescriptlang.org/tsconfig/#isolatedModules
+  
+  console.log
+    Bootstrap completed — all modules, permissions, roles, and role-permissions are present.
+
+      at bootstrapData (src/bootstrap/index.ts:88:11)

@@ -1,0 +1,3 @@
+job=database status=cancelled sha=1f86ae3572be5c9b176598e90337e1f536d19d6f run=46415376671.1
+=== live-db-tests.log
+=== migration.log
