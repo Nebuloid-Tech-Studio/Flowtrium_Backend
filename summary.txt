@@ -1,0 +1,8 @@
+job=backend status=success sha=c1a36f7af6bf62803cd78d86d544b84a9369ba81 run=46413222755.1
+=== build.log
+=== tests.log
+Test Suites: 5 skipped, 29 passed, 29 of 34 total
+Tests:       249 skipped, 669 passed, 918 total
+Snapshots:   0 total
+Time:        527.38 s
+=== typecheck.log
