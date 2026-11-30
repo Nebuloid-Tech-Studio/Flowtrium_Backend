@@ -711,6 +711,7 @@ export async function getGlobalTasks(
   );
   // What this viewer must decide: the same obligations the sidebar counts, so the marks and the count always agree.
   const { cachedReviewObligations } = await import('./approval-obligations');
+  const { timingOf } = await import('./approval-obligation-rules');
   const review = await cachedReviewObligations(userRole, userId, organizationId);
   const reviewable = new Set(review.taskReviewItems.map((item) => item.id));
   const tasks = rows.map((task) => ({
@@ -719,6 +720,8 @@ export async function getGlobalTasks(
     completedLate: late.has(task.id),
     // A review this viewer may decide now, and how many subtasks under this task are waiting for them.
     canDecideReview: reviewable.has(task.id),
+    // The task's deadline against the organization's today: overdue, due today, later or none. Approvals have no deadline.
+    reviewTiming: reviewable.has(task.id) ? timingOf(task.deadline, review.today) : null,
     subtasksAwaitingReview: review.subtasksWaitingByParent[task.id] ?? 0,
   }));
 
