@@ -58,6 +58,7 @@ export async function listGlobal(req: AuthRequest, res: Response, next: NextFunc
         dueDate: dueDate as string | undefined,
       completion: req.query.completion as 'ongoing' | 'completed' | undefined,
       workflow: req.query.workflow as 'revision' | undefined,
+      view: req.query.view as 'hierarchy' | undefined,
         overdue: overdue === 'true' || overdue === true,
       },
     );

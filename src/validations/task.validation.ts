@@ -235,6 +235,9 @@ export const globalListTasksValidation = [
   query('workflow')
     .optional()
     .isIn(['revision']).withMessage('Workflow must be revision'),
+  query('view')
+    .optional()
+    .isIn(['hierarchy']).withMessage('View must be hierarchy'),
   query('page')
     .optional()
     .isInt({ min: 1 }).withMessage('Page must be a positive integer')

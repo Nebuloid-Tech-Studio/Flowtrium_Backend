@@ -2262,6 +2262,143 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     });
   });
 
+  describe('the hierarchical task list', () => {
+    let inProject = '';
+    let alpha = '';
+    let beta = '';
+    const sub: Record<'one' | 'two' | 'three', string> = { one: '', two: '', three: '' };
+
+    beforeAll(async () => {
+      inProject = await newProject('Hierarchy');
+      for (const who of ['employee', 'colleague'] as const) {
+        await M.ProjectMember.create({ organizationId: orgA, projectId: inProject, userId: ids[who], roleInProject: 'MEMBER' });
+      }
+      alpha = await newTask('employee', 'Parent alpha secretive', inProject);
+      beta = await newTask('employee', 'Parent beta', inProject);
+      await M.Task.update({ deadline: '2030-01-05' }, { where: { id: alpha } });
+      await M.Task.update({ deadline: '2030-01-06' }, { where: { id: beta } });
+      const people = [['one', 'recipient'], ['two', 'colleague'], ['three', 'employee']] as const;
+      for (const [index, [key, who]] of people.entries()) {
+        sub[key] = (
+          await M.Task.create({
+            organizationId: orgA,
+            projectId: inProject,
+            parentTaskId: alpha,
+            taskType: TaskType.SUBTASK,
+            title: `Hierarchy subtask ${key}`,
+            statusId: statusIds.Assigned,
+            assigneeId: ids[who],
+            assignedBy: ids.manager,
+            createdBy: ids.manager,
+            deadline: `2030-01-0${index + 1}`,
+            priority: 'MEDIUM',
+            progress: 0,
+          })
+        ).id;
+      }
+    });
+
+    const listAs = (who: Who, query: Record<string, unknown> = {}) =>
+      taskService.getGlobalTasks(...actor(who), { projectId: inProject, type: 'ALL', view: 'hierarchy', ...query });
+    const shape = (result: any) => result.tasks.map((t: any) => [t.id, (t.children ?? []).map((c: any) => c.id)]);
+
+    it('lists parents with every subtask under them, each once, with its own details', async () => {
+      const result = await listAs('owner');
+      expect(shape(result)).toEqual([
+        [alpha, [sub.one, sub.two, sub.three]],
+        [beta, []],
+      ]);
+      expect(result.pagination.total).toBe(2);
+      expect(result.counts.total).toBe(5);
+      expect(result.tasks[0]).toMatchObject({ subtaskCount: 3, isContext: false });
+      const [first, second] = result.tasks[0].children;
+      expect([first.deadline, second.deadline]).toEqual(['2030-01-01', '2030-01-02']);
+      expect([first.assignee.id, second.assignee.id]).toEqual([ids.recipient, ids.colleague]);
+      expect(first.permissions).toBeDefined();
+      expect(shape(await listAs('manager'))).toEqual(shape(result));
+    });
+
+    it('shows a project member only the subtasks they could open, and counts only those', async () => {
+      for (const [who, own] of [['employee', sub.three], ['colleague', sub.two]] as const) {
+        const result = await listAs(who);
+        expect(shape(result)).toEqual([
+          [alpha, [own]],
+          [beta, []],
+        ]);
+        expect(result.tasks[0].subtaskCount).toBe(1);
+        expect(result.counts.total).toBe(3);
+        const text = JSON.stringify(result);
+        for (const hidden of Object.values(sub).filter((id) => id !== own)) expect(text).not.toContain(hidden);
+        // The flat views follow the same rule.
+        const flat = await listAs(who, { type: 'SUBTASK', view: undefined });
+        expect(flat.tasks.map((t: any) => t.id)).toEqual([own]);
+        expect((await listAs(who, { view: undefined })).pagination.total).toBe(3);
+      }
+      // The list agrees with what opening would allow.
+      await expect(reviews.getTaskReviewPage(...actor('employee'), sub.one)).rejects.toThrow('Forbidden');
+    });
+
+    it('lists a subtask alone, with nothing of its parent, for someone who cannot open the parent', async () => {
+      const result = await listAs('recipient');
+      expect(shape(result)).toEqual([[sub.one, []]]);
+      expect(result.counts.total).toBe(1);
+      const text = JSON.stringify(result);
+      for (const hidden of ['Parent alpha secretive', 'Parent beta', beta, sub.two, sub.three]) {
+        expect(text).not.toContain(hidden);
+      }
+      expect((await listAs('outsider')).tasks).toEqual([]);
+      const foreign = await taskService.getGlobalTasks(AppRole.OWNER, ids.otherOwner, orgB, {
+        projectId: inProject,
+        type: 'ALL',
+        view: 'hierarchy',
+      });
+      expect(foreign.tasks).toEqual([]);
+    });
+
+    it('shows the parent for context when only a subtask matches, without counting it', async () => {
+      for (const query of [{ search: 'Hierarchy subtask two' }, { assigneeId: ids.colleague }]) {
+        const result = await listAs('owner', query);
+        expect(shape(result)).toEqual([[alpha, [sub.two]]]);
+        expect(result.tasks[0]).toMatchObject({ isContext: true, subtaskCount: 3 });
+        expect(result.counts.total).toBe(1);
+        expect(result.pagination.total).toBe(1);
+      }
+      // A parent that matches while no subtask does is listed without them.
+      expect(shape(await listAs('owner', { search: 'Parent alpha' }))).toEqual([[alpha, []]]);
+    });
+
+    it('pages by family and never splits one', async () => {
+      const first = await listAs('owner', { limit: 1 });
+      expect(shape(first)).toEqual([[alpha, [sub.one, sub.two, sub.three]]]);
+      expect(first.pagination).toMatchObject({ total: 2, totalPages: 2 });
+      expect(shape(await listAs('owner', { limit: 1, page: 2 }))).toEqual([[beta, []]]);
+    });
+
+    it('applies the tabs to each task, with the parent as context in the other tab', async () => {
+      await M.Task.update({ statusId: statusIds.Completed }, { where: { id: sub.one } });
+      try {
+        const ongoing = await listAs('owner', { completion: 'ongoing' });
+        expect(shape(ongoing)).toEqual([
+          [alpha, [sub.two, sub.three]],
+          [beta, []],
+        ]);
+        expect(ongoing.tasks[0]).toMatchObject({ subtaskCount: 3, completedSubtasks: 1 });
+        const completed = await listAs('owner', { completion: 'completed' });
+        expect(shape(completed)).toEqual([[alpha, [sub.one]]]);
+        expect(completed.tasks[0].isContext).toBe(true);
+        expect(completed.counts).toMatchObject({ total: 5, ongoing: 4, completed: 1 });
+      } finally {
+        await M.Task.update({ statusId: statusIds.Assigned }, { where: { id: sub.one } });
+      }
+    });
+
+    it('keeps Tasks as parents only', async () => {
+      const result = await listAs('owner', { type: 'TASK', view: undefined });
+      expect(result.tasks.map((t: any) => t.id)).toEqual([alpha, beta]);
+      expect(result.tasks[0].children).toBeUndefined();
+    });
+  });
+
   describe('the task list tabs', () => {
     it('counts every matching task, keeps completed ones out of overdue, and filters returned work', async () => {
       const id = await newProject('Tabbed tasks');
