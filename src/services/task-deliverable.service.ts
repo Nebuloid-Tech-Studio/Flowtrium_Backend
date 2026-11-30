@@ -85,7 +85,7 @@ export function toVersionJson(version: TaskDeliverableVersion | Record<string, u
       url = null;
     } else {
       const provider = getStorageProvider();
-      url = provider.getPublicUrl ? provider.getPublicUrl(j.storageKey) : null;
+      url = j.storageKey && provider.getPublicUrl ? provider.getPublicUrl(j.storageKey) : null;
     }
   }
   return {
@@ -104,6 +104,7 @@ export function toVersionJson(version: TaskDeliverableVersion | Record<string, u
     uploader: j.uploader || null,
     submittedBy: j.submittedBy,
     submitter: j.submitter || null,
+    submittedAt: j.submittedAt ?? null,
     decidedBy: j.decidedBy,
     decider: j.decider || null,
     decisionComment: j.decisionComment,
@@ -519,6 +520,10 @@ export async function listVersions(
   const isOwner = userRole === Role.OWNER;
   const canApproveStage = taskAuthorization.canApproveStage(ctx, 'manager');
   const inReviewRound = await isInReview(organizationId, ctx.task);
+  // Loaded when needed, as the visibility rules are. The decision routes refuse an explicit "Edit Approvals" removal.
+  const permitted = canApproveStage
+    ? await (await import('./approval-eligibility')).mayDecideApprovals(userId, organizationId)
+    : false;
   const versions: Array<Record<string, unknown>> = rows
     .filter((row) => canSeeVersion(row, access))
     .map((row) => {
@@ -527,7 +532,7 @@ export async function listVersions(
         pending: row.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL,
         latest: row.versionNumber === deliverable.latestVersionNumber,
         inReviewRound,
-        canApproveStage,
+        canApproveStage: canApproveStage && permitted,
         isAssignee: ctx.isAssignee,
         isOwner,
         isUploader: row.uploadedBy === userId,
@@ -855,7 +860,10 @@ async function applyDecision(
   }
 
   let designName: string | null = null;
+  const { lockOpenProject } = await import('./project-lock');
   const saved = await sequelize.transaction(async (tx: Transaction) => {
+    // The project first, so it cannot be completed or archived while the decision is being saved.
+    await lockOpenProject(organizationId, ctx.task!.projectId, tx, { decision: true });
     // Task first, then design: the same lock order as uploads and submission. Concurrent decisions run one at a time.
     const task = await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
     if (!task) {

@@ -1,4 +1,10 @@
-import { Op } from 'sequelize';
+/**
+ * The design Approvals list. The database applies who may see what, picks each design's latest submitted version, and
+ * filters, counts and pages the result, so the records, the totals, the cards and the project choices all come from one
+ * definition. What a person can decide comes from `approval-eligibility`.
+ */
+import { Op, QueryTypes } from 'sequelize';
+import sequelize from '../config/database';
 import { Project } from '../models/project.model';
 import { Task } from '../models/task.model';
 import { TaskStatus } from '../models/task-status.model';
@@ -10,6 +16,20 @@ import { DeliverableApprovalState, Role, TaskPriority, AttachmentType } from '..
 import { TaskAuthorizationService } from './task-authorization.service';
 import { toVersionJson } from './task-deliverable.service';
 import { markExpiredFiles } from './design-expiry';
+import { decidableDesignIds } from './approval-eligibility';
+import { findTaskStatusByName } from './task-activity.service';
+import { completedStatusIds, projectStateFrom } from './project-state';
+import { openTaskSql, redactIntegrationSources, subtaskScope } from './task-visibility';
+import {
+  ApprovalCard,
+  ApprovalSort,
+  ApprovalView,
+  containsPattern,
+  dateIn,
+  orderClause,
+  recentSince,
+  usableTimezone,
+} from './approval-list-rules';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -29,235 +49,253 @@ export interface ApprovalsQuery {
   projectId?: string;
   priority?: TaskPriority;
   deliveryType?: AttachmentType;
+  view?: ApprovalView;
+  /** One summary card: exactly the records its number counts. */
+  card?: ApprovalCard;
+  /** Submission dates as the organization sees them, YYYY-MM-DD, both ends included. */
+  submittedFrom?: string;
+  submittedTo?: string;
+  sort?: ApprovalSort;
 }
 
 export interface ApprovalSummary {
-  pendingReview: number;
+  awaitingMyReview: number;
   dueToday: number;
   overdue: number;
-  approved: number;
-  rejected: number;
-  total: number;
+  recentlyApproved: number;
 }
 
 export interface ApprovalsPageResult {
   items: Array<Record<string, unknown>>;
-  pagination: {
-    page: number;
-    limit: number;
-    total: number;
-    totalPages: number;
-  };
+  pagination: { page: number; limit: number; total: number; totalPages: number };
   summary: ApprovalSummary;
   statusCounts: Record<string, number>;
+  /** The projects that have a record this person can see here, for the project filter. */
+  projects: Array<{ id: string; name: string }>;
 }
 
-const VALID_APPROVAL_STATES = new Set<string>(Object.values(DeliverableApprovalState));
+type Replacements = Record<string, unknown>;
 
-function buildTaskWhere(
-  organizationId: string,
-  approvalScope: Record<string | symbol, unknown> | null,
-  query: ApprovalsQuery,
-): Record<string, unknown> {
-  const where: Record<string | symbol, unknown> = { organizationId };
-
-  if (query.projectId) {
-    where.projectId = query.projectId;
-  }
-  if (query.priority) {
-    where.priority = query.priority;
-  }
-  if (approvalScope !== null) {
-    where[Op.and] = [approvalScope];
-  }
-
-  return where;
+function select<T extends object>(sql: string, replacements: Replacements): Promise<T[]> {
+  return sequelize.query<T>(sql, { replacements, type: QueryTypes.SELECT }) as Promise<T[]>;
 }
 
-async function loadLatestVersions(
-  organizationId: string,
-  deliverableIds: string[],
-): Promise<Map<string, TaskDeliverableVersion>> {
-  const latestByDeliverable = new Map<string, TaskDeliverableVersion>();
-  if (deliverableIds.length === 0) {
-    return latestByDeliverable;
-  }
-
-  // Submitted versions only: an unsubmitted draft never reaches the Approvals inbox or the dashboard.
-  const versions = await TaskDeliverableVersion.findAll({
-    where: {
-      organizationId,
-      deliverableId: { [Op.in]: deliverableIds },
-      [Op.or]: [{ approvalStatus: null }, { approvalStatus: { [Op.ne]: DeliverableApprovalState.DRAFT } }],
-    },
-    include: USER_INCLUDES,
-    order: [['versionNumber', 'DESC']],
-  });
-
-  for (const version of versions) {
-    if (!latestByDeliverable.has(version.deliverableId)) {
-      latestByDeliverable.set(version.deliverableId, version);
-    }
-  }
-  return latestByDeliverable;
+/** "column IN (...)", or FALSE for an empty list, which SQL cannot write as IN (). */
+function isOneOf(column: string, name: string, values: unknown[], replacements: Replacements): string {
+  if (values.length === 0) return 'FALSE';
+  replacements[name] = values;
+  return `${column} IN (:${name})`;
 }
 
-function toApprovalItem(
-  deliverable: TaskDeliverable,
-  latest: TaskDeliverableVersion | null,
-): Record<string, unknown> {
-  const d = deliverable.toJSON() as any;
-  const t = d.task || null;
-  const l = latest ? latest.toJSON() : null;
+/** A submitted version: one with no status needed no approval; a draft was never submitted. */
+const submitted = (alias: string) => `(${alias}."approvalStatus" IS NULL OR ${alias}."approvalStatus" <> 'DRAFT')`;
 
-  return {
-    id: d.id,
-    taskId: d.taskId,
-    deliverableId: d.id,
-    name: d.name,
-    description: d.description,
-    requiresApproval: d.requiresApproval,
-    deliveryType: l ? l.deliveryType : null,
-    approvalStatus: d.approvalStatus,
-    latestVersionNumber: d.latestVersionNumber,
-    // The task id lets a Drive-stored file get its signed-in download address.
-    latestVersion: latest ? toVersionJson(latest, d.taskId) : null,
-    task: {
-      id: t ? t.id : null,
-      title: t ? t.title : null,
-      description: t ? t.description : null,
-      priority: t ? t.priority : null,
-      deadline: t ? t.deadline || null : null,
-      projectId: t ? t.projectId : null,
-      project: t && t.project ? { id: t.project.id, name: t.project.name } : null,
-      assignee: t ? t.assignee || null : null,
-      status: t ? t.taskStatus || null : null,
-      taskType: t ? t.taskType : null,
-    },
-    // Convenience reviewer IDs (the actual persons are exposed via latestVersion).
-    submittedBy: l ? l.submittedBy : null,
-    submittedAt: l ? l.submittedAt : null,
-    decidedBy: l ? l.decidedBy : null,
-    decidedAt: l ? l.decidedAt : null,
-    createdAt: d.createdAt,
-    updatedAt: d.updatedAt,
-  };
-}
+const SUBMITTED_ON = 'COALESCE(v."submittedAt", v."createdAt")';
 
 /**
- * Aggregate counts for the Approvals summary cards and filter tabs. Computed
- * over the full authorized scope (ignoring search/status/project/priority
- * query filters) so the cards and tab badges stay stable while browsing.
+ * The records this person may see here, as the FROM and WHERE every query below shares. A record is listed when the
+ * person may open its task, and it is theirs to approve, their own submission or assigned work, or one they decided.
  */
-async function computeInboxStats(
+async function listScope(
+  userRole: Role,
+  userId: number,
   organizationId: string,
-  approvalScope: Record<string | symbol, unknown> | null,
-  deliveryType?: AttachmentType,
-): Promise<{ summary: ApprovalSummary; statusCounts: Record<string, number> }> {
-  const scopeTaskWhere: Record<string | symbol, unknown> = { organizationId };
-  if (approvalScope !== null) {
-    scopeTaskWhere[Op.and] = [approvalScope];
-  }
+  actionableIds: string[],
+  deliveryType: AttachmentType | undefined,
+) {
+  const [authority, visibility] = await Promise.all([
+    taskAuthorization.approvalAuthority(userRole, userId, organizationId),
+    subtaskScope(userRole, userId, organizationId),
+  ]);
+  const replacements: Replacements = { organizationId, viewer: userId };
+  const actionable = isOneOf('d."id"', 'actionable', actionableIds, replacements);
+  const mine = `(t."assigneeId" = :viewer OR EXISTS (
+      SELECT 1 FROM "task_deliverable_versions" own
+       WHERE own."deliverableId" = d."id" AND own."organizationId" = :organizationId
+         AND own."submittedBy" = :viewer AND ${submitted('own')}))`;
+  const decidedByMe = 'v."decidedBy" = :viewer';
 
-  const deliverables = await TaskDeliverable.findAll({
-    where: {
-      organizationId,
-      requiresApproval: true,
-      latestVersionNumber: { [Op.ne]: null },
-    },
-    attributes: ['id', 'approvalStatus'],
-    include: [
-      {
-        model: Task,
-        as: 'task',
-        required: true,
-        where: scopeTaskWhere,
-        attributes: ['id', 'deadline'],
-      },
-    ],
-  });
-
-  // When filtering by deliveryType, load latest versions to filter stats.
-  let latestVersionMap: Map<string, TaskDeliverableVersion> | null = null;
+  const conditions = [
+    'd."organizationId" = :organizationId',
+    'd."requiresApproval" = true',
+    'd."latestVersionNumber" IS NOT NULL',
+  ];
   if (deliveryType) {
-    const deliverableIds = deliverables.map((d) => (d.toJSON() as any).id);
-    latestVersionMap = await loadLatestVersions(organizationId, deliverableIds);
+    conditions.push('v."deliveryType" = :deliveryType');
+    replacements.deliveryType = deliveryType;
   }
-
-  let pendingReview = 0;
-  let approved = 0;
-  let rejected = 0;
-  let dueToday = 0;
-  let overdue = 0;
-  const statusCounts: Record<string, number> = { ALL: 0 };
-
-  // "Today" as the organization sees it; deadlines are plain YYYY-MM-DD dates.
-  const organization = await OrganizationSetting.findByPk(organizationId, { attributes: ['timezone'] });
-  let today: string;
-  try {
-    today = new Intl.DateTimeFormat('en-CA', { timeZone: organization?.timezone || 'Asia/Kolkata' }).format(new Date());
-  } catch {
-    today = new Date().toISOString().slice(0, 10);
+  if (visibility) {
+    // Having once submitted or decided something opens nothing: the task must still be open to them.
+    const open = openTaskSql('t', visibility);
+    Object.assign(replacements, open.replacements);
+    conditions.push(open.sql);
   }
-  for (const deliverable of deliverables) {
-    const d = deliverable.toJSON() as any;
-
-    // Filter by deliveryType on the latest version if requested.
-    if (deliveryType && latestVersionMap) {
-      const latest = latestVersionMap.get(d.id);
-      if (!latest || latest.deliveryType !== deliveryType) {
-        continue;
+  if (authority) {
+    const approves = ['t."assignedBy" = :viewer'];
+    if (authority.projectIds.length > 0) {
+      const inProject = isOneOf('t."projectId"', 'approves', authority.projectIds, replacements);
+      let assigner = 't."assignedBy" IS NULL';
+      if (authority.ownerIds.length > 0) {
+        replacements.owners = authority.ownerIds;
+        assigner += ' OR t."assignedBy" NOT IN (:owners)';
+      } else {
+        assigner += ' OR t."assignedBy" IS NOT NULL';
       }
+      approves.push(`(${inProject} AND (${assigner}))`);
     }
-
-    const status: string | null = d.approvalStatus || null;
-
-    statusCounts.ALL += 1;
-    if (status === DeliverableApprovalState.PENDING_APPROVAL) {
-      pendingReview += 1;
-    } else if (status === DeliverableApprovalState.APPROVED) {
-      approved += 1;
-    } else if (
-      status === DeliverableApprovalState.REJECTED ||
-      status === DeliverableApprovalState.CHANGES_REQUESTED
-    ) {
-      rejected += 1;
-    }
-
-    // Only work still waiting for a decision can be due or overdue; approved work is done.
-    const deadline = d.task?.deadline ? String(d.task.deadline).slice(0, 10) : null;
-    const waiting =
-      status !== DeliverableApprovalState.APPROVED &&
-      status !== DeliverableApprovalState.REJECTED;
-    if (deadline && waiting) {
-      if (deadline < today) {
-        overdue += 1;
-      } else if (deadline === today) {
-        dueToday += 1;
-      }
-    }
-
-    const key = status || 'DRAFT';
-    statusCounts[key] = (statusCounts[key] || 0) + 1;
+    conditions.push(`(${[...approves, mine, decidedByMe, actionable].join(' OR ')})`);
   }
 
-  for (const state of Object.values(DeliverableApprovalState)) {
-    if (statusCounts[state] === undefined) {
-      statusCounts[state] = 0;
-    }
-  }
+  const from = `FROM "task_deliverables" d
+    JOIN "tasks" t ON t."id" = d."taskId" AND t."organizationId" = :organizationId
+    JOIN "projects" p ON p."id" = t."projectId" AND p."organizationId" = :organizationId AND p."deletedAt" IS NULL
+    JOIN LATERAL (
+      SELECT latest.* FROM "task_deliverable_versions" latest
+       WHERE latest."deliverableId" = d."id" AND latest."organizationId" = :organizationId AND ${submitted('latest')}
+       ORDER BY latest."versionNumber" DESC LIMIT 1
+    ) v ON TRUE`;
 
+  return { from, conditions, replacements, actionable, mine, decidedByMe };
+}
+
+type Scope = Awaited<ReturnType<typeof listScope>>;
+
+/** Each card's condition. The card's number and its filtered list use this one text. */
+function cardConditions(scope: Scope): Record<ApprovalCard, string> {
   return {
-    summary: {
-      pendingReview,
-      dueToday,
-      overdue,
-      approved,
-      rejected,
-      total: statusCounts.ALL,
-    },
-    statusCounts,
+    AWAITING_MY_REVIEW: scope.actionable,
+    DUE_TODAY: `(${scope.actionable} AND t."deadline" = :today)`,
+    OVERDUE: `(${scope.actionable} AND t."deadline" < :today)`,
+    RECENTLY_APPROVED: `(v."approvalStatus" = 'APPROVED' AND v."decidedAt" IS NOT NULL
+      AND (v."decidedAt" AT TIME ZONE :timezone)::date BETWEEN :recentSince AND :today)`,
   };
+}
+
+const whereOf = (conditions: string[]) => `WHERE ${conditions.join(' AND ')}`;
+
+/** The filters other than status and card, which the status tabs' numbers also respect. */
+function filterConditions(scope: Scope, query: ApprovalsQuery, replacements: Replacements): string[] {
+  const conditions: string[] = [];
+  if (query.view === 'MY_SUBMISSIONS') conditions.push(scope.mine);
+  if (query.view === 'MY_REVIEWS') conditions.push(`(${scope.actionable} OR ${scope.decidedByMe})`);
+  if (query.projectId) {
+    conditions.push('t."projectId" = :projectId');
+    replacements.projectId = query.projectId;
+  }
+  if (query.priority) {
+    conditions.push('t."priority" = :priority');
+    replacements.priority = query.priority;
+  }
+  if (query.search) {
+    conditions.push('(d."name" ILIKE :search OR t."title" ILIKE :search OR p."name" ILIKE :search)');
+    replacements.search = containsPattern(query.search);
+  }
+  if (query.submittedFrom) {
+    conditions.push(`(${SUBMITTED_ON} AT TIME ZONE :timezone)::date >= :submittedFrom`);
+    replacements.submittedFrom = query.submittedFrom;
+  }
+  if (query.submittedTo) {
+    conditions.push(`(${SUBMITTED_ON} AT TIME ZONE :timezone)::date <= :submittedTo`);
+    replacements.submittedTo = query.submittedTo;
+  }
+  return conditions;
+}
+
+interface PageRow {
+  id: string;
+  versionId: string;
+}
+
+/** Loads the page's designs, in the order the database put them in. */
+async function loadItems(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  rows: PageRow[],
+  actionable: Set<string>,
+): Promise<Array<Record<string, unknown>>> {
+  if (rows.length === 0) return [];
+  const [designs, versions, underReview, completedIds] = await Promise.all([
+    TaskDeliverable.findAll({
+      where: { organizationId, id: { [Op.in]: rows.map((r) => r.id) } },
+      include: [
+        {
+          model: Task,
+          as: 'task',
+          required: true,
+          where: { organizationId },
+          attributes: ['id', 'title', 'priority', 'deadline', 'taskType', 'projectId', 'statusId', 'assigneeId'],
+          include: [
+            { model: Project, as: 'project', attributes: ['id', 'name', 'status', 'statusId', 'archivedAt'] },
+            { model: User, as: 'assignee', attributes: USER_ATTRS },
+            { model: TaskStatus, as: 'taskStatus', attributes: ['id', 'name', 'color', 'isCompleted'] },
+          ],
+        },
+      ],
+    }),
+    TaskDeliverableVersion.findAll({
+      where: { organizationId, id: { [Op.in]: rows.map((r) => r.versionId) } },
+      include: USER_INCLUDES,
+    }),
+    findTaskStatusByName(organizationId, 'Under Review'),
+    completedStatusIds(organizationId),
+  ]);
+  const designById = new Map(designs.map((d) => [d.id, d]));
+  const versionById = new Map(versions.map((v) => [v.id, v]));
+
+  return rows.flatMap((row) => {
+    const design = designById.get(row.id);
+    const version = versionById.get(row.versionId);
+    if (!design || !version) return [];
+    const d = design.toJSON() as any;
+    const latest = version.toJSON() as any;
+    const t = d.task;
+    const projectState = t.project ? projectStateFrom(t.project, completedIds).lifecycle : 'ongoing';
+    return [
+      {
+        id: d.id,
+        taskId: d.taskId,
+        deliverableId: d.id,
+        name: d.name,
+        description: d.description,
+        requiresApproval: d.requiresApproval,
+        description: d.description,
+        deliveryType: latest.deliveryType,
+        approvalStatus: latest.approvalStatus,
+        latestVersionNumber: latest.versionNumber,
+        // The task id lets a Drive-stored file get its signed-in download address.
+        latestVersion: toVersionJson(version, d.taskId),
+        task: {
+          id: t.id,
+          title: t.title,
+          priority: t.priority,
+          deadline: t.deadline || null,
+          projectId: t.projectId,
+          project: t.project ? { id: t.project.id, name: t.project.name } : null,
+          projectState,
+          assignee: t.assignee || null,
+          status: t.taskStatus || null,
+          taskType: t.taskType,
+        },
+        /** Whether this person may decide it now. */
+        canDecide: actionable.has(d.id),
+        /** A stored "pending" design can be decided only while this is true. */
+        inActiveReview:
+          latest.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL &&
+          !!underReview &&
+          t.statusId === underReview.id &&
+          projectState === 'ongoing',
+        submittedBy: latest.submittedBy,
+        submitter: latest.submitter || null,
+        submittedAt: latest.submittedAt || latest.createdAt,
+        decidedBy: latest.decidedBy,
+        decider: latest.decider || null,
+        decidedAt: latest.decidedAt,
+        createdAt: d.createdAt,
+        updatedAt: d.updatedAt,
+      },
+    ];
+  });
 }
 
 export async function listApprovals(
@@ -266,125 +304,104 @@ export async function listApprovals(
   organizationId: string,
   query: ApprovalsQuery = {},
 ): Promise<ApprovalsPageResult> {
-  const approvalScope = await taskAuthorization.approvalTaskScope(userRole, userId, organizationId);
+  const actionableIds = await decidableDesignIds(userRole, userId, organizationId);
+  const scope = await listScope(userRole, userId, organizationId, actionableIds, query.deliveryType);
 
-  const deliverableWhere: Record<string | symbol, unknown> = {
-    organizationId,
-    requiresApproval: true,
-    latestVersionNumber: { [Op.ne]: null },
-  };
-
-  if (query.search) {
-    deliverableWhere[Op.or] = [
-      { name: { [Op.iLike]: `%${query.search}%` } },
-      { '$task.title$': { [Op.iLike]: `%${query.search}%` } },
-      { '$task.project.name$': { [Op.iLike]: `%${query.search}%` } },
-    ];
-  }
-
-  if (query.status && query.status !== 'ALL' && VALID_APPROVAL_STATES.has(query.status)) {
-    deliverableWhere.approvalStatus = query.status;
-  }
+  // "Today" as the organization sees it; deadlines are plain YYYY-MM-DD dates.
+  const organization = await OrganizationSetting.findByPk(organizationId, { attributes: ['timezone'] });
+  const timezone = usableTimezone(organization?.timezone);
+  const today = dateIn(timezone, new Date());
+  const base: Replacements = { ...scope.replacements, timezone, today, recentSince: recentSince(today) };
 
   const page = Math.max(1, query.page || 1);
   const limit = Math.min(100, Math.max(1, query.limit || 10));
-  const offset = (page - 1) * limit;
 
-  // When filtering by deliveryType (which lives on versions, not deliverables),
-  // over-fetch to compensate for items that will be filtered out.
-  const needsDeliveryTypeFilter = !!query.deliveryType;
-  const fetchLimit = needsDeliveryTypeFilter ? Math.min(100, limit * 4) : limit;
-  const fetchOffset = needsDeliveryTypeFilter ? 0 : offset;
-
-  const include = [
-    {
-      model: Task,
-      as: 'task',
-      required: true,
-      where: buildTaskWhere(organizationId, approvalScope, query),
-      attributes: [
-        'id',
-        'title',
-        'priority',
-        'deadline',
-        'taskType',
-        'projectId',
-        'statusId',
-        'assigneeId',
-      ],
-      include: [
-        { model: Project, as: 'project', attributes: ['id', 'name'] },
-        { model: User, as: 'assignee', attributes: USER_ATTRS },
-        {
-          model: TaskStatus,
-          as: 'taskStatus',
-          attributes: ['id', 'name', 'color', 'isCompleted'],
-        },
-      ],
-    },
-  ];
-
-  const { rows, count } = await TaskDeliverable.findAndCountAll({
-    where: deliverableWhere,
-    include,
-    distinct: true,
-    order: [
-      ['updatedAt', 'DESC'],
-      ['createdAt', 'DESC'],
-    ],
-    limit: fetchLimit,
-    offset: fetchOffset,
-  });
-
-  const latestByDeliverable = await loadLatestVersions(
-    organizationId,
-    rows.map((d) => d.id),
-  );
-
-  const items: Array<Record<string, unknown>> = [];
-  for (const deliverable of rows) {
-    const latest = latestByDeliverable.get(deliverable.id) || null;
-    if (!latest) {
-      continue;
-    }
-    // Filter by deliveryType on the latest version if requested.
-    if (needsDeliveryTypeFilter && latest.deliveryType !== query.deliveryType) {
-      continue;
-    }
-    items.push(toApprovalItem(deliverable, latest));
+  const cards = cardConditions(scope);
+  const filtered: Replacements = { ...base };
+  const filters = filterConditions(scope, query, filtered);
+  const matching = [...scope.conditions, ...filters];
+  if (query.status && query.status !== 'ALL') {
+    matching.push('v."approvalStatus" = :status');
+    filtered.status = query.status;
   }
+  if (query.card) matching.push(cards[query.card]);
 
-  // When filtering by deliveryType, paginate the filtered results in-memory.
-  let paginatedItems = items;
-  let filteredCount = Number(count);
-  if (needsDeliveryTypeFilter) {
-    filteredCount = items.length;
-    const start = (page - 1) * limit;
-    paginatedItems = items.slice(start, start + limit);
-  }
+  const [rows, totals, byStatus, cardTotals, projects] = await Promise.all([
+    select<PageRow>(
+      `SELECT "id", "versionId" FROM (
+         SELECT d."id" AS "id", v."id" AS "versionId", ${SUBMITTED_ON} AS "submittedOn",
+                t."deadline" AS "deadline", (${scope.actionable}) AS "actionable"
+           ${scope.from} ${whereOf(matching)}
+       ) listed
+       ORDER BY ${orderClause(query.sort ?? 'NEWEST')}
+       LIMIT :limit OFFSET :offset`,
+      { ...filtered, limit, offset: (page - 1) * limit },
+    ),
+    select<{ total: number }>(`SELECT COUNT(*)::int AS "total" ${scope.from} ${whereOf(matching)}`, filtered),
+    select<{ status: string | null; total: number }>(
+      `SELECT v."approvalStatus"::text AS "status", COUNT(*)::int AS "total"
+         ${scope.from} ${whereOf([...scope.conditions, ...filters])}
+        GROUP BY v."approvalStatus"`,
+      filtered,
+    ),
+    // The cards cover everything this person may see here, whatever the list is filtered to.
+    select<ApprovalSummary>(
+      `SELECT COUNT(*) FILTER (WHERE ${cards.AWAITING_MY_REVIEW})::int AS "awaitingMyReview",
+              COUNT(*) FILTER (WHERE ${cards.DUE_TODAY})::int AS "dueToday",
+              COUNT(*) FILTER (WHERE ${cards.OVERDUE})::int AS "overdue",
+              COUNT(*) FILTER (WHERE ${cards.RECENTLY_APPROVED})::int AS "recentlyApproved"
+         ${scope.from} ${whereOf(scope.conditions)}`,
+      base,
+    ),
+    select<{ id: string; name: string }>(
+      `SELECT DISTINCT p."id", p."name" ${scope.from} ${whereOf(scope.conditions)} ORDER BY p."name", p."id"`,
+      base,
+    ),
+  ]);
 
+  const items = await loadItems(userRole, userId, organizationId, rows, new Set(actionableIds));
   await markExpiredFiles(
     organizationId,
     items.map((item) => item.latestVersion as Record<string, unknown> | null),
   );
-  const { redactIntegrationSources } = await import('./task-visibility');
   await redactIntegrationSources(userRole, userId, organizationId, items);
 
-  const { summary, statusCounts } = await computeInboxStats(
-    organizationId,
-    approvalScope,
-    query.deliveryType,
-  );
+  const statusCounts: Record<string, number> = { ALL: 0 };
+  for (const state of Object.values(DeliverableApprovalState)) statusCounts[state] = 0;
+  for (const row of byStatus) {
+    statusCounts.ALL += row.total;
+    if (row.status) statusCounts[row.status] = row.total;
+  }
 
+  const total = totals[0]?.total ?? 0;
   return {
-    items: needsDeliveryTypeFilter ? paginatedItems : items,
-    pagination: {
-      page,
-      limit,
-      total: needsDeliveryTypeFilter ? filteredCount : Number(count),
-      totalPages: Math.ceil((needsDeliveryTypeFilter ? filteredCount : Number(count)) / limit),
-    },
-    summary,
+    items,
+    pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+    summary: cardTotals[0] ?? { awaitingMyReview: 0, dueToday: 0, overdue: 0, recentlyApproved: 0 },
     statusCounts,
+    projects,
   };
+}
+
+/**
+ * The designs waiting for this person's decision, for the dashboard and the Projects page: the Approvals page's
+ * "Awaiting my review" card. Nothing is counted or named for someone who may not open that page.
+ */
+export async function designsAwaitingReview(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  limit = 1,
+): Promise<{ total: number; items: Array<Record<string, unknown>> }> {
+  const { getEffectivePermissions } = await import('./effective-permissions.service');
+  const held = await getEffectivePermissions(userId, organizationId);
+  const holds = (key: string) => (held.get(key) ?? 'NONE') !== 'NONE';
+  if (!holds('VIEW_APPROVALS') || !holds('VIEW_TASKS')) return { total: 0, items: [] };
+  const result = await listApprovals(userRole, userId, organizationId, {
+    card: 'AWAITING_MY_REVIEW',
+    deliveryType: AttachmentType.DESIGN,
+    sort: 'URGENCY',
+    limit,
+  });
+  return { total: result.pagination.total, items: result.items };
 }

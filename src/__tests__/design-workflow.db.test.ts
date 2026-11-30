@@ -230,6 +230,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     app.use(express.json());
     app.use('/uploads', draftUploadGuard, express.static(uploadDir));
     app.use('/api/projects', (await import('../routes/project.routes')).default);
+    app.use('/api/approvals', (await import('../routes/approvals.routes')).default);
     app.use('/api/users', (await import('../routes/user.routes')).default);
     app.use('/api/roles', (await import('../routes/role.routes')).default);
     app.use('/api/notifications', (await import('../routes/notification.routes')).default);
@@ -1517,7 +1518,10 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         activeProjects: 12,
         delayedProjects: 2,
         upcomingDeadlines: 2,
-        pendingApprovals: 3,
+        // The two tasks under review in open projects. The pending design on a task that is not under review can be
+        // decided by nobody, so it is in neither number.
+        pendingApprovals: 2,
+        designsAwaitingMyReview: 0,
         tabs: { ongoing: 14, completed: 1, archived: 1 },
       });
       expect(await summaryOf('owner')).toEqual(ownerBefore);
@@ -1530,6 +1534,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         delayedProjects: 0,
         upcomingDeadlines: 0,
         pendingApprovals: 0,
+        designsAwaitingMyReview: 0,
       });
 
       const managerBefore = await summaryOf('manager');
@@ -3098,6 +3103,466 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       await taskService.deleteTask(...actor('owner'), taskId);
       expect(onDisk(otherKey)).toBe(false);
       expect(inDrive('drivedeleted.png')).toHaveLength(0);
+    });
+  });
+
+  describe('the design approvals list', () => {
+    let rules: typeof import('../services/approval-list-rules');
+    let CoManager: any;
+    let Override: any;
+    let Permission: any;
+    let today = '';
+    let matrix = '';
+    const rows: Record<string, { taskId: string; id: string; versionId: string }> = {};
+
+    interface Fabricated {
+      project: string;
+      name: string;
+      status?: DeliverableApprovalState;
+      taskStatus?: string;
+      assignee?: Who;
+      assignedBy?: Who | null;
+      uploadedBy?: Who;
+      submittedBy?: Who;
+      submittedAt?: Date;
+      decidedBy?: Who;
+      decidedAt?: Date;
+      deadline?: string | null;
+      parentTaskId?: string | null;
+      taskTitle?: string;
+    }
+
+    /** A submitted design as the database holds it, without a file: what the list and the decision rules read. */
+    async function fabricate(f: Fabricated) {
+      const status = f.status ?? DeliverableApprovalState.PENDING_APPROVAL;
+      const assignee = f.assignee ?? 'employee';
+      const task = await M.Task.create({
+        organizationId: orgA,
+        projectId: f.project,
+        parentTaskId: f.parentTaskId ?? null,
+        taskType: f.parentTaskId ? TaskType.SUBTASK : TaskType.TASK,
+        title: f.taskTitle ?? `Task for ${f.name}`,
+        statusId: statusIds[f.taskStatus ?? 'Under Review'],
+        assigneeId: ids[assignee],
+        assignedBy: f.assignedBy === null ? null : ids[f.assignedBy ?? 'manager'],
+        createdBy: ids.manager,
+        priority: 'MEDIUM',
+        progress: 0,
+        deadline: f.deadline ?? null,
+      });
+      const design = await M.Deliverable.create({
+        organizationId: orgA,
+        taskId: task.id,
+        name: f.name,
+        requiresApproval: true,
+        approvalStatus: status,
+        latestVersionNumber: 1,
+        createdBy: ids[assignee],
+      });
+      const version = await M.Version.create({
+        organizationId: orgA,
+        deliverableId: design.id,
+        versionNumber: 1,
+        deliveryType: 'DESIGN',
+        originalName: `${f.name}.png`,
+        approvalStatus: status,
+        uploadedBy: ids[f.uploadedBy ?? assignee],
+        submittedBy: ids[f.submittedBy ?? assignee],
+        submittedAt: f.submittedAt ?? new Date(),
+        decidedBy: f.decidedBy ? ids[f.decidedBy] : null,
+        decidedAt: f.decidedAt ?? null,
+      });
+      return { taskId: task.id as string, id: design.id as string, versionId: version.id as string };
+    }
+
+    const listAs = (who: Who, query: Record<string, unknown> = {}, role: AppRole = roleOf[who]) =>
+      approvals.listApprovals(role, ids[who], orgA, { limit: 100, ...query });
+
+    /** Every page of one list. */
+    async function everyPage(who: Who, query: Record<string, unknown>) {
+      const first = await listAs(who, { ...query, page: 1 });
+      const items = [...first.items];
+      for (let page = 2; page <= first.pagination.totalPages; page++) {
+        const next = await listAs(who, { ...query, page });
+        expect(next.pagination.total).toBe(first.pagination.total);
+        items.push(...next.items);
+      }
+      return { items, total: first.pagination.total as number, pages: first.pagination.totalPages as number };
+    }
+
+    const namesIn = (result: { items: any[] }) => result.items.map((i: any) => i.name).sort();
+    const decidableIn = (result: { items: any[] }) =>
+      result.items.filter((i: any) => i.canDecide).map((i: any) => i.name).sort();
+    const shiftedDay = (offset: number) => {
+      const day = new Date(`${today}T00:00:00Z`);
+      day.setUTCDate(day.getUTCDate() + offset);
+      return day.toISOString().slice(0, 10);
+    };
+
+    beforeAll(async () => {
+      rules = await import('../services/approval-list-rules');
+      CoManager = (await import('../models/project-co-manager.model')).ProjectCoManager;
+      Override = (await import('../models/permission-override.model')).UserPermissionOverride;
+      Permission = (await import('../models/permission.model')).Permission;
+      today = rules.dateIn('Asia/Kolkata', new Date());
+
+      matrix = await newProject('Approval matrix');
+      await M.ProjectMember.create({ organizationId: orgA, projectId: matrix, userId: ids.manager, roleInProject: 'MANAGER' });
+      await M.ProjectMember.create({ organizationId: orgA, projectId: matrix, userId: ids.colleague, roleInProject: 'MEMBER' });
+      await CoManager.create({ organizationId: orgA, projectId: matrix, userId: ids.recipient, canApproveWork: true });
+      const make = async (name: string, extra: Partial<Fabricated>) => {
+        rows[name] = await fabricate({ project: matrix, name, taskTitle: name, ...extra });
+      };
+      await make('by-manager', { deadline: today });
+      await make('by-owner', { assignedBy: 'owner', deadline: shiftedDay(1) });
+      await make('by-colleague', { assignedBy: 'colleague', deadline: shiftedDay(-1) });
+      await make('manager-own', { assignee: 'manager', assignedBy: 'colleague' });
+      await make('manager-upload', { uploadedBy: 'manager' });
+      await make('owner-own', { assignee: 'owner' });
+    });
+
+    async function restricted(who: Who, key: string, accessLevel: string, run: () => Promise<void>) {
+      const permission = await Permission.findOne({ where: { key } });
+      const where = { organizationId: orgA, userId: ids[who], permissionId: permission.id };
+      await Override.create({ ...where, accessLevel });
+      try {
+        await run();
+      } finally {
+        await Override.destroy({ where });
+      }
+    }
+
+    const ALL_SIX = ['by-colleague', 'by-manager', 'by-owner', 'manager-own', 'manager-upload', 'owner-own'];
+    const expected: Array<[string, Who, AppRole, string[]]> = [
+      ['the Owner, their own work included', 'owner', AppRole.OWNER, ALL_SIX],
+      ['an Admin', 'outsider', AppRole.ADMIN, ALL_SIX],
+      ['the project manager, never their own work or upload, nor what the Owner assigned', 'manager', AppRole.MANAGER,
+        ['by-colleague', 'by-manager', 'owner-own']],
+      ['whoever assigned the task', 'colleague', AppRole.EMPLOYEE, ['by-colleague', 'manager-own']],
+      ['a co-manager who may approve', 'recipient', AppRole.EMPLOYEE,
+        ['by-colleague', 'by-manager', 'manager-own', 'manager-upload', 'owner-own']],
+      ['the employee doing the work', 'employee', AppRole.EMPLOYEE, []],
+    ];
+
+    it.each(expected)('offers Review to %s', async (_label, who, role, decidable) => {
+      const result = await listAs(who, { projectId: matrix }, role);
+      expect(decidableIn(result)).toEqual(decidable);
+      // The list, built in bulk, says what the single-design endpoint says.
+      for (const item of result.items as any[]) {
+        const versions = await designs.listVersions(role, ids[who], orgA, item.taskId, item.id);
+        expect({ name: item.name, canDecide: versions[versions.length - 1].canDecide }).toEqual({
+          name: item.name,
+          canDecide: item.canDecide,
+        });
+      }
+      const mine = await listAs(who, { projectId: matrix, card: 'AWAITING_MY_REVIEW' }, role);
+      expect(namesIn(mine)).toEqual(decidable);
+    });
+
+    it('lists only what is theirs to approve or to follow', async () => {
+      expect(namesIn(await listAs('employee', { projectId: matrix }))).toEqual(
+        ['by-colleague', 'by-manager', 'by-owner', 'manager-upload'],
+      );
+      expect(namesIn(await listAs('colleague', { projectId: matrix }))).toEqual(['by-colleague', 'manager-own']);
+    });
+
+    it('offers nothing to someone whose Edit Approvals permission was reduced', async () => {
+      await restricted('manager', 'EDIT_APPROVALS', 'VIEW', async () => {
+        const result = await listAs('manager', { projectId: matrix });
+        expect(decidableIn(result)).toEqual([]);
+        expect(result.summary.awaitingMyReview).toBe(0);
+        const one = rows['by-manager'];
+        const versions = await designs.listVersions(...actor('manager'), one.taskId, one.id);
+        expect(versions[versions.length - 1].canDecide).toBe(false);
+      });
+    });
+
+    it('needs both View Approvals and View Tasks', async () => {
+      expect((await api('manager', 'GET', '/api/approvals')).status).toBe(200);
+      for (const key of ['VIEW_TASKS', 'VIEW_APPROVALS']) {
+        await restricted('manager', key, 'NONE', async () => {
+          const refused = await api('manager', 'GET', '/api/approvals');
+          expect(refused.status).toBe(403);
+          expect(JSON.stringify(refused.body)).not.toContain('by-manager');
+          expect(await approvals.designsAwaitingReview(...actor('manager'))).toEqual({ total: 0, items: [] });
+        });
+      }
+    });
+
+    it('refuses filters it does not know', async () => {
+      for (const query of ['card=EVERYTHING', 'view=OTHERS', 'sort=name', 'submittedFrom=2026-02-30', 'projectId=1']) {
+        expect((await api('owner', 'GET', `/api/approvals?${query}`)).status).toBe(422);
+      }
+    });
+
+    it('shows another organization none of it: records, counts or project choices', async () => {
+      const theirs = await approvals.listApprovals(AppRole.OWNER, ids.otherOwner, orgB, { projectId: matrix });
+      expect(theirs.items).toEqual([]);
+      expect(theirs.pagination.total).toBe(0);
+      expect(JSON.stringify(theirs)).not.toContain('Approval matrix');
+    });
+
+    it('gives each card the number its list holds, for every viewer', async () => {
+      const cards = {
+        AWAITING_MY_REVIEW: 'awaitingMyReview',
+        DUE_TODAY: 'dueToday',
+        OVERDUE: 'overdue',
+        RECENTLY_APPROVED: 'recentlyApproved',
+      } as const;
+      for (const who of ['owner', 'manager', 'colleague', 'recipient', 'employee'] as const) {
+        const { summary } = await listAs(who, {});
+        for (const [card, key] of Object.entries(cards)) {
+          const filtered = await everyPage(who, { card, limit: 3 });
+          expect({ who, card, total: filtered.total, listed: filtered.items.length }).toEqual({
+            who,
+            card,
+            total: summary[key],
+            listed: summary[key],
+          });
+        }
+        // Filtering the list never changes the cards.
+        expect((await listAs(who, { projectId: matrix, search: 'nothing-matches' })).summary).toEqual(summary);
+      }
+      expect(namesIn(await listAs('owner', { projectId: matrix, card: 'DUE_TODAY' }))).toEqual(['by-manager']);
+      expect(namesIn(await listAs('owner', { projectId: matrix, card: 'OVERDUE' }))).toEqual(['by-colleague']);
+      // Urgency counts only what waits on the viewer.
+      expect(namesIn(await listAs('employee', { projectId: matrix, card: 'OVERDUE' }))).toEqual([]);
+    });
+
+    it('calls the last seven calendar days in the organization timezone recent', async () => {
+      const project = await newProject('Recently approved');
+      const since = rules.recentSince(today);
+      const firstMoment = new Date(`${since}T00:00:30+05:30`);
+      const approved = { status: DeliverableApprovalState.APPROVED, decidedBy: 'manager' as Who, taskStatus: 'Completed' };
+      await fabricate({ project, name: 'first-moment', ...approved, decidedAt: firstMoment });
+      await fabricate({ project, name: 'a-minute-early', ...approved, decidedAt: new Date(firstMoment.getTime() - 60_000) });
+      await fabricate({ project, name: 'just-now', ...approved, decidedAt: new Date() });
+      const superseded = await fabricate({ project, name: 'resubmitted', ...approved, decidedAt: new Date() });
+      await M.Version.create({
+        organizationId: orgA,
+        deliverableId: superseded.id,
+        versionNumber: 2,
+        deliveryType: 'DESIGN',
+        originalName: 'resubmitted-2.png',
+        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
+        uploadedBy: ids.employee,
+        submittedBy: ids.employee,
+        submittedAt: new Date(),
+      });
+      await M.Deliverable.update(
+        { latestVersionNumber: 2, approvalStatus: DeliverableApprovalState.PENDING_APPROVAL },
+        { where: { id: superseded.id } },
+      );
+      expect(namesIn(await listAs('owner', { projectId: project, card: 'RECENTLY_APPROVED' }))).toEqual(
+        ['first-moment', 'just-now'],
+      );
+    });
+
+    it('combines search, project, status and submission dates, in the organization timezone', async () => {
+      const project = await newProject('Combined filters');
+      // 23:50 on 10 March in Kolkata is still 10 March there.
+      const late = new Date('2026-03-10T23:50:00+05:30');
+      await fabricate({ project, name: '100%_done', submittedAt: late });
+      await fabricate({ project, name: '100XXdone', submittedAt: late });
+      await fabricate({ project, name: '100%_done later', submittedAt: new Date('2026-03-11T00:10:00+05:30') });
+      await fabricate({
+        project,
+        name: '100%_done approved',
+        submittedAt: late,
+        status: DeliverableApprovalState.APPROVED,
+      });
+      const filters = {
+        projectId: project,
+        search: '100%_',
+        submittedFrom: '2026-03-10',
+        submittedTo: '2026-03-10',
+      };
+      const all = await listAs('owner', filters);
+      expect(namesIn(all)).toEqual(['100%_done', '100%_done approved']);
+      expect(all.statusCounts).toMatchObject({ ALL: 2, PENDING_APPROVAL: 1, APPROVED: 1 });
+      const pending = await listAs('owner', { ...filters, status: DeliverableApprovalState.PENDING_APPROVAL });
+      expect(namesIn(pending)).toEqual(['100%_done']);
+      expect(pending.pagination.total).toBe(1);
+      // The tabs keep their numbers while one of them is selected.
+      expect(pending.statusCounts).toEqual(all.statusCounts);
+      expect((await listAs('owner', { ...filters, search: 'combined FILTERS' })).pagination.total).toBe(2);
+    });
+
+    it('reaches every one of more than a hundred records, once, in a stable order', async () => {
+      const project = await newProject('Paged approvals');
+      const submittedAt = new Date('2026-04-01T10:00:00Z');
+      const made: string[] = [];
+      // The same submission time throughout, so only the tie-breaker orders them.
+      for (let i = 0; i < 105; i++) {
+        made.push((await fabricate({ project, name: `paged-${i}`, submittedAt })).id);
+      }
+      for (const sort of ['NEWEST', 'OLDEST', 'URGENCY']) {
+        const walked = await everyPage('owner', { projectId: project, deliveryType: 'DESIGN', sort, limit: 10 });
+        expect(walked.total).toBe(105);
+        expect(walked.pages).toBe(11);
+        expect(walked.items.map((i: any) => i.id)).toEqual([...made].sort());
+      }
+      const beyond = await listAs('owner', { projectId: project, page: 99, limit: 10 });
+      expect(beyond.items).toEqual([]);
+      expect(beyond.pagination.total).toBe(105);
+
+      // The dashboard's number is not limited to the designs it lists.
+      const { getDashboard } = await import('../services/dashboard.service');
+      const dashboard: any = await getDashboard(...actor('owner'));
+      const { summary } = await listAs('owner', { deliveryType: 'DESIGN' });
+      expect(summary.awaitingMyReview).toBeGreaterThanOrEqual(105);
+      expect(dashboard.summary.designsAwaitingMyReview).toBe(summary.awaitingMyReview);
+      expect(dashboard.pendingApprovals.length).toBeLessThanOrEqual(5);
+      const cards = await api('owner', 'GET', '/api/projects/summary');
+      expect(cards.body.data.designsAwaitingMyReview).toBe(summary.awaitingMyReview);
+    });
+
+    it('keeps a hidden subtask out of records, search and project choices, and never names its parent', async () => {
+      const project = await newProject('Hidden subtask project');
+      const parent = await M.Task.create({
+        organizationId: orgA,
+        projectId: project,
+        title: 'Zeta parent',
+        statusId: statusIds.Assigned,
+        createdBy: ids.manager,
+        taskType: TaskType.TASK,
+        priority: 'MEDIUM',
+        progress: 0,
+      });
+      // The employee submitted it once; it has since been given to someone else.
+      await fabricate({
+        project,
+        name: 'zeta-design',
+        taskTitle: 'Zeta subtask',
+        parentTaskId: parent.id,
+        assignee: 'outsider',
+        submittedBy: 'employee',
+        uploadedBy: 'employee',
+      });
+
+      const former = await listAs('employee', { search: 'zeta' });
+      expect(former.items).toEqual([]);
+      expect(former.pagination.total).toBe(0);
+      expect(former.projects.map((p: any) => p.id)).not.toContain(project);
+      expect((await listAs('employee', { view: 'MY_SUBMISSIONS', projectId: project })).items).toEqual([]);
+
+      const current = await listAs('outsider', { search: 'zeta' });
+      expect(namesIn(current)).toEqual(['zeta-design']);
+      expect(current.projects.map((p: any) => p.id)).toContain(project);
+      expect(JSON.stringify(current)).not.toContain('Zeta parent');
+    });
+
+    it('counts assigned work and past submissions as mine, and names the submitter rather than the uploader', async () => {
+      // The manager is given a task in a project they have no part in running.
+      const project = await newProject('Not run by the manager', ids.owner);
+      await fabricate({ project, name: 'managers-assignment', assignee: 'manager', assignedBy: 'owner' });
+      const sent = await fabricate({
+        project: matrix,
+        name: 'sent-by-colleague',
+        uploadedBy: 'employee',
+        submittedBy: 'colleague',
+      });
+      try {
+        expect(namesIn(await listAs('manager', { view: 'MY_SUBMISSIONS', projectId: project }))).toEqual(
+          ['managers-assignment'],
+        );
+        const [item] = (await listAs('colleague', { view: 'MY_SUBMISSIONS', projectId: matrix })).items as any[];
+        expect(item.name).toBe('sent-by-colleague');
+        expect(item.submitter.name).toBe('colleague Test');
+        expect(item.latestVersion.uploader.name).toBe('employee Test');
+        expect(item.latestVersion.submittedAt).toBeTruthy();
+      } finally {
+        await M.Deliverable.destroy({ where: { id: sent.id } });
+        await M.Task.destroy({ where: { id: sent.taskId } });
+      }
+    });
+
+    it('keeps closed projects in the history and lets nothing be decided in them', async () => {
+      const project = await newProject('Closing approvals');
+      const one = await fabricate({ project, name: 'closing-design', deadline: shiftedDay(-3) });
+      const before = (await listAs('owner', {})).summary;
+
+      for (const closed of [{ archivedAt: new Date() }, { archivedAt: null, status: ProjectStatusEnum.COMPLETED }]) {
+        await M.Project.update(closed, { where: { id: project } });
+        const result = await listAs('owner', { projectId: project });
+        expect(result.items).toHaveLength(1);
+        expect(result.items[0]).toMatchObject({ canDecide: false, inActiveReview: false });
+        expect(result.items[0].task.projectState).toBe(closed.archivedAt ? 'archived' : 'completed');
+        expect(result.summary.awaitingMyReview).toBe(before.awaitingMyReview - 1);
+        expect(result.summary.overdue).toBe(before.overdue - 1);
+        await expect(approve('owner', one.taskId, one)).rejects.toThrow('Forbidden');
+        await expect(reviews.approveTask(...actor('owner'), one.taskId)).rejects.toThrow('Forbidden');
+        await expect(reviews.rejectTask(...actor('owner'), one.taskId, 'No')).rejects.toThrow('Forbidden');
+        expect((await versionRow(one.versionId)).approvalStatus).toBe(DeliverableApprovalState.PENDING_APPROVAL);
+      }
+
+      await M.Project.update({ status: ProjectStatusEnum.ACTIVE, archivedAt: null }, { where: { id: project } });
+      expect((await listAs('owner', { projectId: project })).items[0].canDecide).toBe(true);
+    });
+
+    it('refuses to save a decision in a project archived while it was being made', async () => {
+      const { lockOpenProject } = await import('../services/project-lock');
+      const project = await newProject('Archived mid-decision');
+      await M.Project.update({ archivedAt: new Date() }, { where: { id: project } });
+      await expect(db.transaction((tx) => lockOpenProject(orgA, project, tx, { decision: true }))).rejects.toThrow(
+        'This project is archived. Restore the project before approving or rejecting work.',
+      );
+    });
+
+    it('follows a design out of review, through resubmission and past a newer private draft', async () => {
+      const project = await newProject('Review rounds');
+      const taskId = await newTask('employee', 'Rounds task', project);
+      const d = await draft('employee', taskId, 'rounds-design');
+      const row = async () => (await listAs('manager', { projectId: project })).items[0] as any;
+
+      expect((await listAs('manager', { projectId: project })).items).toEqual([]);
+      await submit('employee', taskId);
+      expect(await row()).toMatchObject({ canDecide: true, inActiveReview: true, latestVersionNumber: 1 });
+
+      // Rejecting the task leaves the design's stored status as it was.
+      await reviews.rejectTask(...actor('manager'), taskId, 'Not yet');
+      expect(await row()).toMatchObject({
+        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
+        canDecide: false,
+        inActiveReview: false,
+      });
+      expect((await listAs('manager', { projectId: project, card: 'AWAITING_MY_REVIEW' })).items).toEqual([]);
+
+      await submit('employee', taskId);
+      await designs.requestChangesVersion(...actor('manager'), taskId, d.id, d.versionId, 'Tighter');
+      expect(await row()).toMatchObject({ approvalStatus: DeliverableApprovalState.CHANGES_REQUESTED, canDecide: false });
+      expect(namesIn(await listAs('manager', { projectId: project, view: 'MY_REVIEWS' }))).toEqual(['rounds-design']);
+
+      await upload('employee', taskId, d.id, 'rounds-secret.png');
+      const withDraft = await row();
+      expect(withDraft.latestVersionNumber).toBe(1);
+      expect(JSON.stringify(withDraft)).not.toContain('rounds-secret');
+
+      await submit('employee', taskId);
+      expect(await row()).toMatchObject({
+        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
+        latestVersionNumber: 2,
+        canDecide: true,
+      });
+    });
+
+    it('tells the project page which task reviews wait on each viewer', async () => {
+      const waiting = async (who: Who) => {
+        const { tasks } = await taskService.getTasksByProject(...actor(who), matrix, { limit: 100 });
+        return tasks.filter((t: any) => t.canDecideReview).map((t: any) => t.title).sort();
+      };
+      expect(await waiting('owner')).toEqual(ALL_SIX);
+      // Their own task is excluded; uploading a design does not exclude a task review.
+      expect(await waiting('manager')).toEqual(['by-colleague', 'by-manager', 'manager-upload', 'owner-own']);
+      expect(await waiting('colleague')).toEqual(['by-colleague', 'manager-own']);
+      expect(await waiting('recipient')).toEqual(
+        ['by-colleague', 'by-manager', 'manager-own', 'manager-upload', 'owner-own'],
+      );
+      expect(await waiting('employee')).toEqual([]);
+      await expect(reviews.approveTask(...actor('manager'), rows['by-owner'].taskId)).rejects.toThrow('Forbidden');
+      await restricted('manager', 'EDIT_APPROVALS', 'NONE', async () => {
+        expect(await waiting('manager')).toEqual([]);
+      });
     });
   });
 });

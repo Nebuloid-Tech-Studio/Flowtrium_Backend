@@ -269,8 +269,17 @@ export async function getTasksByProject(
     };
   });
 
+  // Which of the tasks under review wait on this viewer, by the rules the approve and reject endpoints enforce.
+  const underReview = rows.filter(
+    (row) => String((row.toJSON() as any).taskStatus?.name ?? '').toLowerCase() === 'under review',
+  );
+  const decidable = underReview.length
+    ? await (await import('./approval-eligibility')).decidableTaskReviews(userRole, userId, organizationId, underReview)
+    : new Set<string>();
+  const listed = tasks.map((task) => ({ ...task, canDecideReview: decidable.has(task.id) }));
+
   return {
-    tasks: scope ? await withOpenSubtaskCounts(organizationId, tasks, scope) : tasks,
+    tasks: scope ? await withOpenSubtaskCounts(organizationId, listed, scope) : listed,
     pagination: {
       page,
       limit,

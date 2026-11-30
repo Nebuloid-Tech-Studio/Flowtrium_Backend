@@ -6,11 +6,12 @@ import { TaskMember } from '../models/task-member.model';
 import { User } from '../models/user.model';
 import { Role as RoleModel } from '../models/role.model';
 import { Role as RoleEnum } from '../types';
-import { projectStateOf } from './project-state';
+import { completedStatusIds, projectStateFrom, projectStateOf } from './project-state';
 import { PROJECT_ARCHIVED_LOCKED, PROJECT_COMPLETED_LOCKED } from './task-status-rules';
 import {
   coManagedProjectIds,
   coManagerPermissionsFor,
+  coManagerPermissionsForProjects,
   CoManagerPermissionKey,
   CoManagerPermissions,
 } from './project-co-manager.service';
@@ -106,17 +107,6 @@ export class TaskAuthorizationService {
     const projectMember = resolvedProjectId
       ? await ProjectMember.findOne({ where: { projectId: resolvedProjectId, userId } })
       : null;
-
-    let projectRole: ProjectMemberRole | null = null;
-    if (projectMember && projectMember.roleInProject) {
-      projectRole = this.normalizeRole(projectMember.roleInProject);
-    }
-    if (!projectRole && project && project.managerId === userId) {
-      projectRole = ProjectMemberRole.MANAGER;
-    }
-
-    const isProjectMember = !!projectMember || (!!project && project.managerId === userId);
-    const isAssignee = !!task && task.assigneeId === userId;
     const isTaskMember = !!taskId
       ? !!(await TaskMember.findOne({ where: { taskId, userId } }))
       : false;
@@ -128,6 +118,80 @@ export class TaskAuthorizationService {
 
     const state = project ? await projectStateOf(organizationId, project) : null;
 
+    return this.contextFrom(
+      { userRole, userId, organizationId },
+      { task, project, projectMember, isTaskMember, assignerIsOwner, coManager, state },
+    );
+  }
+
+  /**
+   * The same context `resolve` builds, for many tasks of one organization at once, so that lists apply exactly the
+   * rules the single-task endpoints enforce. The tasks must carry assigneeId, assignedBy, createdBy, parentTaskId and
+   * projectId. A task whose project no longer exists has no context, as `resolve` would refuse it.
+   */
+  public async resolveMany(
+    viewer: { userRole: RoleEnum; userId: number; organizationId: string },
+    tasks: Task[],
+  ): Promise<Map<string, TaskAccessContext>> {
+    const contexts = new Map<string, TaskAccessContext>();
+    if (tasks.length === 0) return contexts;
+    const { userId, organizationId } = viewer;
+    const projectIds = [...new Set(tasks.map((t) => t.projectId))];
+    const [projects, memberships, taskMemberships, ownerIds, coManagers, completedIds] = await Promise.all([
+      Project.findAll({ where: { id: projectIds, organizationId } }),
+      ProjectMember.findAll({ where: { projectId: projectIds, userId } }),
+      TaskMember.findAll({ where: { taskId: tasks.map((t) => t.id), userId }, attributes: ['taskId'] }),
+      ownerUserIds(organizationId),
+      coManagerPermissionsForProjects(organizationId, userId, projectIds),
+      completedStatusIds(organizationId),
+    ]);
+    const projectById = new Map(projects.map((p) => [p.id, p]));
+    const membershipByProject = new Map(memberships.map((m) => [m.projectId, m]));
+    const memberOf = new Set(taskMemberships.map((m) => m.taskId));
+    const owners = new Set(ownerIds);
+
+    for (const task of tasks) {
+      const project = projectById.get(task.projectId);
+      if (!project) continue;
+      contexts.set(
+        task.id,
+        this.contextFrom(viewer, {
+          task,
+          project,
+          projectMember: membershipByProject.get(task.projectId) ?? null,
+          isTaskMember: memberOf.has(task.id),
+          assignerIsOwner: task.assignedBy != null && owners.has(task.assignedBy),
+          coManager: coManagers.get(task.projectId) ?? null,
+          state: projectStateFrom(project, completedIds),
+        }),
+      );
+    }
+    return contexts;
+  }
+
+  private contextFrom(
+    viewer: { userRole: RoleEnum; userId: number; organizationId: string },
+    facts: {
+      task: Task | null;
+      project: Project | null;
+      projectMember: ProjectMember | null;
+      isTaskMember: boolean;
+      assignerIsOwner: boolean;
+      coManager: CoManagerPermissions | null;
+      state: { completed: boolean; archived: boolean } | null;
+    },
+  ): TaskAccessContext {
+    const { userRole, userId, organizationId } = viewer;
+    const { task, project, projectMember, isTaskMember, assignerIsOwner, coManager, state } = facts;
+
+    let projectRole: ProjectMemberRole | null = null;
+    if (projectMember && projectMember.roleInProject) {
+      projectRole = this.normalizeRole(projectMember.roleInProject);
+    }
+    if (!projectRole && project && project.managerId === userId) {
+      projectRole = ProjectMemberRole.MANAGER;
+    }
+
     return {
       coManager,
       userRole,
@@ -136,10 +200,10 @@ export class TaskAuthorizationService {
       project,
       task,
       projectRole,
-      isProjectMember,
+      isProjectMember: !!projectMember || (!!project && project.managerId === userId),
       isTaskMember,
-      isAssignee,
-      assignedById,
+      isAssignee: !!task && task.assigneeId === userId,
+      assignedById: task?.assignedBy ?? null,
       assignerIsOwner,
       projectCompleted: state?.completed === true,
       projectArchived: state?.archived === true,
@@ -199,22 +263,20 @@ export class TaskAuthorizationService {
   }
 
   /**
-   * The tasks whose submitted work this user may approve or reject, as a Sequelize where clause
-   * for the Approvals inbox. Returns `null` for organization-wide approval authority (Owner/Admin).
-   *
-   * Approvers for a task: its assigner; the project manager, unless the Owner assigned it; the Owner.
-   * A task without a recorded assigner falls back to the project manager and the Owner.
+   * Where this person approves work, for the Approvals list: the projects in which they approve, and the organization's
+   * Owners (what an Owner assigned is approved only by an Owner, or by them if they assigned it). Besides those
+   * projects, whoever assigned a task approves it. Returns `null` for organization-wide authority (Owner/Admin).
    */
-  public async approvalTaskScope(
+  public async approvalAuthority(
     userRole: RoleEnum,
     userId: number,
     organizationId: string,
-  ): Promise<Record<string | symbol, unknown> | null> {
+  ): Promise<{ projectIds: string[]; ownerIds: number[] } | null> {
     if (userRole === RoleEnum.OWNER || userRole === RoleEnum.ADMIN) {
       return null;
     }
 
-    const [managedProjects, memberManagedProjects, coProjectIds] = await Promise.all([
+    const [managedProjects, memberManagedProjects, coProjectIds, ownerIds] = await Promise.all([
       Project.findAll({
         where: { organizationId, managerId: userId },
         attributes: ['id'],
@@ -228,29 +290,14 @@ export class TaskAuthorizationService {
         attributes: ['projectId'],
       }),
       coManagedProjectIds(organizationId, userId, 'canApproveWork'),
+      ownerUserIds(organizationId),
     ]);
 
     const projectIds = new Set<string>();
     managedProjects.forEach((project) => projectIds.add(project.id));
     memberManagedProjects.forEach((member) => projectIds.add(member.projectId));
     coProjectIds.forEach((id) => projectIds.add(id));
-
-    const clauses: Record<string | symbol, unknown>[] = [{ assignedBy: userId }];
-    if (projectIds.size > 0) {
-      const ownerIds = await ownerUserIds(organizationId);
-      clauses.push({
-        projectId: { [Op.in]: Array.from(projectIds) },
-        [Op.or]: [
-          { assignedBy: null },
-          { assignedBy: userId },
-          ...(ownerIds.length > 0 ? [{ assignedBy: { [Op.notIn]: ownerIds } }] : []),
-        ],
-      });
-    } else {
-      // Someone who approves nothing sees their own submitted work as well.
-      clauses.push({ assigneeId: userId });
-    }
-    return { [Op.or]: clauses };
+    return { projectIds: Array.from(projectIds), ownerIds };
   }
 
   public canViewTask(ctx: TaskAccessContext): boolean {
@@ -333,7 +380,8 @@ export class TaskAuthorizationService {
    *   (except when the Owner assigned the task, which only the Owner may approve).
    */
   public canApproveStage(ctx: TaskAccessContext, stage: 'manager' | 'owner'): boolean {
-    if (ctx.projectCompleted) return false;
+    // Nothing is decided in a closed project.
+    if (ctx.projectCompleted || ctx.projectArchived) return false;
     if (stage === 'owner') {
       return this.isOrgAdmin(ctx);
     }

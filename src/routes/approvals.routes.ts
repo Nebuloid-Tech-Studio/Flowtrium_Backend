@@ -9,6 +9,8 @@ const router = Router();
 
 router.use(authenticate);
 router.use(requirePermission('VIEW_APPROVALS'));
+// The list and its counts name tasks and their designs, so they need what opening a task needs.
+router.use(requirePermission('VIEW_TASKS'));
 
 router.get('/', listApprovalsValidation, validate, approvalsController.list);
 

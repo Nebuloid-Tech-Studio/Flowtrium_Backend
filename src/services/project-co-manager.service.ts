@@ -82,6 +82,16 @@ export async function coManagerPermissionsFor(
   return row ? toPermissions(row) : null;
 }
 
+/** This user's permissions in each of these projects that they co-manage. */
+export async function coManagerPermissionsForProjects(
+  organizationId: string,
+  userId: number,
+  projectIds: string[],
+): Promise<Map<string, CoManagerPermissions>> {
+  const rows = await ProjectCoManager.findAll({ where: { organizationId, userId, projectId: projectIds } });
+  return new Map(rows.map((row) => [row.projectId, toPermissions(row)]));
+}
+
 /** Projects this user co-manages. With `permission`, only those where that permission is on. */
 export async function coManagedProjectIds(
   organizationId: string,

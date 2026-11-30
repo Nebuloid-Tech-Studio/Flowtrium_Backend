@@ -12,11 +12,9 @@ import {
   ProjectPriority,
   TaskPriority,
   TaskType,
-  DeliverableApprovalState,
-  AttachmentType,
 } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
-import { listApprovals } from './approvals.service';
+import { designsAwaitingReview } from './approvals.service';
 import {
   progressFromUnits,
   effectiveTaskProgress,
@@ -435,20 +433,16 @@ export async function getDashboard(
 
   const allAlerts = [...criticalAlerts, ...highAlerts, ...mediumAlerts];
 
-  // ---- Pending approvals (reuse the exact authorized approvals query) ----
-  const approvalsResult = await listApprovals(userRole, userId, organizationId, {
-    status: DeliverableApprovalState.PENDING_APPROVAL,
-    limit: 50,
-    deliveryType: AttachmentType.DESIGN,
-  });
+  // ---- Pending approvals ----
+  // Task reviews and design approvals are different things and are counted apart. The design number is the Approvals
+  // page's "Awaiting my review": a count from the database, so it is not limited to the few designs listed here.
+  const designs = await designsAwaitingReview(userRole, userId, organizationId, 5);
 
-  // Tasks waiting for review come first (the same thing Reports and "tasks under review" count);
-  // a design waiting on a task that is not itself under review is listed after them.
-  const reviewTaskIds = new Set(reviewTasks.map((t) => t.id));
   const taskReviewItems = [...reviewTasks]
     .sort((a, b) => new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime())
     .map((t) => ({
       id: `task-${t.id}`,
+      kind: 'TASK',
       deliverableId: null,
       taskId: t.id,
       name: t.title,
@@ -461,11 +455,11 @@ export async function getDashboard(
       submittedAt: t.updatedAt,
       href: `/tasks/${t.id}`,
     }));
-  const designItems = (approvalsResult.items || []).filter((raw: any) => !reviewTaskIds.has(raw.taskId));
-  const pendingApprovalCount = taskReviewItems.length + designItems.length;
+  const pendingTaskReviews = taskReviewItems.length;
 
-  const designApprovalItems = designItems.map((raw: any) => ({
+  const designApprovalItems = designs.items.map((raw: any) => ({
     id: raw.id,
+    kind: 'DESIGN',
     deliverableId: raw.deliverableId,
     taskId: raw.taskId,
     name: raw.name,
@@ -474,12 +468,12 @@ export async function getDashboard(
     projectId: raw.task?.projectId || null,
     projectName: raw.task?.project?.name || null,
     taskTitle: raw.task?.title || null,
-    requester:
-      raw.latestVersion?.submitter?.name || raw.latestVersion?.uploader?.name || null,
-    submittedAt: raw.latestVersion?.submittedAt || raw.latestVersion?.createdAt || raw.createdAt,
+    requester: raw.submitter?.name || null,
+    submittedAt: raw.submittedAt,
     href: `/approvals/${raw.taskId}/${raw.deliverableId}`,
   }));
-  const pendingApprovals = [...taskReviewItems, ...designApprovalItems].slice(0, 5);
+  // Designs first: a task cannot be approved while a design it requires is still waiting.
+  const pendingApprovals = [...designApprovalItems, ...taskReviewItems].slice(0, 5);
 
   // ---- Upcoming deadlines list (mixed projects + tasks) ----
   const upcomingDeadlines: Array<Record<string, unknown>> = [];
@@ -606,16 +600,18 @@ export async function getDashboard(
     summary: {
       activeProjects: totalActiveProjects,
       delayedProjects,
-      pendingApprovals: pendingApprovalCount,
+      // Task reviews only. Designs are counted separately.
+      pendingApprovals: pendingTaskReviews,
+      designsAwaitingMyReview: designs.total,
       upcomingDeadlines: upcomingDeadlines.length,
     },
     operationalSummary: {
       tasksDueToday,
       tasksOverdue,
-      approvalsPending: approvalsResult.summary.pendingReview,
+      approvalsPending: designs.total,
       projectsDueToday,
       tasksInReview,
-      deliverablesAwaitingApproval: approvalsResult.summary.pendingReview,
+      deliverablesAwaitingApproval: designs.total,
     },
     health: {
       productivity,

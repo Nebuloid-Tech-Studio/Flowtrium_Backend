@@ -724,6 +724,7 @@ export async function approveTask(
   }
 
   await sequelize.transaction(async (tx: Transaction) => {
+    await lockOpenProject(organizationId, task.projectId, tx, { decision: true });
     const locked = await lockTask(organizationId, taskId, tx);
     if (locked.statusId !== oldStatusId) {
       throw new Error(TASK_CHANGED_DURING_DECISION);
@@ -820,7 +821,7 @@ export async function rejectTask(
   const oldStatusName = currentStatus?.name || null;
 
   await sequelize.transaction(async (tx: Transaction) => {
-    await lockOpenProject(organizationId, task.projectId, tx);
+    await lockOpenProject(organizationId, task.projectId, tx, { decision: true });
     const locked = await lockTask(organizationId, taskId, tx);
     if (locked.statusId !== oldStatusId) {
       throw new Error(TASK_CHANGED_DURING_DECISION);

@@ -2,9 +2,9 @@
  * The Projects page cards, counted in the database across every project the viewer may open, whatever page or filter
  * the list is showing. The projects are the same ones the list would show them.
  *
- * Pending approvals counts what the dashboard counts: each task or subtask under review, plus each submitted design
- * still awaiting a decision on a task that is not under review. Drafts are never counted, nor is work on completed
- * tasks or in completed or archived projects, which nobody can decide. Staff count only tasks they may open.
+ * Task reviews and design approvals are counted apart. `pendingApprovals` is each task or subtask under review in the
+ * listed projects that are still open; staff count only tasks they may open. `designsAwaitingMyReview` is the Approvals
+ * page's "Awaiting my review", which is about the viewer and not limited to the listed projects.
  */
 import { QueryTypes } from 'sequelize';
 import sequelize from '../config/database';
@@ -21,7 +21,9 @@ import {
 } from './project-summary-rules';
 
 export interface ProjectSummary extends ProjectCounts {
+  /** Task and subtask reviews. */
   pendingApprovals: number;
+  designsAwaitingMyReview: number;
   /** How many projects each tab of the Projects page holds. */
   tabs: Record<ProjectLifecycle, number>;
 }
@@ -55,19 +57,10 @@ async function countPendingApprovals(
                  WHERE pm."projectId" = t."projectId" AND pm."userId" = :staffUserId)))`;
 
   const rows = await sequelize.query<{ total: number }>(
-    `SELECT (
-       (SELECT COUNT(*) FROM "tasks" t
-          JOIN "task_statuses" s ON s."id" = t."statusId"
-         WHERE t."organizationId" = :organizationId AND t."projectId" IN (:projectIds)
-           AND lower(s."name") = 'under review' AND s."isCompleted" = false AND ${visible})
-       +
-       (SELECT COUNT(*) FROM "task_deliverables" d
-          JOIN "tasks" t ON t."id" = d."taskId"
-          JOIN "task_statuses" s ON s."id" = t."statusId"
-         WHERE d."organizationId" = :organizationId AND t."projectId" IN (:projectIds)
-           AND d."requiresApproval" = true AND d."approvalStatus" = 'PENDING_APPROVAL'
-           AND lower(s."name") <> 'under review' AND s."isCompleted" = false AND ${visible})
-     )::int AS "total"`,
+    `SELECT COUNT(*)::int AS "total" FROM "tasks" t
+       JOIN "task_statuses" s ON s."id" = t."statusId"
+      WHERE t."organizationId" = :organizationId AND t."projectId" IN (:projectIds)
+        AND lower(s."name") = 'under review' AND s."isCompleted" = false AND ${visible}`,
     { replacements: { organizationId, projectIds, staffUserId }, type: QueryTypes.SELECT },
   );
   return rows[0]?.total ?? 0;
@@ -111,5 +104,8 @@ export async function projectSummary(
     ...summarizeProjects(rows, await organizationToday(organizationId)),
     tabs: lifecycleCounts(rows),
     pendingApprovals: await countPendingApprovals(organizationId, openIds, isStaff ? userId : null),
+    designsAwaitingMyReview: (
+      await (await import('./approvals.service')).designsAwaitingReview(role, userId, organizationId)
+    ).total,
   };
 }

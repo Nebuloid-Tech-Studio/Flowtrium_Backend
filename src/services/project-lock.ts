@@ -11,14 +11,14 @@
 import { Transaction } from 'sequelize';
 import { Project } from '../models/project.model';
 import { projectStateOf } from './project-state';
-import { PROJECT_ARCHIVED_LOCKED, PROJECT_COMPLETED_LOCKED } from './task-status-rules';
+import { PROJECT_ARCHIVED_DECISIONS, PROJECT_ARCHIVED_LOCKED, PROJECT_COMPLETED_LOCKED } from './task-status-rules';
 
 export async function lockOpenProject(
   organizationId: string,
   projectId: string,
   transaction: Transaction,
-  /** Set when a task or subtask is being added: archived projects take none either. */
-  options: { newTask?: boolean } = {},
+  /** An archived project takes no new tasks or subtasks, and no approval decisions. */
+  options: { newTask?: boolean; decision?: boolean } = {},
 ): Promise<void> {
   const project = await Project.findOne({
     where: { id: projectId, organizationId },
@@ -36,5 +36,8 @@ export async function lockOpenProject(
   }
   if (options.newTask && state.archived) {
     throw new Error(PROJECT_ARCHIVED_LOCKED);
+  }
+  if (options.decision && state.archived) {
+    throw new Error(PROJECT_ARCHIVED_DECISIONS);
   }
 }

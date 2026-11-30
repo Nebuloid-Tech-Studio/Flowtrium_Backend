@@ -1,5 +1,17 @@
 import { query } from 'express-validator';
 import { DeliverableApprovalState, TaskPriority, AttachmentType } from '../types';
+import { APPROVAL_CARDS, APPROVAL_SORTS, APPROVAL_VIEWS } from '../services/approval-list-rules';
+
+/** A real calendar date written YYYY-MM-DD. */
+const calendarDate = (name: string) =>
+  query(name)
+    .optional()
+    .matches(/^\d{4}-\d{2}-\d{2}$/)
+    .isISO8601({ strict: true })
+    .withMessage(`${name} must be a date (YYYY-MM-DD)`);
+
+const oneOf = (name: string, values: readonly string[]) =>
+  query(name).optional().isIn([...values]).withMessage(`${name} must be one of: ${values.join(', ')}`);
 
 const VALID_DELIVERY_TYPES = Object.values(AttachmentType);
 
@@ -14,7 +26,14 @@ export const listApprovalsValidation = [
     .toInt(),
   query('search')
     .optional()
-    .trim(),
+    .isString().withMessage('Search must be text')
+    .trim()
+    .isLength({ max: 200 }).withMessage('Search must be at most 200 characters'),
+  oneOf('view', APPROVAL_VIEWS),
+  oneOf('card', APPROVAL_CARDS),
+  oneOf('sort', APPROVAL_SORTS),
+  calendarDate('submittedFrom'),
+  calendarDate('submittedTo'),
   query('status')
     .optional()
     .isIn(['ALL', ...Object.values(DeliverableApprovalState)])

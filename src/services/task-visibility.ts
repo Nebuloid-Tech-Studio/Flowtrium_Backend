@@ -127,6 +127,41 @@ export function openSubtaskSql(alias: string, scope: SubtaskScope) {
 }
 
 /**
+ * Every task a person may open, for raw SQL about a "tasks" row with this alias: the rule `canViewTask` applies. A
+ * top-level task opens to those who run or belong to its project, or who are taking part in it. A subtask follows the
+ * rule above. The two branches are kept apart so that no top-level task is ever open by way of the subtask rule.
+ */
+export function openTaskSql(alias: string, scope: SubtaskScope) {
+  const replacements: Record<string, unknown> = { subtaskViewer: scope.userId };
+  const taking = [
+    `${alias}."assigneeId" = :subtaskViewer`,
+    `${alias}."assignedBy" = :subtaskViewer`,
+  ];
+  const memberOf = scope.memberTaskIds.length > 0 ? `${alias}."id" IN (:subtaskMemberOf)` : null;
+  if (memberOf) replacements.subtaskMemberOf = scope.memberTaskIds;
+
+  const topLevel = [...taking];
+  if (memberOf) topLevel.push(memberOf);
+  if (scope.memberProjectIds.length > 0) {
+    topLevel.push(`${alias}."projectId" IN (:taskMemberProjects)`);
+    replacements.taskMemberProjects = scope.memberProjectIds;
+  }
+
+  const subtask = [...taking, `(${alias}."assigneeId" IS NULL AND ${alias}."createdBy" = :subtaskViewer)`];
+  if (memberOf) subtask.push(memberOf);
+  if (scope.runs.length > 0) {
+    subtask.push(`${alias}."projectId" IN (:subtaskRuns)`);
+    replacements.subtaskRuns = scope.runs;
+  }
+
+  return {
+    sql: `((${alias}."parentTaskId" IS NULL AND (${topLevel.join(' OR ')}))
+      OR (${alias}."parentTaskId" IS NOT NULL AND (${subtask.join(' OR ')})))`,
+    replacements,
+  };
+}
+
+/**
  * How many subtasks of each of these parents are open to the person, and how many of those are completed. One query. The
  * others are not counted, so the numbers reveal nothing about them.
  */
