@@ -26,8 +26,11 @@ import {
   ApprovalView,
   containsPattern,
   dateIn,
+  dayWindow,
   orderClause,
   recentSince,
+  shiftDay,
+  startOfDayIn,
   usableTimezone,
 } from './approval-list-rules';
 
@@ -166,15 +169,20 @@ function cardConditions(scope: Scope): Record<ApprovalCard, string> {
     AWAITING_MY_REVIEW: scope.actionable,
     DUE_TODAY: `(${scope.actionable} AND t."deadline" = :today)`,
     OVERDUE: `(${scope.actionable} AND t."deadline" < :today)`,
-    RECENTLY_APPROVED: `(v."approvalStatus" = 'APPROVED' AND v."decidedAt" IS NOT NULL
-      AND (v."decidedAt" AT TIME ZONE :timezone)::date BETWEEN :recentSince AND :today)`,
+    // A timestamp, compared with UTC instants computed from the organization's calendar days.
+    RECENTLY_APPROVED: `(v."approvalStatus" = 'APPROVED' AND v."decidedAt" >= :recentStart AND v."decidedAt" < :recentEnd)`,
   };
 }
 
 const whereOf = (conditions: string[]) => `WHERE ${conditions.join(' AND ')}`;
 
 /** The filters other than status and card, which the status tabs' numbers also respect. */
-function filterConditions(scope: Scope, query: ApprovalsQuery, replacements: Replacements): string[] {
+function filterConditions(
+  scope: Scope,
+  query: ApprovalsQuery,
+  replacements: Replacements,
+  timezone: string,
+): string[] {
   const conditions: string[] = [];
   if (query.view === 'MY_SUBMISSIONS') conditions.push(scope.mine);
   if (query.view === 'MY_REVIEWS') conditions.push(`(${scope.actionable} OR ${scope.decidedByMe})`);
@@ -190,13 +198,15 @@ function filterConditions(scope: Scope, query: ApprovalsQuery, replacements: Rep
     conditions.push('(d."name" ILIKE :search OR t."title" ILIKE :search OR p."name" ILIKE :search)');
     replacements.search = containsPattern(query.search);
   }
+  // Calendar days of the organization, as half-open instants: from the first moment of the first day, up to the first
+  // moment of the day after the last.
   if (query.submittedFrom) {
-    conditions.push(`(${SUBMITTED_ON} AT TIME ZONE :timezone)::date >= :submittedFrom`);
-    replacements.submittedFrom = query.submittedFrom;
+    conditions.push(`${SUBMITTED_ON} >= :submittedStart`);
+    replacements.submittedStart = startOfDayIn(timezone, query.submittedFrom).toISOString();
   }
   if (query.submittedTo) {
-    conditions.push(`(${SUBMITTED_ON} AT TIME ZONE :timezone)::date <= :submittedTo`);
-    replacements.submittedTo = query.submittedTo;
+    conditions.push(`${SUBMITTED_ON} < :submittedEnd`);
+    replacements.submittedEnd = startOfDayIn(timezone, shiftDay(query.submittedTo, 1)).toISOString();
   }
   return conditions;
 }
@@ -310,14 +320,16 @@ export async function listApprovals(
   const organization = await OrganizationSetting.findByPk(organizationId, { attributes: ['timezone'] });
   const timezone = usableTimezone(organization?.timezone);
   const today = dateIn(timezone, new Date());
-  const base: Replacements = { ...scope.replacements, timezone, today, recentSince: recentSince(today) };
+  // The timezone name stays in JavaScript: PostgreSQL is given only instants and plain dates.
+  const recent = dayWindow(timezone, recentSince(today), today);
+  const base: Replacements = { ...scope.replacements, today, recentStart: recent.start, recentEnd: recent.end };
 
   const page = Math.max(1, query.page || 1);
   const limit = Math.min(100, Math.max(1, query.limit || 10));
 
   const cards = cardConditions(scope);
   const filtered: Replacements = { ...base };
-  const filters = filterConditions(scope, query, filtered);
+  const filters = filterConditions(scope, query, filtered, timezone);
   const matching = [...scope.conditions, ...filters];
   if (query.status && query.status !== 'ALL') {
     matching.push('v."approvalStatus" = :status');

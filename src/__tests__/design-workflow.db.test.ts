@@ -3550,6 +3550,36 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       });
     });
 
+    it('gives every timezone name the same answers, and each card the number its filter lists', async () => {
+      // The organization's timezone is read by the database only as a set of instants, so an alias the database does
+      // not know (Asia/Calcutta on some servers) must not break the list.
+      const project = await newProject('Timezone consistency');
+      const now = new Date();
+      const fortyDaysAgo = new Date(now.getTime() - 40 * 86_400_000);
+      const approved = { status: DeliverableApprovalState.APPROVED, decidedBy: 'manager' as Who, taskStatus: 'Completed' };
+      await fabricate({ project, name: 'tz-approved-now', ...approved, decidedAt: now });
+      await fabricate({ project, name: 'tz-approved-old', ...approved, decidedAt: fortyDaysAgo });
+      const original = (await M.Organization.findByPk(orgA))!.timezone;
+      try {
+        for (const zone of ['Asia/Calcutta', 'Asia/Kolkata', 'UTC', 'America/New_York']) {
+          await M.Organization.update({ timezone: zone }, { where: { id: orgA } });
+          const { summary } = await listAs('owner', {});
+          const recent = await everyPage('owner', { card: 'RECENTLY_APPROVED', limit: 50 });
+          expect({ zone, listed: recent.total }).toEqual({ zone, listed: summary.recentlyApproved });
+          expect(namesIn(recent)).toContain('tz-approved-now');
+          expect(namesIn(recent)).not.toContain('tz-approved-old');
+
+          const today = rules.dateIn(zone, now);
+          const sameDay = await everyPage('owner', { projectId: project, submittedFrom: today, submittedTo: today, limit: 5 });
+          expect(namesIn(sameDay)).toContain('tz-approved-now');
+          const later = await listAs('owner', { projectId: project, submittedFrom: shiftedDay(3) });
+          expect(later.items).toEqual([]);
+        }
+      } finally {
+        await M.Organization.update({ timezone: original }, { where: { id: orgA } });
+      }
+    });
+
     it('tells the project page which task reviews wait on each viewer', async () => {
       const waiting = async (who: Who) => {
         const { tasks } = await taskService.getTasksByProject(...actor(who), matrix, { limit: 100 });
