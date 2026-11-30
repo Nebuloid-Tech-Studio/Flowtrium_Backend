@@ -13,7 +13,8 @@ import {
   fallbackMessage,
   formatDay,
   matchSafeNotice,
-  mentionsParent,
+  mayStoreParentName,
+  messageWithoutParent,
   type Notice,
   type NotificationType,
 } from '../services/notification-messages';
@@ -305,10 +306,24 @@ describe('details in a message', () => {
     for (const bad of [null, undefined, '', 'soon', '2026-13-01']) expect(formatDay(bad)).toBeNull();
   });
 
-  it('knows when a message names a parent task', () => {
-    expect(mentionsParent(compose.subtaskAssigned({ actor, subtask: 'a', parent: 'b', project }).message)).toBe(true);
-    expect(mentionsParent('Task: Launch plan · Project: Launch')).toBe(true);
-    expect(mentionsParent(compose.taskAssigned({ actor, task, project }).message)).toBe(false);
+  it('re-checks the parent for every kind that can be worded with one', () => {
+    // The three builders that take a parent and are stored against the subtask itself.
+    for (const type of ['TASK_ASSIGNED', 'REVIEW_REQUESTED', 'DEADLINE_REMINDER']) {
+      expect(mayStoreParentName(type)).toBe(true);
+    }
+    for (const type of ['COMMENT_ADDED', 'MENTION', 'DESIGN_DECISION', 'TASK_UPDATED', 'FILE_SHARED']) {
+      expect(mayStoreParentName(type)).toBe(false);
+    }
+  });
+
+  it('words a notification without its parent from records, never from the stored text', () => {
+    const facts = { actor, subtask: 'Banner Design', project };
+    expect(messageWithoutParent('TASK_ASSIGNED', facts)).toBe(
+      'Rahul assigned you the subtask "Banner Design" in the "Website Redesign" project.',
+    );
+    for (const type of ['REVIEW_REQUESTED', 'DEADLINE_REMINDER'] as const) {
+      expect(messageWithoutParent(type, facts)).toBe(FALLBACK_MESSAGES[type]);
+    }
   });
 });
 

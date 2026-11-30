@@ -2330,12 +2330,90 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       const shownNow = (await listFor('recipient')).find((n) => n.id === assigned.id);
       expect(shownNow.message).toBe(assigned.message);
 
+      // Words a person typed that resemble the parent wording.
+      const comments = await import('../services/task-comment.service');
+      await comments.addComment(...actor('owner'), sub.id, 'Saved under "Archive". Task: tidy up');
+      // As the first release of this notification stored it.
+      const earlier = await M.Notification.create({
+        organizationId: orgA,
+        userId: ids.recipient,
+        actorId: ids.employee,
+        type: 'TASK_ASSIGNED',
+        title: 'You were assigned subtask "Open sub"',
+        message: 'Task: Guarded parent · Project: Anything',
+        taskId: sub.id,
+        projectId,
+      });
+      const [comment] = await rowsFor('recipient', { taskId: sub.id, type: 'COMMENT_ADDED' });
+
       // Off the project team they keep the subtask but lose the parent.
       await M.ProjectMember.destroy({ where: { projectId, userId: ids.recipient } });
-      const shownLater = (await listFor('recipient')).find((n) => n.id === assigned.id);
-      expect(shownLater).toMatchObject({ available: true, taskId: sub.id });
-      expect(shownLater.message).not.toContain('Guarded parent');
-      expect(shownLater.message.trim()).not.toBe('');
+      const later = await listFor('recipient');
+      for (const id of [assigned.id, earlier.id]) {
+        const item = later.find((n) => n.id === id);
+        expect(item).toMatchObject({ available: true, taskId: sub.id });
+        expect(item.message).toContain('employee Test assigned you the subtask "Open sub"');
+        expect(item.message).not.toContain('Guarded parent');
+      }
+      expect(later.find((n) => n.id === comment.id).message).toBe(comment.message);
+      expect(comment.message).toContain('under "Archive"');
+      // Nothing stored is rewritten.
+      expect((await M.Notification.findByPk(earlier.id))!.message).toContain('Guarded parent');
+      await earlier.destroy();
+    });
+
+    it('withholds design names, comments and feedback once the task is closed to the reader', async () => {
+      const comments = await import('../services/task-comment.service');
+      const taskId = await newTask('employee', 'Excerpt task');
+      await comments.addComment(...actor('owner'), taskId, 'comment-excerpt-zulu');
+      const d = await draft('employee', taskId, 'design-name-yankee');
+      await settle();
+      // Nothing is said about a design while it is a private draft.
+      expect(JSON.stringify(await rowsFor('owner', { taskId }))).not.toContain('design-name-yankee');
+      await submit('employee', taskId);
+      await designs.rejectVersion(...actor('owner'), taskId, d.id, d.versionId, 'feedback-excerpt-xray');
+
+      const mine = await rowsFor('employee', { taskId });
+      const stored = JSON.stringify(mine);
+      const secrets = ['comment-excerpt-zulu', 'design-name-yankee', 'feedback-excerpt-xray'];
+      for (const secret of secrets) expect(stored).toContain(secret);
+
+      const { UserPermissionOverride } = await import('../models/permission-override.model');
+      const { Permission } = await import('../models/permission.model');
+      const permission = (await Permission.findOne({ where: { key: 'VIEW_TASKS' } }))!;
+      const where = { organizationId: orgA, userId: ids.employee, permissionId: permission.id };
+      await UserPermissionOverride.create({ ...where, accessLevel: 'NONE' });
+      try {
+        const items = (await listFor('employee')).filter((n) => mine.some((row: any) => row.id === n.id));
+        expect(items.length).toBe(mine.length);
+        for (const item of items) expect(item).toMatchObject({ available: false, message: null, taskId: null });
+        const sent = JSON.stringify(items);
+        for (const secret of secrets) expect(sent).not.toContain(secret);
+      } finally {
+        await UserPermissionOverride.destroy({ where });
+      }
+    });
+
+    it('adds the assignee to the team and tells them only once the assignment is saved', async () => {
+      const id = await newProject('Join on assignment');
+      const parentId = await newTask('employee', 'Join parent', id);
+      const membership = () => M.ProjectMember.findAll({ where: { projectId: id, userId: ids.recipient } });
+      const told = () => M.Notification.count({ where: { projectId: id, userId: ids.recipient } });
+      const create = () =>
+        subtasks.createSubtask(...actor('owner'), parentId, { title: 'Join sub', assigneeId: ids.recipient });
+
+      const log = jest.spyOn(M.ActivityLog, 'create').mockRejectedValueOnce(new Error('log failed'));
+      await expect(create()).rejects.toThrow('log failed');
+      log.mockRestore();
+      await settle();
+      expect(await membership()).toHaveLength(0);
+      expect(await told()).toBe(0);
+
+      await create();
+      await settle();
+      const joined = await membership();
+      expect(joined.map((m: any) => m.roleInProject)).toEqual(['MEMBER']);
+      expect(await told()).toBe(1);
     });
 
     it('gives an older record without a message a fallback, without rewriting it', async () => {

@@ -113,14 +113,11 @@ const quoted = (name: Maybe, otherwise: string): string => {
 };
 const inProject = (project: Maybe): string => (tidy(project) ? ` in the ${quoted(project, '')} project` : '');
 const theProject = (project: Maybe): string => (tidy(project) ? `the ${quoted(project, '')} project` : 'a project');
-/** Parent context. The wording "under "..."" is also how the reader's access to the parent is re-checked. */
+/** Parent context. Only the kinds listed in PARENT_CONTEXT_TYPES may use it. */
 const underParent = (parent: Maybe): string => (tidy(parent) ? ` under ${quoted(parent, '')}` : '');
 const said = (label: string, text: Maybe): string => (excerpt(text) ? ` ${label}: "${excerpt(text)}"` : '');
 const nounFor = (subtask?: boolean): string => (subtask ? 'subtask' : 'task');
 const capitalized = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
-
-/** Whether a message names a parent task, in the current or the earlier wording. */
-export const mentionsParent = (message: Maybe): boolean => /\bunder "|^Task: /.test(message ?? '');
 
 const notice = (title: string, message: string): Notice => ({ title, message: clipMessage(message) });
 
@@ -383,6 +380,32 @@ export const compose = {
       `${personName(i.actor)} shared ${tidy(i.file) ? `the file ${quoted(i.file, '')}` : 'a file'} in ${theProject(i.project)}.`,
     ),
 };
+
+/**
+ * The only kinds of notification whose stored message may name a subtask's parent task. Being able to open a subtask does
+ * not open its parent, so on a subtask these are shown as stored only to a reader who may open the parent now. That is
+ * decided from the kind and the task relationship, never from the wording.
+ */
+export const PARENT_CONTEXT_TYPES = ['TASK_ASSIGNED', 'REVIEW_REQUESTED', 'DEADLINE_REMINDER'] as const;
+
+export type ParentContextType = (typeof PARENT_CONTEXT_TYPES)[number];
+
+export const mayStoreParentName = (type: string): boolean =>
+  (PARENT_CONTEXT_TYPES as readonly string[]).includes(type);
+
+/**
+ * What such a notification says to a reader who may not open the parent. The stored message is not used. An assignment
+ * is worded again from the records it points to; the other kinds do not hold enough to do that without guessing, so they
+ * get their kind's fallback.
+ */
+export function messageWithoutParent(
+  type: string,
+  facts: { actor: Maybe; subtask: Maybe; project: Maybe },
+): string {
+  return type === 'TASK_ASSIGNED'
+    ? compose.subtaskAssigned({ ...facts, parent: null }).message
+    : fallbackMessage(type);
+}
 
 /**
  * Notices about something the person has lost: deleted, or taken from them. They carry no reference, so access cannot be

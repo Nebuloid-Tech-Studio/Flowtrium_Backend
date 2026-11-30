@@ -9,7 +9,15 @@ import {
   reminderStage,
   reminderText,
 } from './deadline-reminder-rules';
-import { Notice, ValueChange, compose, enumLabel, formatDay, safeNotice } from './notification-messages';
+import {
+  Notice,
+  ParentContextType,
+  ValueChange,
+  compose,
+  enumLabel,
+  formatDay,
+  safeNotice,
+} from './notification-messages';
 import { actorName } from './notification-actor';
 import {
   organizationOwnerIds,
@@ -51,7 +59,8 @@ type Delivery = Omit<Parameters<typeof notify>[0], 'title' | 'message'>;
  * parent is named only to recipients who may open it; the others get the same notice without it.
  */
 async function notifyWithParent(
-  delivery: Delivery,
+  // Only these kinds may name a parent: the list re-checks access to it for them when they are read.
+  delivery: Delivery & { type: ParentContextType },
   parentTaskId: string | null | undefined,
   word: (parent: string | null) => Notice,
 ): Promise<void> {

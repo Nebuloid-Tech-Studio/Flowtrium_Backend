@@ -3,6 +3,7 @@ import { Notification } from '../models/notification.model';
 import { User } from '../models/user.model';
 import { UserPreference } from '../models/user-preference.model';
 import { Task } from '../models/task.model';
+import { Project } from '../models/project.model';
 import sequelize from '../config/database';
 import { activeInOrganization } from './notification-audience';
 import { accessChecker } from './notification-access';
@@ -12,7 +13,8 @@ import {
   NotificationType,
   clipMessage,
   fallbackMessage,
-  mentionsParent,
+  mayStoreParentName,
+  messageWithoutParent,
 } from './notification-messages';
 
 export { NOTIFICATION_TYPES };
@@ -150,9 +152,13 @@ export async function listNotifications(
   // A subtask notification points at the subtask. Its parent is read here so the link can open the subtask directly.
   const taskIds = [...new Set(rows.map((n) => n.taskId).filter((id): id is string => !!id))];
   const subtasks = taskIds.length
-    ? await Task.findAll({ where: { id: taskIds, parentTaskId: { [Op.ne]: null } }, attributes: ['id', 'parentTaskId'] })
+    ? await Task.findAll({
+        where: { id: taskIds, parentTaskId: { [Op.ne]: null } },
+        attributes: ['id', 'parentTaskId', 'title'],
+      })
     : [];
   const parentOf = new Map(subtasks.map((t) => [t.id, t.parentTaskId]));
+  const subtaskTitle = new Map(subtasks.map((t) => [t.id, t.title]));
 
   const checker = accessChecker(viewer.organizationId);
   const person = { userId, role: viewer.role };
@@ -168,14 +174,28 @@ export async function listNotifications(
         (await checker.mayReviewDesigns(userId, n.taskId)),
     ),
   );
-  // A subtask's message may name its parent, which not everyone who can open the subtask may open.
+  // Some kinds of subtask notification may name the parent, which not everyone who can open the subtask may open. If
+  // access to the parent cannot be confirmed, the stored message is not used.
   const parentClosed = await Promise.all(
     rows.map(async (n, index) => {
       const parentId = n.taskId ? parentOf.get(n.taskId) : null;
-      if (!parentId || !access[index].readable || !mentionsParent(n.message)) return false;
-      return !(await checker.check(person, { type: n.type, taskId: parentId, projectId: null })).readable;
+      if (!parentId || !access[index].readable || !mayStoreParentName(n.type)) return false;
+      return checker.check(person, { type: n.type, taskId: parentId, projectId: null }).then(
+        (parent) => !parent.readable,
+        () => true,
+      );
     }),
   );
+  const closedProjectIds = [
+    ...new Set(rows.filter((n, index) => parentClosed[index] && n.projectId).map((n) => n.projectId as string)),
+  ];
+  const closedProjects = closedProjectIds.length
+    ? await Project.findAll({
+        where: { id: closedProjectIds, organizationId: viewer.organizationId },
+        attributes: ['id', 'name'],
+      })
+    : [];
+  const projectName = new Map(closedProjects.map((p) => [p.id, p.name]));
   const designRows = rows.filter((_, index) => reviewable[index]);
   const deliverableOf =
     designRows.length > 0
@@ -188,7 +208,13 @@ export async function listNotifications(
         id: n.id,
         type: n.type,
         title: n.title,
-        message: parentClosed[index] ? fallbackMessage(n.type) : n.message,
+        message: parentClosed[index]
+          ? messageWithoutParent(n.type, {
+              actor: n.actorId ? actorName.get(n.actorId) : null,
+              subtask: subtaskTitle.get(n.taskId as string),
+              project: n.projectId ? projectName.get(n.projectId) : null,
+            })
+          : n.message,
         taskId: n.taskId,
         parentTaskId: n.taskId ? parentOf.get(n.taskId) ?? null : null,
         projectId: n.projectId,
