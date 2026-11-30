@@ -3799,11 +3799,20 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     it('marks and filters the global task list by the same obligations, and flags a parent with its waiting subtasks', async () => {
       // After the lifecycle above: T1 is back under review, T4 still is, and the design on T4 is approved.
       // Scoped to this fixture's project: the organization holds more reviews for the manager than one page lists.
+      // The list must ask for subtasks (type ALL): without it the list shows top-level tasks only, as it always has.
       const managerList = await taskService.getGlobalTasks(...actor('manager'), {
+        needsMyReview: true,
+        projectId: obligationsProject,
+        type: 'ALL',
+        limit: 100,
+      });
+      const topLevelOnly = await taskService.getGlobalTasks(...actor('manager'), {
         needsMyReview: true,
         projectId: obligationsProject,
         limit: 100,
       });
+      expect(topLevelOnly.tasks.map((t: any) => t.id)).toEqual(expect.arrayContaining([obl.T1, obl.T4]));
+      expect(topLevelOnly.tasks.map((t: any) => t.id)).not.toContain(obl.T3);
       const listedForManager = managerList.tasks.map((t: any) => t.id);
       expect(listedForManager).toEqual(expect.arrayContaining([obl.T1, obl.T3, obl.T4]));
       expect(listedForManager).not.toContain(obl.T2);
