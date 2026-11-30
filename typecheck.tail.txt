@@ -1,0 +1,5 @@
+
+> flowtrium-backend@1.0.0 typecheck
+> tsc --noEmit
+
+src/services/approvals.service.ts(262,9): error TS1117: An object literal cannot have multiple properties with the same name.
