@@ -4038,7 +4038,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       await reviews.submitForReview(...actor('employee'), sub.id);
       expect(await waiting()).toContain(sub.id);
       const shown = await parentRow();
-      expect(shown.parent).toMatchObject({ subtasksAwaitingReview: 1, canDecideReview: false });
+      // The parent is itself a review the manager decides (the manager assigned it and does not do it): a separate
+      // obligation from the subtask's, so it is marked too, and the count beside it covers the subtask only.
+      expect(shown.parent).toMatchObject({ subtasksAwaitingReview: 1, canDecideReview: true });
       expect(shown.child).toMatchObject({ canDecideReview: true });
 
       // Sent back: it leaves the manager's list and the parent's count, and the employee can resubmit it.
