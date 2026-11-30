@@ -1,0 +1,5 @@
+482:FAIL src/__tests__/design-workflow.db.test.ts (80.927 s)
+666:      ✕ marks and filters the global task list by the same obligations, and flags a parent with its waiting subtasks (51 ms)
+674:    expect(received).toEqual(expected) // deep equality
+676:    Expected: ArrayContaining ["ad153041-7ef6-4d7e-8c12-c61bb28edb97", "ced84814-6b90-4ac0-96c7-647b469ec257", "e73910ca-b18e-4a75-8aed-d74fa7bef1f3"]
+677:    Received: ["ad153041-7ef6-4d7e-8c12-c61bb28edb97", "e73910ca-b18e-4a75-8aed-d74fa7bef1f3"]
