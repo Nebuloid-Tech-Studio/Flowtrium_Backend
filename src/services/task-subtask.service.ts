@@ -35,6 +35,7 @@ import { STATUS_REVIEW_BLOCKED } from './task-status-rules';
 import { assertCompletionAllowed, assertStatusChangeAllowed, lockTaskForStatus } from './task-status-guard.service';
 import { tasksNeedingRevision } from './task-revision-state';
 import { lockOpenProject } from './project-lock';
+import { mayOpenSubtask, onlyOpenSubtasks, subtaskScope } from './task-visibility';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -258,12 +259,12 @@ export async function listSubtasks(
     throw new Error('Forbidden');
   }
 
+  // Opening the parent does not open every subtask of it.
   const rows = await Task.findAll({
-    where: {
-      parentTaskId: taskId,
-      organizationId,
-      taskType: TaskType.SUBTASK,
-    },
+    where: onlyOpenSubtasks(
+      { parentTaskId: taskId, organizationId, taskType: TaskType.SUBTASK },
+      await subtaskScope(userRole, userId, organizationId),
+    ),
     include: [
       { model: TaskStatus, as: 'taskStatus', attributes: SUBTASK_STATUS_ATTRS },
       { model: User, as: 'assignee', attributes: SUBTASK_ASSIGNEE_ATTRS },
@@ -443,6 +444,11 @@ export async function updateSubtask(
   }
 
   const record = await findSubtask(taskId, subtaskId, organizationId);
+
+  // An update answers with the subtask's details, so only someone who may open it can make one.
+  if (!mayOpenSubtask(await subtaskScope(userRole, userId, organizationId), record)) {
+    throw new Error('Forbidden');
+  }
 
   // Giving a subtask to someone hands them its rights, so project membership alone is not enough to move it: whoever
   // manages the task, the parent's assignee, or the person who delegated this subtask may.

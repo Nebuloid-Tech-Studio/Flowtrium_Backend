@@ -39,7 +39,14 @@ import { TaskActivityLog } from '../models/task-activity-log.model';
 import { dateIn } from './deadline-reminder-rules';
 import { CountedTask, countTasks, finishedLate, needsRevision } from './task-list-rules';
 import { DeadlineOrder, HierarchyTask, TaskFamily, buildTaskFamilies } from './task-hierarchy';
-import { coManagedProjectIds } from './project-co-manager.service';
+import {
+  SubtaskScope,
+  onlyOpenSubtasks,
+  openParentClauses,
+  openSubtaskClauses,
+  openSubtaskTotals,
+  subtaskScope,
+} from './task-visibility';
 import { completedStatusIds, projectStateFrom } from './project-state';
 
 const taskAuthorization = new TaskAuthorizationService();
@@ -207,8 +214,12 @@ export async function getTasksByProject(
     where.assigneeId = query.assigneeId;
   }
 
+  // Opening a project does not open every subtask in it.
+  const scope = await subtaskScope(userRole, userId, organizationId);
+  const openWhere = onlyOpenSubtasks(where, scope);
+
   const rows = await Task.findAll({
-    where,
+    where: openWhere,
     limit,
     offset,
     order: [
@@ -220,7 +231,7 @@ export async function getTasksByProject(
     subQuery: false,
   });
 
-  const count = await Task.count({ where });
+  const count = await Task.count({ where: openWhere });
   const revisions = await tasksNeedingRevision(
     organizationId,
     rows.map((row) => ({ id: row.id, statusName: (row.toJSON() as any).taskStatus?.name })),
@@ -259,7 +270,7 @@ export async function getTasksByProject(
   });
 
   return {
-    tasks,
+    tasks: scope ? await withOpenSubtaskCounts(organizationId, tasks, scope) : tasks,
     pagination: {
       page,
       limit,
@@ -427,29 +438,21 @@ async function lateCompletions(organizationId: string, rows: Task[]): Promise<Se
 }
 
 /**
- * The rules canViewTask applies, as query clauses, for someone without organization-wide access. Being a member of a
- * project opens its tasks but not other people's subtasks: those are open to the people who run the project and to
- * those taking part in the subtask.
+ * Replaces each parent's subtask counts with those of the subtasks the person may open. Its progress, worked out from
+ * every subtask before this, is left as it is.
  */
-async function openTaskClauses(organizationId: string, userId: number, memberTaskIds: string[]) {
-  const [managed, memberships, coManaged] = await Promise.all([
-    Project.findAll({ where: { organizationId, managerId: userId }, attributes: ['id'] }),
-    ProjectMember.findAll({ where: { organizationId, userId }, attributes: ['projectId', 'roleInProject'] }),
-    coManagedProjectIds(organizationId, userId),
-  ]);
-  const runs = new Set<string>([...managed.map((p) => p.id), ...coManaged]);
-  for (const membership of memberships) {
-    const role = taskAuthorization.normalizeRole(membership.roleInProject || '');
-    if (role === ProjectMemberRole.OWNER || role === ProjectMemberRole.MANAGER) runs.add(membership.projectId);
-  }
-  const takesPart: any[] = [{ assigneeId: userId }, { assignedBy: userId }];
-  if (memberTaskIds.length > 0) takesPart.push({ id: { [Op.in]: memberTaskIds } });
-  return {
-    /** Any top-level task in scope, and the subtasks this person may open. */
-    subtasks: [{ parentTaskId: null }, ...takesPart, { projectId: { [Op.in]: [...runs] } }],
-    /** The parent tasks this person may open. */
-    parents: [...takesPart, { projectId: { [Op.in]: [...new Set([...runs, ...memberships.map((m) => m.projectId)])] } }],
-  };
+async function withOpenSubtaskCounts(
+  organizationId: string,
+  tasks: Array<Record<string, unknown>>,
+  scope: SubtaskScope,
+): Promise<Array<Record<string, unknown>>> {
+  const parentIds = tasks.filter((t) => !t.parentTaskId && Number(t.subtaskCount) > 0).map((t) => t.id as string);
+  const totals = await openSubtaskTotals(organizationId, parentIds, scope);
+  return tasks.map((task) => {
+    if (task.parentTaskId) return task;
+    const open = totals.get(task.id as string) ?? { total: 0, completed: 0 };
+    return { ...task, subtaskCount: open.total, completedSubtasks: open.completed };
+  });
 }
 
 const HIERARCHY_ATTRIBUTES = ['id', 'parentTaskId', 'deadline', 'createdAt'];
@@ -461,65 +464,52 @@ const toHierarchyTask = (row: Task): HierarchyTask => ({
   createdAt: row.createdAt,
 });
 
-/** Every family matching the filters, in list order. Two queries, whatever the number of tasks. */
+/**
+ * Every family matching the filters, in list order, with a fixed number of queries.
+ *
+ * `completedOfOngoing` is given for the Ongoing tab: the query for completed subtasks that match the other filters.
+ * Those whose parent is ongoing are listed under it, so that expanding it shows the whole of the work.
+ */
 async function matchingFamilies(
   organizationId: string,
   where: any,
   parentClauses: any[] | null,
   order: DeadlineOrder,
+  completedOfOngoing: { where: any; completedStatusIds: string[] } | null,
 ): Promise<TaskFamily[]> {
-  const matched = (
-    await Task.findAll({ where, attributes: HIERARCHY_ATTRIBUTES, include: ACTIVE_PROJECT_JOIN })
-  ).map(toHierarchyTask);
+  const find = (taskWhere: any) =>
+    Task.findAll({ where: taskWhere, attributes: HIERARCHY_ATTRIBUTES, include: ACTIVE_PROJECT_JOIN });
+  const matched = (await find(where)).map(toHierarchyTask);
+  const finished = completedOfOngoing ? (await find(completedOfOngoing.where)).map(toHierarchyTask) : [];
+
   const listed = new Set(matched.map((t) => t.id));
   const missing = [
-    ...new Set(matched.map((t) => t.parentTaskId).filter((id): id is string => !!id && !listed.has(id))),
+    ...new Set(
+      [...matched, ...finished].map((t) => t.parentTaskId).filter((id): id is string => !!id && !listed.has(id)),
+    ),
   ];
-  const context =
+  const parentRows =
     missing.length === 0
       ? []
-      : (
-          await Task.findAll({
-            where: {
-              organizationId,
-              id: { [Op.in]: missing },
-              parentTaskId: null,
-              ...(parentClauses ? { [Op.or]: parentClauses } : {}),
-            },
-            attributes: HIERARCHY_ATTRIBUTES,
-            include: ACTIVE_PROJECT_JOIN,
-          })
-        ).map(toHierarchyTask);
-  return buildTaskFamilies(matched, context, order);
-}
+      : await Task.findAll({
+          where: {
+            organizationId,
+            id: { [Op.in]: missing },
+            parentTaskId: null,
+            ...(parentClauses ? { [Op.or]: parentClauses } : {}),
+          },
+          attributes: [...HIERARCHY_ATTRIBUTES, 'statusId'],
+          include: ACTIVE_PROJECT_JOIN,
+        });
 
-/**
- * How many subtasks of each of these parents the viewer may open, whatever the filters. One query for the page. Those
- * they may not open are not counted, so the number reveals nothing about them.
- */
-async function openSubtaskTotals(
-  organizationId: string,
-  parentIds: string[],
-  subtaskClauses: any[] | null,
-): Promise<Map<string, { total: number; completed: number }>> {
-  const totals = new Map<string, { total: number; completed: number }>();
-  if (parentIds.length === 0) return totals;
-  const rows = await Task.findAll({
-    where: {
-      organizationId,
-      parentTaskId: { [Op.in]: parentIds },
-      ...(subtaskClauses ? { [Op.or]: subtaskClauses } : {}),
-    },
-    attributes: ['id', 'parentTaskId'],
-    include: [{ model: TaskStatus, as: 'taskStatus', attributes: ['isCompleted'] }],
-  });
-  for (const row of rows) {
-    const entry = totals.get(row.parentTaskId as string) ?? { total: 0, completed: 0 };
-    entry.total += 1;
-    if ((row.toJSON() as any).taskStatus?.isCompleted) entry.completed += 1;
-    totals.set(row.parentTaskId as string, entry);
+  // A parent matched in the Ongoing tab is ongoing; one brought in from outside the matches may not be.
+  const ongoing = new Set(matched.filter((t) => !t.parentTaskId).map((t) => t.id));
+  for (const row of parentRows) {
+    if (!completedOfOngoing?.completedStatusIds.includes(row.statusId)) ongoing.add(row.id);
   }
-  return totals;
+  const shownFinished = finished.filter((t) => !!t.parentTaskId && ongoing.has(t.parentTaskId));
+
+  return buildTaskFamilies(matched, parentRows.map(toHierarchyTask), order, shownFinished);
 }
 
 export async function getGlobalTasks(
@@ -549,7 +539,7 @@ export async function getGlobalTasks(
   }
 
   // Null for organization-wide access, which may open every task.
-  let open: Awaited<ReturnType<typeof openTaskClauses>> | null = null;
+  const scope = await subtaskScope(userRole, userId, organizationId);
 
   if (accessibleProjectIds === null) {
     // Organization-wide access (OWNER/ADMIN): no project restriction.
@@ -566,16 +556,18 @@ export async function getGlobalTasks(
     if (memberTaskIds.length > 0) {
       accessOr.push({ id: { [Op.in]: memberTaskIds } });
     }
-    // Whoever handed out a subtask may open it, wherever its project is.
-    accessOr.push({ assignedBy: userId, parentTaskId: { [Op.ne]: null } });
-    open = await openTaskClauses(organizationId, userId, memberTaskIds);
+    // Whoever handed out a subtask, or created one nobody holds, may open it wherever its project is.
+    accessOr.push(
+      { assignedBy: userId, parentTaskId: { [Op.ne]: null } },
+      { assigneeId: null, createdBy: userId, parentTaskId: { [Op.ne]: null } },
+    );
     const andClauses: any[] = [];
     if (query.projectId) {
       andClauses.push({ projectId: query.projectId });
     }
     andClauses.push({ [Op.or]: accessOr });
     // Never list a subtask the person could not open.
-    andClauses.push({ [Op.or]: open.subtasks });
+    if (scope) andClauses.push({ [Op.or]: openSubtaskClauses(scope) });
     where[Op.and] = andClauses;
   }
 
@@ -636,8 +628,30 @@ export async function getGlobalTasks(
   const order: DeadlineOrder = query.completion === 'completed' ? 'DESC' : 'ASC';
   // In the hierarchy a page is a number of families, so the rows to load are chosen first.
   const hierarchy = query.type === 'ALL' && query.view === 'hierarchy';
+  // In Ongoing, an ongoing parent shows its completed subtasks too. A status filter asks for particular work only.
+  let completedOfOngoing: { where: any; completedStatusIds: string[] } | null = null;
+  if (hierarchy && query.completion === 'ongoing' && !query.statusId && !query.workflow) {
+    const completedIds = await completedTaskStatusIds(organizationId);
+    completedOfOngoing = {
+      completedStatusIds: completedIds,
+      where: {
+        ...countWhere,
+        [Op.and]: [
+          ...(countWhere[Op.and] ?? []),
+          { parentTaskId: { [Op.ne]: null } },
+          { statusId: { [Op.in]: completedIds } },
+        ],
+      },
+    };
+  }
   const families = hierarchy
-    ? await matchingFamilies(organizationId, where, open?.parents ?? null, order)
+    ? await matchingFamilies(
+        organizationId,
+        where,
+        scope ? openParentClauses(scope) : null,
+        order,
+        completedOfOngoing,
+      )
     : [];
   const pageFamilies = families.slice(offset, offset + limit);
 
@@ -681,12 +695,15 @@ export async function getGlobalTasks(
   }));
 
   let listed: Array<Record<string, unknown>> = tasks;
+  if (!hierarchy && scope) {
+    listed = await withOpenSubtaskCounts(organizationId, tasks as Array<Record<string, unknown>>, scope);
+  }
   if (hierarchy) {
     const byId = new Map(tasks.map((t) => [(t as Record<string, unknown>).id as string, t as Record<string, unknown>]));
     const totals = await openSubtaskTotals(
       organizationId,
       pageFamilies.map((f) => f.rootId).filter((id) => byId.get(id)?.parentTaskId === null),
-      open?.subtasks ?? null,
+      scope,
     );
     listed = pageFamilies
       .filter((family) => byId.has(family.rootId))
@@ -698,7 +715,12 @@ export async function getGlobalTasks(
           subtaskCount: openSubtasks.total,
           completedSubtasks: openSubtasks.completed,
           isContext: family.isContext,
-          children: family.childIds.map((id) => byId.get(id)).filter(Boolean),
+          children: family.childIds
+            .map((id) => {
+              const child = byId.get(id);
+              return child && family.outsideTabIds.includes(id) ? { ...child, outsideTab: true } : child;
+            })
+            .filter(Boolean),
         };
       });
   }
@@ -1004,6 +1026,11 @@ export async function deleteTask(
     action: 'TASK_DELETED',
     projectId: task.projectId,
     subject: task.title,
-    details: { taskId: task.id, assigneeId: task.assigneeId },
+    // Marked so that a deleted subtask's title is shown only to those who could have opened it.
+    details: {
+      taskId: task.id,
+      assigneeId: task.assigneeId,
+      ...(task.parentTaskId ? { isSubtask: true, assignedBy: task.assignedBy } : {}),
+    },
   });
 }

@@ -367,6 +367,8 @@ export async function listApprovals(
     organizationId,
     items.map((item) => item.latestVersion as Record<string, unknown> | null),
   );
+  const { redactIntegrationSources } = await import('./task-visibility');
+  await redactIntegrationSources(userRole, userId, organizationId, items);
 
   const { summary, statusCounts } = await computeInboxStats(
     organizationId,

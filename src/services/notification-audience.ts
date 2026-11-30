@@ -42,6 +42,7 @@ interface TaskFacts {
   parentTaskId: string | null;
   assigneeId: number | null;
   assignedBy: number | null;
+  createdBy: number | null;
 }
 
 async function projectPeople(organizationId: string, projectId: string) {
@@ -57,7 +58,7 @@ async function projectPeople(organizationId: string, projectId: string) {
 export async function taskViewerIds(organizationId: string, taskId: string): Promise<Set<number>> {
   const row = await Task.findOne({
     where: { id: taskId, organizationId },
-    attributes: ['id', 'projectId', 'parentTaskId', 'assigneeId', 'assignedBy'],
+    attributes: ['id', 'projectId', 'parentTaskId', 'assigneeId', 'assignedBy', 'createdBy'],
   });
   if (!row) return new Set();
   const task = row as unknown as TaskFacts;
@@ -80,6 +81,8 @@ export async function taskViewerIds(organizationId: string, taskId: string): Pro
       ...taskMembers.map((m) => m.userId),
       task.assigneeId,
       task.assignedBy,
+      // As canViewTask: the creator of a subtask nobody is assigned to may still open it.
+      task.parentTaskId && task.assigneeId === null ? task.createdBy : null,
     ].filter(isId),
   );
 }

@@ -5,6 +5,7 @@ import { TaskAttachment } from '../models/task-attachment.model';
 import { User } from '../models/user.model';
 import { Role } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
+import { onlyOpenSubtasks, subtaskScope } from './task-visibility';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -35,6 +36,9 @@ export async function globalSearch(
     taskScope[Op.or] = [{ projectId: { [Op.in]: projectIds } }, { assigneeId: userId }];
   }
 
+  // Project access alone does not open other people's subtasks.
+  const subtasks = await subtaskScope(userRole, userId, organizationId);
+
   const [projects, tasks, people, files] = await Promise.all([
     options.includeProjects
       ? Project.findAll({
@@ -45,7 +49,7 @@ export async function globalSearch(
         })
       : Promise.resolve([] as Project[]),
     Task.findAll({
-      where: { ...taskScope, title: like },
+      where: onlyOpenSubtasks({ ...taskScope, title: like }, subtasks),
       attributes: ['id', 'title', 'projectId'],
       include: [{ model: Project, as: 'project', attributes: ['name'], required: true }],
       order: [['updatedAt', 'DESC']],
@@ -65,7 +69,7 @@ export async function globalSearch(
           model: Task,
           attributes: ['id', 'title'],
           required: true,
-          where: taskScope,
+          where: onlyOpenSubtasks(taskScope, subtasks),
           include: [{ model: Project, as: 'project', attributes: ['name'], required: true }],
         },
       ],

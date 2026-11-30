@@ -22,6 +22,7 @@ import {
   effectiveTaskProgress,
   unitTotalsFromTask,
 } from './task-progress.service';
+import { hiddenHistoryIds, mayOpenSubtask, subtaskScope } from './task-visibility';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -152,7 +153,7 @@ export async function getDashboard(
     taskWhere.projectId = { [Op.in]: projectScope };
   }
 
-  const tasks = await Task.findAll({
+  const projectTasks = await Task.findAll({
     where: taskWhere,
     attributes: { include: TASK_COUNT_ATTRIBUTES },
     include: [
@@ -171,6 +172,11 @@ export async function getDashboard(
       },
     ],
   });
+
+  // Subtasks the person may not open appear nowhere below: not in alerts, counts, deadlines or activity. Project
+  // progress is unaffected, as it is worked out from top-level tasks.
+  const subtasks = await subtaskScope(userRole, userId, organizationId);
+  const tasks = projectTasks.filter((t) => mayOpenSubtask(subtasks, t));
 
   const tasksByProject = new Map<string, Task[]>();
   for (const task of tasks) {
@@ -520,6 +526,10 @@ export async function getDashboard(
   if (projectScope !== null) {
     activityWhere['$task.projectId$'] = { [Op.in]: projectScope };
   }
+  const closedTaskIds = projectTasks.filter((t) => !mayOpenSubtask(subtasks, t)).map((t) => t.id);
+  if (closedTaskIds.length > 0) activityWhere.taskId = { [Op.notIn]: closedTaskIds };
+  const hiddenHistory = await hiddenHistoryIds(organizationId, subtasks);
+  if (hiddenHistory.length > 0) activityWhere.id = { [Op.notIn]: hiddenHistory };
   const activityRows = await TaskActivityLog.findAll({
     where: activityWhere,
     include: [

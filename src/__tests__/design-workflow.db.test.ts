@@ -2374,19 +2374,48 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(shape(await listAs('owner', { limit: 1, page: 2 }))).toEqual([[beta, []]]);
     });
 
-    it('applies the tabs to each task, with the parent as context in the other tab', async () => {
+    it('shows all of an ongoing parent in Ongoing, and its completed work in Completed too', async () => {
       await M.Task.update({ statusId: statusIds.Completed }, { where: { id: sub.one } });
       try {
         const ongoing = await listAs('owner', { completion: 'ongoing' });
         expect(shape(ongoing)).toEqual([
-          [alpha, [sub.two, sub.three]],
+          [alpha, [sub.one, sub.two, sub.three]],
           [beta, []],
         ]);
-        expect(ongoing.tasks[0]).toMatchObject({ subtaskCount: 3, completedSubtasks: 1 });
+        expect(ongoing.tasks[0]).toMatchObject({ subtaskCount: 3, completedSubtasks: 1, isContext: false });
+        const [finished, open] = ongoing.tasks[0].children;
+        expect(finished).toMatchObject({ outsideTab: true, progress: 100, status: { isCompleted: true } });
+        expect(open.outsideTab).toBeUndefined();
+        // Shown in Ongoing, counted only as completed.
+        expect(ongoing.counts).toMatchObject({ total: 5, ongoing: 4, completed: 1 });
+
         const completed = await listAs('owner', { completion: 'completed' });
         expect(shape(completed)).toEqual([[alpha, [sub.one]]]);
         expect(completed.tasks[0].isContext).toBe(true);
-        expect(completed.counts).toMatchObject({ total: 5, ongoing: 4, completed: 1 });
+        expect(completed.counts).toEqual(ongoing.counts);
+      } finally {
+        await M.Task.update({ statusId: statusIds.Assigned }, { where: { id: sub.one } });
+      }
+    });
+
+    it('finds a completed subtask from Ongoing without counting it or its parent as ongoing', async () => {
+      await M.Task.update({ statusId: statusIds.Completed }, { where: { id: sub.one } });
+      try {
+        const found = await listAs('owner', { completion: 'ongoing', search: 'Hierarchy subtask one' });
+        expect(shape(found)).toEqual([[alpha, [sub.one]]]);
+        expect(found.tasks[0].isContext).toBe(true);
+        expect(found.counts).toMatchObject({ total: 1, ongoing: 0, completed: 1 });
+        // A status filter asks for that status only.
+        const assigned = await listAs('owner', { completion: 'ongoing', statusId: statusIds.Assigned });
+        expect(shape(assigned)).toEqual([
+          [alpha, [sub.two, sub.three]],
+          [beta, []],
+        ]);
+        // Someone who may not open it does not get it this way either.
+        expect(shape(await listAs('colleague', { completion: 'ongoing' }))).toEqual([
+          [alpha, [sub.two]],
+          [beta, []],
+        ]);
       } finally {
         await M.Task.update({ statusId: statusIds.Assigned }, { where: { id: sub.one } });
       }
@@ -2396,6 +2425,169 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       const result = await listAs('owner', { type: 'TASK', view: undefined });
       expect(result.tasks.map((t: any) => t.id)).toEqual([alpha, beta]);
       expect(result.tasks[0].children).toBeUndefined();
+    });
+  });
+
+  describe('a parent task does not open every subtask of it', () => {
+    let inProject = '';
+    let parent = '';
+    let secret = '';
+    let theirs = '';
+    const SECRET = 'Quarterly redundancy plan';
+    const everyday = 'Colleague errand';
+
+    beforeAll(async () => {
+      inProject = await newProject('Restricted');
+      for (const who of ['employee', 'colleague'] as const) {
+        await M.ProjectMember.create({ organizationId: orgA, projectId: inProject, userId: ids[who], roleInProject: 'MEMBER' });
+      }
+      parent = await newTask('employee', 'Restricted parent', inProject);
+      await M.Task.update({ progress: 35 }, { where: { id: parent } });
+      // Delegated by the Owner: the parent's assignee has no part in either.
+      secret = (
+        await subtasks.createSubtask(...actor('owner'), parent, {
+          title: SECRET,
+          assigneeId: ids.recipient,
+          deadline: '2030-01-09',
+        })
+      ).id;
+      theirs = (
+        await subtasks.createSubtask(...actor('owner'), parent, {
+          title: everyday,
+          assigneeId: ids.colleague,
+          deadline: '2030-01-10',
+        })
+      ).id;
+      const { TaskAttachment } = await import('../models/task-attachment.model');
+      await TaskAttachment.create({
+        organizationId: orgA,
+        taskId: secret,
+        originalName: 'redundancy-list',
+        url: 'https://example.test/list',
+        attachmentType: 'LINK',
+        uploadedBy: ids.owner,
+      });
+      await settle();
+    });
+
+    const titles = (rows: any[]) => rows.map((r) => r.title).sort();
+    const expectNothingSecret = (value: unknown) => {
+      const text = JSON.stringify(value);
+      for (const hidden of [SECRET, secret, 'redundancy-list']) expect(text).not.toContain(hidden);
+    };
+
+    it('lists on the parent page only what each person may open, with matching counts', async () => {
+      for (const who of ['owner', 'manager'] as const) {
+        expect(titles(await subtasks.listSubtasks(...actor(who), parent))).toEqual([everyday, SECRET].sort());
+      }
+      expect(titles(await subtasks.listSubtasks(...actor('colleague'), parent))).toEqual([everyday]);
+      expect(await subtasks.listSubtasks(...actor('employee'), parent)).toEqual([]);
+
+      const owner = await reviews.getTaskReviewPage(...actor('owner'), parent);
+      const assignee = await reviews.getTaskReviewPage(...actor('employee'), parent);
+      expect(assignee.subtasks).toEqual([]);
+      expect(assignee.summary).toMatchObject({ subtaskCount: 0, completedSubtasks: 0 });
+      expect(assignee.summary.activityCount).toBe(assignee.activityTimeline.length);
+      expectNothingSecret(assignee);
+      expect(JSON.stringify(owner)).toContain(SECRET);
+      // The parent's own progress is worked out as before.
+      expect(assignee.progress).toBe(owner.progress);
+      expectNothingSecret(await reviews.getTaskActivity(...actor('employee'), parent));
+      expect(JSON.stringify(await reviews.getTaskActivity(...actor('owner'), parent))).toContain(SECRET);
+    });
+
+    it('refuses the other ways of reading or changing a closed subtask', async () => {
+      const base = `/api/tasks/${parent}/subtasks`;
+      for (const who of ['employee', 'colleague', 'outsider'] as const) {
+        expect((await api(who, 'GET', `${base}/${secret}`)).status).toBe(403);
+        const changed = await api(who, 'PATCH', `${base}/${secret}`, { priority: 'LOW' });
+        expect(changed.status).toBe(403);
+        expectNothingSecret(changed.body);
+        expect((await api(who, 'GET', `/api/tasks/${secret}`)).status).toBe(403);
+      }
+      expect((await M.Task.findByPk(secret))!.priority).toBe('MEDIUM');
+      const listed = await api('employee', 'GET', base);
+      expect(listed.status).toBe(200);
+      expect(listed.body.data).toEqual([]);
+
+      const projectList = await api('colleague', 'GET', `/api/projects/${inProject}/tasks?type=ALL&limit=100`);
+      expectNothingSecret(projectList.body);
+      expect(titles(projectList.body.data.tasks)).toEqual([everyday, 'Restricted parent'].sort());
+      expect(projectList.body.data.pagination.total).toBe(2);
+      const parents = await api('colleague', 'GET', `/api/projects/${inProject}/tasks?type=TASK`);
+      expect(parents.body.data.tasks[0].subtaskCount).toBe(1);
+      const global = await taskService.getGlobalTasks(...actor('employee'), { projectId: inProject, type: 'TASK' });
+      expect(global.tasks[0].subtaskCount).toBe(0);
+    });
+
+    it('keeps it out of search, the calendar, activity logs and the dashboard', async () => {
+      const { globalSearch } = await import('../services/search.service');
+      const { getCalendarItems } = await import('../services/calendar.service');
+      const { listActivityLogs } = await import('../services/activity-log.service');
+      const { getDashboard } = await import('../services/dashboard.service');
+      const found = await globalSearch(...actor('employee'), 'redundancy');
+      expect(found.tasks).toEqual([]);
+      expect(found.files).toEqual([]);
+      expect((await globalSearch(...actor('owner'), 'redundancy')).tasks).toHaveLength(1);
+
+      expectNothingSecret(await getCalendarItems(...actor('employee'), '2030-01-01', '2030-01-31'));
+      expectNothingSecret(await listActivityLogs(...actor('employee'), { projectId: inProject, limit: 100 }));
+      expectNothingSecret(await getDashboard(...actor('employee')));
+      // The person doing the work still finds it.
+      expect((await globalSearch(...actor('recipient'), 'redundancy')).tasks).toHaveLength(1);
+    });
+
+    it('keeps its files and their counts out of Files and Assets', async () => {
+      const { subtaskScope } = await import('../services/task-visibility');
+      const { countProjectFiles } = await import('../services/asset-library');
+      const scope = {
+        projectIds: [inProject],
+        userId: ids.employee,
+        subtasks: await subtaskScope(AppRole.EMPLOYEE, ids.employee, orgA),
+      };
+      expectNothingSecret(await files.listFilesAssets(orgA, { projectId: inProject }, scope));
+      expectNothingSecret(await files.searchFiles(orgA, 'redundancy', scope, [inProject]));
+      const picker = await files.listTasksForProject(orgA, inProject, scope);
+      expectNothingSecret(picker);
+      expect(picker.tasks.find((t: any) => t.id === parent).subtaskCount).toBe(0);
+      await expect(files.listFilesForTask(orgA, secret, scope)).rejects.toThrow('Task not found');
+      expect((await countProjectFiles(orgA, [inProject], scope)).get(inProject)!.fileCount).toBe(0);
+      expect((await countProjectFiles(orgA, [inProject], null)).get(inProject)!.fileCount).toBe(1);
+      const projects = await files.listProjectsForAssets(orgA, scope);
+      expect(projects.projects.find((x: any) => x.id === inProject).taskCount).toBe(1);
+    });
+
+    it('leaves a subtask open to whoever created it while nobody is assigned to it', async () => {
+      const mine = (await subtasks.createSubtask(...actor('employee'), parent, { title: 'My own step' })).id;
+      expect(titles(await subtasks.listSubtasks(...actor('employee'), parent))).toEqual(['My own step']);
+      await expect(reviews.getTaskReviewPage(...actor('employee'), mine)).resolves.toBeDefined();
+      await subtasks.updateSubtask(...actor('employee'), parent, mine, { priority: 'HIGH' });
+      expect(titles(await subtasks.listSubtasks(...actor('colleague'), parent))).toEqual([everyday]);
+
+      // Once someone else hands it out, the creator's part ends.
+      await subtasks.updateSubtask(...actor('owner'), parent, mine, { assigneeId: ids.recipient });
+      expect(await subtasks.listSubtasks(...actor('employee'), parent)).toEqual([]);
+      await expect(reviews.getTaskReviewPage(...actor('employee'), mine)).rejects.toThrow('Forbidden');
+      expect(theirs).toBeTruthy();
+    });
+
+    it("hides a subtask's title in the description of a design copied from it", async () => {
+      const top = await newTask('employee', 'Copy parent', inProject);
+      const source = await subtasks.createSubtask(...actor('employee'), top, {
+        title: 'Unannounced mascot',
+        assigneeId: ids.recipient,
+      });
+      const d = await draft('recipient', source.id, 'mascot');
+      await submit('recipient', source.id);
+      await approve('employee', source.id, d);
+      await integration.integrateSubtaskDesign(...actor('employee'), source.id, d.id, d.versionId);
+      await submit('employee', top);
+
+      const forColleague = await list('colleague', top);
+      expect(forColleague.map((x: any) => x.description)).toEqual(['Integrated from a subtask']);
+      for (const who of ['owner', 'employee'] as const) {
+        expect((await list(who, top))[0].description).toContain('Unannounced mascot');
+      }
     });
   });
 

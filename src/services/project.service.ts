@@ -38,6 +38,7 @@ import {
   hasBlockers,
   projectCompletionBlockers,
 } from './project-completion';
+import { subtaskScope } from './task-visibility';
 
 interface ProjectQuery {
   page?: number;
@@ -483,7 +484,13 @@ export async function getProjects(
   const fileCounts = await countProjectFiles(
     organizationId,
     projectIds,
-    memberScope === null ? null : { projectIds: memberScope, userId: currentUserId },
+    memberScope === null
+      ? null
+      : {
+          projectIds: memberScope,
+          userId: currentUserId,
+          subtasks: await subtaskScope(currentUserRole, currentUserId, organizationId),
+        },
   );
 
   for (const p of rows) {

@@ -261,7 +261,9 @@ export class TaskAuthorizationService {
         !!ctx.coManager ||
         ctx.isAssignee ||
         ctx.isTaskMember ||
-        ctx.assignedById === ctx.userId
+        ctx.assignedById === ctx.userId ||
+        // Nobody is assigned, so nobody assigned it: whoever created it may still open it.
+        (ctx.task.assigneeId === null && ctx.task.createdBy === ctx.userId)
       );
     }
     return (

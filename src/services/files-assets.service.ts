@@ -11,6 +11,14 @@ import { Project } from '../models/project.model';
 import { ProjectStatus } from '../models/project-status.model';
 import { TaskStatus } from '../models/task-status.model';
 import { User } from '../models/user.model';
+import {
+  SubtaskFacts,
+  SubtaskScope,
+  mayOpenSubtask,
+  onlyOpenSubtasks,
+  openSubtaskSql,
+  openSubtaskTotals,
+} from './task-visibility';
 
 
 export type FileCategory = 'image' | 'document' | 'spreadsheet' | 'other';
@@ -49,7 +57,7 @@ function classifyMime(mimeType: string | null): FileCategory {
  * project in the organization; otherwise every task in the listed projects, plus any task
  * assigned to that person in other projects.
  */
-export type ProjectScope = { projectIds: string[]; userId: number } | null;
+export type ProjectScope = { projectIds: string[]; userId: number; subtasks?: SubtaskScope | null } | null;
 
 function seesWholeProject(scope: ProjectScope, projectId: string): boolean {
   return scope === null || scope.projectIds.includes(projectId);
@@ -148,6 +156,12 @@ export async function listFilesAssets(
     }
     attWhere.push(visible);
     verWhere.push(visible);
+    if (scope.subtasks) {
+      const open = openSubtaskSql('t', scope.subtasks);
+      attWhere.push(open.sql);
+      verWhere.push(open.sql);
+      Object.assign(replacements, open.replacements);
+    }
   }
 
   if (query.projectId) {
@@ -461,6 +475,24 @@ export interface AssetProject {
   taskCount: number;
 }
 
+/** Tasks per project, leaving out subtasks the person may not open; null when every task is open to them. */
+async function countOpenTasks(
+  organizationId: string,
+  projectIds: string[],
+  subtasks: SubtaskScope | null,
+): Promise<Map<string, number> | null> {
+  if (!subtasks) return null;
+  if (projectIds.length === 0) return new Map();
+  const open = openSubtaskSql('t', subtasks);
+  const rows = await sequelize.query<{ projectId: string; total: number }>(
+    `SELECT t."projectId", COUNT(*)::int AS "total" FROM "tasks" t
+      WHERE t."organizationId" = :organizationId AND t."projectId" IN (:projectIds) AND ${open.sql}
+      GROUP BY t."projectId"`,
+    { replacements: { organizationId, projectIds, ...open.replacements }, type: QueryTypes.SELECT },
+  );
+  return new Map(rows.map((row) => [row.projectId, row.total]));
+}
+
 export async function listProjectsForAssets(
   organizationId: string,
   scope: ProjectScope = null,
@@ -506,6 +538,11 @@ export async function listProjectsForAssets(
     projects.map((p) => (p as any).id as string),
     scope,
   );
+  const openTaskCounts = await countOpenTasks(
+    organizationId,
+    projects.map((p) => (p as any).id as string),
+    scope?.subtasks ?? null,
+  );
 
   return {
     projects: projects.map((p) => ({
@@ -516,7 +553,9 @@ export async function listProjectsForAssets(
       fileCount: counts.get((p as any).id)?.fileCount ?? 0,
       imageCount: counts.get((p as any).id)?.imageCount ?? 0,
       documentCount: counts.get((p as any).id)?.documentCount ?? 0,
-      taskCount: Number((p as any).taskCount) || 0,
+      taskCount: openTaskCounts
+        ? openTaskCounts.get((p as any).id) ?? 0
+        : Number((p as any).taskCount) || 0,
     })),
     organizationName,
   };
@@ -564,9 +603,10 @@ export async function listTasksForProject(
   }
 
   const tasks = await Task.findAll({
-    where: ownTasksOnly
-      ? { organizationId, projectId, assigneeId: scope!.userId }
-      : { organizationId, projectId },
+    where: onlyOpenSubtasks(
+      ownTasksOnly ? { organizationId, projectId, assigneeId: scope!.userId } : { organizationId, projectId },
+      scope?.subtasks ?? null,
+    ),
     attributes: [
       'id',
       'title',
@@ -611,6 +651,11 @@ export async function listTasksForProject(
     nest: true,
   });
 
+  // The count beside a parent covers only the subtasks this person may open.
+  const openTotals = scope?.subtasks
+    ? await openSubtaskTotals(organizationId, tasks.map((t) => (t as any).id as string), scope.subtasks)
+    : null;
+
   return {
     tasks: tasks.map((t) => ({
       id: (t as any).id,
@@ -624,7 +669,9 @@ export async function listTasksForProject(
       fileCount: Number((t as any).fileCount) || 0,
       imageCount: Number((t as any).imageCount) || 0,
       documentCount: Number((t as any).documentCount) || 0,
-      subtaskCount: Number((t as any).subtaskCount) || 0,
+      subtaskCount: openTotals
+        ? openTotals.get((t as any).id)?.total ?? 0
+        : Number((t as any).subtaskCount) || 0,
     })),
     projectName: project.name,
   };
@@ -656,7 +703,7 @@ export async function listFilesForTask(
 ): Promise<{ files: AssetFile[]; taskTitle: string; projectName: string }> {
   const task = await Task.findOne({
     where: { id: taskId, organizationId },
-    attributes: ['id', 'title', 'projectId', 'assigneeId'],
+    attributes: ['id', 'title', 'projectId', 'assigneeId', 'parentTaskId', 'assignedBy', 'createdBy'],
     include: [{ model: Project, as: 'project', attributes: ['id', 'name'] }],
     raw: true,
     nest: true,
@@ -666,7 +713,8 @@ export async function listFilesForTask(
   const visible =
     !!task &&
     !!(task as any).project?.id &&
-    (seesWholeProject(scope, (task as any).projectId) || (task as any).assigneeId === scope?.userId);
+    (seesWholeProject(scope, (task as any).projectId) || (task as any).assigneeId === scope?.userId) &&
+    mayOpenSubtask(scope?.subtasks ?? null, task as unknown as SubtaskFacts);
   if (!task || !visible) {
     throw new Error('Task not found');
   }
@@ -805,6 +853,11 @@ export async function searchFiles(
     if (scope.projectIds.length > 0) {
       taskVisible = `(t."projectId" IN (:scopeProjectIds) OR ${taskVisible})`;
       replacements.scopeProjectIds = scope.projectIds;
+    }
+    if (scope.subtasks) {
+      const open = openSubtaskSql('t', scope.subtasks);
+      taskVisible = `${taskVisible} AND ${open.sql}`;
+      Object.assign(replacements, open.replacements);
     }
   }
 

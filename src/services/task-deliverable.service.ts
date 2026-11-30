@@ -230,6 +230,17 @@ async function lockTaskForDrafting(organizationId: string, taskId: string, tx: T
   }
 }
 
+/** Loaded when needed, so that the design service does not pull in the visibility rules on its own. */
+async function hideClosedSources(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  designs: Array<Record<string, unknown>>,
+): Promise<void> {
+  const { redactIntegrationSources } = await import('./task-visibility');
+  await redactIntegrationSources(userRole, userId, organizationId, designs);
+}
+
 export async function listDeliverables(
   userRole: Role,
   userId: number,
@@ -257,6 +268,7 @@ export async function listDeliverables(
     .filter(({ row, access }) => canSeeDeliverable(row, (row as any).versions ?? [], access))
     .map(({ row, access }) => toDeliverableJson(row, access));
   await markExpiredFiles(organizationId, designs.flatMap(versionsShownIn));
+  await hideClosedSources(userRole, userId, organizationId, designs);
   return designs;
 }
 
@@ -276,6 +288,7 @@ export async function getDeliverable(
   const { record, access } = await loadVisibleDeliverable(ctx, taskId, deliverableId);
   const design = toDeliverableJson(record, access);
   await markExpiredFiles(organizationId, versionsShownIn(design));
+  await hideClosedSources(userRole, userId, organizationId, [design]);
   return design;
 }
 

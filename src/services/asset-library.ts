@@ -8,6 +8,7 @@
  */
 import { QueryTypes } from 'sequelize';
 import sequelize from '../config/database';
+import { SubtaskScope, openSubtaskSql } from './task-visibility';
 
 /** SQL condition on a "task_deliverable_versions" row aliased "tdv": it is its design's library version. */
 export const ASSET_VERSION_SQL = `tdv."id" = (
@@ -25,8 +26,11 @@ export interface FileCounts {
   documentCount: number;
 }
 
-/** Who may see which task files: everything (null), or whole projects plus the tasks assigned to them. */
-export type FileScope = { projectIds: string[]; userId: number } | null;
+/**
+ * Who may see which task files: everything (null), or whole projects plus the tasks assigned to them. With `subtasks`,
+ * a subtask's files count only for someone who may open it.
+ */
+export type FileScope = { projectIds: string[]; userId: number; subtasks?: SubtaskScope | null } | null;
 
 const DOCUMENT_TYPES = `('application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'text/markdown')`;
 
@@ -53,6 +57,11 @@ export async function countProjectFiles(
     if (scope.projectIds.length > 0) {
       replacements.scopeProjectIds = scope.projectIds;
       taskVisible = `(t."projectId" IN (:scopeProjectIds) OR ${taskVisible})`;
+    }
+    if (scope.subtasks) {
+      const open = openSubtaskSql('t', scope.subtasks);
+      taskVisible = `${taskVisible} AND ${open.sql}`;
+      Object.assign(replacements, open.replacements);
     }
   }
 

@@ -7,6 +7,7 @@ import { OrganizationSetting } from '../models/organization.model';
 import { OrganizationHoliday } from '../models/organization-holiday.model';
 import { Role } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
+import { onlyOpenSubtasks, subtaskScope } from './task-visibility';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -73,7 +74,7 @@ export async function getCalendarItems(
 
   const [tasks, projects, milestones, holidays] = await Promise.all([
     Task.findAll({
-      where: taskWhere,
+      where: onlyOpenSubtasks(taskWhere, await subtaskScope(userRole, userId, organizationId)),
       attributes: ['id', 'title', 'deadline', 'projectId'],
       include: [
         { model: TaskStatus, as: 'taskStatus', attributes: ['isCompleted'] },

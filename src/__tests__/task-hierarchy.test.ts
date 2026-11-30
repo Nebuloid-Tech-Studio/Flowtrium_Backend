@@ -20,20 +20,42 @@ describe('task families', () => {
 
   it('brings in an openable parent for context when only its subtask matches', () => {
     expect(buildTaskFamilies([task('s', 'p')], [task('p')], 'ASC')).toEqual([
-      { rootId: 'p', isContext: true, childIds: ['s'] },
+      { rootId: 'p', isContext: true, childIds: ['s'], outsideTabIds: [] },
     ]);
   });
 
   it('lists a subtask alone when its parent may not be opened, using nothing about the parent', () => {
     expect(buildTaskFamilies([task('s', 'hidden')], [], 'ASC')).toEqual([
-      { rootId: 's', isContext: false, childIds: [] },
+      { rootId: 's', isContext: false, childIds: [], outsideTabIds: [] },
     ]);
   });
 
   it('counts a parent that matches as itself even when it is also offered for context', () => {
     expect(buildTaskFamilies([task('p'), task('s', 'p')], [task('p')], 'ASC')).toEqual([
-      { rootId: 'p', isContext: false, childIds: ['s'] },
+      { rootId: 'p', isContext: false, childIds: ['s'], outsideTabIds: [] },
     ]);
+  });
+
+  it('mixes completed subtasks into an ongoing parent in order, marked as belonging to the other tab', () => {
+    const families = buildTaskFamilies(
+      [task('p'), task('open', 'p', '2030-01-02')],
+      [],
+      'ASC',
+      [task('done', 'p', '2030-01-01')],
+    );
+    expect(families).toEqual([
+      { rootId: 'p', isContext: false, childIds: ['done', 'open'], outsideTabIds: ['done'] },
+    ]);
+  });
+
+  it('lists an ongoing parent for context when only a completed subtask of it matches', () => {
+    expect(buildTaskFamilies([], [task('p')], 'ASC', [task('done', 'p')])).toEqual([
+      { rootId: 'p', isContext: true, childIds: ['done'], outsideTabIds: ['done'] },
+    ]);
+  });
+
+  it('never lists a subtask from the other tab without its parent', () => {
+    expect(buildTaskFamilies([], [], 'ASC', [task('done', 'elsewhere')])).toEqual([]);
   });
 
   it('leaves out a context parent with no matching subtask', () => {

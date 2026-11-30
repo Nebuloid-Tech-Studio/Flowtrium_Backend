@@ -6,6 +6,12 @@ import { Project } from '../models/project.model';
 import { User } from '../models/user.model';
 import { Role } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
+import {
+  hiddenDeletionEventIds,
+  hiddenHistoryIds,
+  onlyOpenSubtasks,
+  subtaskScope,
+} from './task-visibility';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -65,14 +71,18 @@ export async function listActivityLogs(
     if (query.projectId) taskWhere.projectId = query.projectId;
     if (search) taskWhere.title = { [Op.iLike]: likePattern(search) };
 
+    const subtasks = await subtaskScope(userRole, userId, organizationId);
+    // A parent's history names its subtasks, so those entries are checked too.
+    const hidden = await hiddenHistoryIds(organizationId, subtasks);
+
     const { rows, count } = await TaskActivityLog.findAndCountAll({
-      where: { organizationId },
+      where: { organizationId, ...(hidden.length > 0 ? { id: { [Op.notIn]: hidden } } : {}) },
       include: [
         {
           model: Task,
           attributes: ['id', 'title'],
           required: true,
-          where: taskWhere,
+          where: onlyOpenSubtasks(taskWhere, subtasks),
           include: [{ model: Project, attributes: ['id', 'name'], required: true }],
         },
         { model: User, attributes: ['id', 'name'] },
@@ -110,6 +120,11 @@ export async function listActivityLogs(
       and.push({ [Op.or]: [{ projectId: { [Op.in]: projectIds } }, { userId }] });
     }
     if (search) and.push({ subject: { [Op.iLike]: likePattern(search) } });
+    const hiddenEvents = await hiddenDeletionEventIds(
+      organizationId,
+      await subtaskScope(userRole, userId, organizationId),
+    );
+    if (hiddenEvents.length > 0) and.push({ id: { [Op.notIn]: hiddenEvents } });
     if (and.length) where[Op.and] = and;
 
     const { rows, count } = await ActivityEvent.findAndCountAll({

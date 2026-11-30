@@ -31,6 +31,13 @@ import { DeliverableApprovalGateError } from '../utils/task-service-error';
 import { driveIdOf, getStorageProvider } from './storage.service';
 import { notifyReviewRequested, notifyTaskDecision } from './task-notifications.service';
 import { canIntegrateSubtask } from './task-integration.service';
+import {
+  SUBTASK_ACCESS_ATTRIBUTES,
+  SubtaskFacts,
+  mayOpenSubtask,
+  mayReadHistoryEntry,
+  subtaskScope,
+} from './task-visibility';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -75,7 +82,9 @@ const REVIEW_INCLUDE: Includeable[] = [
     as: 'subtasks',
     where: { taskType: TaskType.SUBTASK },
     required: false,
-    attributes: ['id', 'title', 'parentTaskId', 'sortOrder'],
+    attributes: [
+      'id', 'title', 'parentTaskId', 'sortOrder', 'projectId', 'assigneeId', 'assignedBy', 'createdBy',
+    ],
     include: [{ model: TaskStatus, as: 'taskStatus', attributes: ['id', 'name', 'isCompleted'] }],
     order: [['sortOrder', 'ASC'], ['createdAt', 'ASC']],
   },
@@ -375,7 +384,16 @@ export async function getTaskReviewPage(
   const t = fullTask.toJSON() as any;
   const logs = toReviewLogs(t.activityLogs || []);
 
-  const subtasks: Array<Record<string, unknown>> = (t.subtasks || []).map((s: any) => ({
+  // Only the subtasks this person may open are listed, counted or named in the history. The task's own progress is
+  // worked out as before.
+  const everySubtask: SubtaskFacts[] = t.subtasks || [];
+  const scope =
+    everySubtask.length > 0 || logs.some((log) => !!detailsOf(log).subtaskId)
+      ? await subtaskScope(userRole, userId, organizationId)
+      : null;
+  const subtasksById = new Map(everySubtask.map((s) => [s.id, s]));
+
+  const subtasks: Array<Record<string, unknown>> = everySubtask.filter((s) => mayOpenSubtask(scope, s)).map((s: any) => ({
     id: s.id,
     taskId: s.parentTaskId,
     title: s.title,
@@ -416,7 +434,7 @@ export async function getTaskReviewPage(
   const approval = computeApproval(workflow, t, logs, ctx);
   const reviewTimeline = buildReviewTimeline(t, logs);
   const activityTimeline: Array<Record<string, unknown>> = logs
-    .slice()
+    .filter((log) => mayReadHistoryEntry(scope, t.projectId, log.details, subtasksById))
     .reverse()
     .map((log) => ({
       id: log.id,
@@ -436,7 +454,7 @@ export async function getTaskReviewPage(
     completedSubtasks: subtasks.filter((s) => s.completed === true).length,
     commentsCount: comments.length,
     attachmentsCount: attachments.length,
-    activityCount: logs.length,
+    activityCount: activityTimeline.length,
     memberCount: members.length,
   };
 
@@ -535,7 +553,23 @@ export async function getTaskActivity(
     order: [['createdAt', 'DESC']],
   });
 
-  return logs.map((log) => {
+  const namesSubtasks = logs.some((log) => !!(log.details as { subtaskId?: unknown } | null)?.subtaskId);
+  const scope = namesSubtasks ? await subtaskScope(userRole, userId, organizationId) : null;
+  const subtasksById = new Map<string, SubtaskFacts>(
+    scope
+      ? (
+          await Task.findAll({
+            where: { organizationId, parentTaskId: taskId },
+            attributes: SUBTASK_ACCESS_ATTRIBUTES,
+          })
+        ).map((s) => [s.id, s as unknown as SubtaskFacts])
+      : [],
+  );
+  const readable = logs.filter((log) =>
+    mayReadHistoryEntry(scope, ctx.task!.projectId, log.details, subtasksById),
+  );
+
+  return readable.map((log) => {
     const j = log.toJSON() as any;
     return {
       id: j.id,

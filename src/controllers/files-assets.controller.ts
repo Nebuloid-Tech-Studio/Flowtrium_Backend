@@ -4,6 +4,7 @@ import { sendSuccess, sendError } from '../utils/response';
 import { AuthRequest } from '../types';
 import { TaskAuthorizationService } from '../services/task-authorization.service';
 import { viewableProjectIds } from '../services/project-attachment.service';
+import { subtaskScope } from '../services/task-visibility';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -11,7 +12,7 @@ const taskAuthorization = new TaskAuthorizationService();
 async function projectScope(req: AuthRequest): Promise<filesAssetsService.ProjectScope> {
   const { role, userId, orgId } = req.user!;
   const projectIds = await taskAuthorization.resolveGlobalAccess(role, userId, orgId);
-  return projectIds === null ? null : { projectIds, userId };
+  return projectIds === null ? null : { projectIds, userId, subtasks: await subtaskScope(role, userId, orgId) };
 }
 
 export async function list(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {

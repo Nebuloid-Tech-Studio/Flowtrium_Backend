@@ -20,6 +20,8 @@ export interface TaskFamily {
   /** The parent is listed only because a subtask of it matches. */
   isContext: boolean;
   childIds: string[];
+  /** Of those, the ones shown although they belong to the other tab. They are not counted in this one. */
+  outsideTabIds: string[];
 }
 
 export type DeadlineOrder = 'ASC' | 'DESC';
@@ -38,13 +40,16 @@ export function compareTasks(order: DeadlineOrder) {
 }
 
 /**
- * `matched` are the viewer's tasks and subtasks that match the filters. `contextParents` are parents of matched subtasks
- * that the viewer may open. Families are ordered by the parent's own deadline; subtasks within one by theirs.
+ * `matched` are the viewer's tasks and subtasks that match the filters. `contextParents` are parents of listed subtasks
+ * that the viewer may open. `outsideTab` are completed subtasks of ongoing parents, shown with their parent in Ongoing;
+ * each must have its parent among the other two. Families are ordered by the parent's own deadline; subtasks within one
+ * by theirs.
  */
 export function buildTaskFamilies(
   matched: HierarchyTask[],
   contextParents: HierarchyTask[],
   order: DeadlineOrder,
+  outsideTab: HierarchyTask[] = [],
 ): TaskFamily[] {
   const compare = compareTasks(order);
   const parents = new Map<string, { task: HierarchyTask; isContext: boolean }>();
@@ -63,6 +68,14 @@ export function buildTaskFamilies(
     else children.set(task.parentTaskId, [...(children.get(task.parentTaskId) ?? []), task]);
   }
 
+  const outside = new Set<string>();
+  for (const task of outsideTab) {
+    // Never alone: without its parent it belongs only to its own tab.
+    if (!task.parentTaskId || !parents.has(task.parentTaskId)) continue;
+    outside.add(task.id);
+    children.set(task.parentTaskId, [...(children.get(task.parentTaskId) ?? []), task]);
+  }
+
   const roots = [
     ...[...parents.values()]
       // A context parent with no matching subtask has no reason to be listed.
@@ -71,9 +84,8 @@ export function buildTaskFamilies(
   ];
   return roots
     .sort((a, b) => compare(a.task, b.task))
-    .map(({ task, isContext }) => ({
-      rootId: task.id,
-      isContext,
-      childIds: (children.get(task.id) ?? []).sort(compare).map((child) => child.id),
-    }));
+    .map(({ task, isContext }) => {
+      const childIds = (children.get(task.id) ?? []).sort(compare).map((child) => child.id);
+      return { rootId: task.id, isContext, childIds, outsideTabIds: childIds.filter((id) => outside.has(id)) };
+    });
 }
