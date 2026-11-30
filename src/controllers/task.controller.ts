@@ -59,6 +59,7 @@ export async function listGlobal(req: AuthRequest, res: Response, next: NextFunc
       completion: req.query.completion as 'ongoing' | 'completed' | undefined,
       workflow: req.query.workflow as 'revision' | undefined,
       view: req.query.view as 'hierarchy' | undefined,
+        needsMyReview: req.query.needsMyReview === 'true',
         overdue: overdue === 'true' || overdue === true,
       },
     );

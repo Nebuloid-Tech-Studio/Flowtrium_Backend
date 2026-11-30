@@ -645,6 +645,8 @@ export async function submitForReview(
     );
   });
 
+  const { invalidateReviewObligations } = await import('./approval-obligations');
+  invalidateReviewObligations(organizationId);
   void notifyReviewRequested(organizationId, taskId, userId, { designs: designCount, resubmitted });
   // The designs are submitted now, so Google Drive may have its copies. A failure is retried and changes nothing here.
   void syncPendingDesigns(organizationId);
@@ -783,6 +785,8 @@ export async function approveTask(
     }
   });
 
+  const { invalidateReviewObligations } = await import('./approval-obligations');
+  invalidateReviewObligations(organizationId);
   if (finalApproval) void notifyTaskDecision(organizationId, taskId, userId, 'APPROVED');
   else void notifyReviewRequested(organizationId, taskId, userId, { finalStage: true });
   return getTaskReviewPage(userRole, userId, organizationId, taskId);
@@ -852,6 +856,8 @@ export async function rejectTask(
     );
   });
 
+  const { invalidateReviewObligations } = await import('./approval-obligations');
+  invalidateReviewObligations(organizationId);
   void notifyTaskDecision(organizationId, taskId, userId, reopened ? 'REOPENED' : 'REJECTED', reason);
   return getTaskReviewPage(userRole, userId, organizationId, taskId);
 }

@@ -1,7 +1,13 @@
 /**
  * The review obligations this viewer can act on now: task reviews and design approvals, each decided by the same rules the
- * decision endpoints enforce (approval-eligibility). Counts and the sidebar number come from here, so they agree.
+ * decision endpoints enforce (approval-eligibility). Counts, the sidebar number, the task indicators and the Approvals
+ * sections all come from here, so they agree.
+ *
+ * The database narrows the candidates first (organization, Under Review, and for someone who approves some projects, only
+ * those projects and the work they assigned). Every candidate is then judged by the decision rules, so the narrowing can
+ * only remove what the rules would refuse anyway.
  */
+import { Op } from 'sequelize';
 import { Task } from '../models/task.model';
 import { TaskDeliverable } from '../models/task-deliverable.model';
 import { OrganizationSetting } from '../models/organization.model';
@@ -15,7 +21,11 @@ import {
   ObligationCounts,
   combinedTotal,
   countObligations,
+  distinctObligations,
+  timingOf,
+  urgencyRank,
 } from './approval-obligation-rules';
+import { Project } from '../models/project.model';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -26,15 +36,20 @@ export interface ReviewObligations {
   designApprovals: ObligationCounts;
   /** Distinct obligations of both kinds: the sidebar's number. */
   total: number;
-  /** The obligations themselves, for the screens that list or mark them. */
+  /** The obligations themselves: task reviews, and design approvals. */
   taskReviewItems: Obligation[];
   designApprovalItems: Obligation[];
+  /** Obligations of both kinds per project. */
+  byProject: Record<string, number>;
+  /** Waiting subtasks per parent task, so that the parent can say so without its subtasks being opened. */
+  subtasksWaitingByParent: Record<string, number>;
 }
 
 /**
- * Task reviews this viewer may approve or send back. Only tasks in Under Review are looked at; each one is then judged
- * with the context the approve and reject endpoints use, so an Owner-assigned task, the assignee's own task, a closed
- * project and a missing permission are all excluded here exactly as they are refused there.
+ * Task reviews this viewer may approve or send back. Only tasks in Under Review are looked at, narrowed in the database to
+ * the projects this person approves in plus the work they assigned. Each one is then judged with the context the approve
+ * and reject endpoints use, so an Owner-assigned task, the assignee's own task, a closed project and a missing permission
+ * are all excluded here exactly as they are refused there.
  */
 export async function taskReviewObligations(
   userRole: Role,
@@ -45,9 +60,29 @@ export async function taskReviewObligations(
   const underReview = await findTaskStatusByName(organizationId, 'Under Review');
   if (!underReview) return [];
 
+  const where: any = { organizationId, statusId: underReview.id };
+  const authority = await taskAuthorization.approvalAuthority(userRole, userId, organizationId);
+  if (authority) {
+    // Only what the decision rules could ever allow: work in projects this person approves in, or work they assigned.
+    where[Op.or] = [
+      ...(authority.projectIds.length > 0 ? [{ projectId: { [Op.in]: authority.projectIds } }] : []),
+      { assignedBy: userId },
+    ];
+  }
+
   const tasks = await Task.findAll({
-    where: { organizationId, statusId: underReview.id },
-    attributes: ['id', 'projectId', 'parentTaskId', 'taskType', 'assigneeId', 'assignedBy', 'createdBy', 'deadline'],
+    where,
+    attributes: [
+      'id',
+      'title',
+      'projectId',
+      'parentTaskId',
+      'taskType',
+      'assigneeId',
+      'assignedBy',
+      'createdBy',
+      'deadline',
+    ],
   });
   const contexts = await taskAuthorization.resolveMany({ userRole, userId, organizationId }, tasks);
 
@@ -56,7 +91,15 @@ export async function taskReviewObligations(
       const ctx = contexts.get(task.id);
       return !!ctx && taskAuthorization.canViewTask(ctx) && mayDecideTaskReview(ctx);
     })
-    .map((task) => ({ kind: 'TASK' as const, id: task.id, taskId: task.id, deadline: task.deadline }));
+    .map((task) => ({
+      kind: 'TASK' as const,
+      id: task.id,
+      taskId: task.id,
+      title: task.title,
+      projectId: task.projectId,
+      parentTaskId: task.parentTaskId,
+      deadline: task.deadline,
+    }));
 }
 
 /**
@@ -72,18 +115,33 @@ export async function designApprovalObligations(
   if (ids.length === 0) return [];
   const designs = await TaskDeliverable.findAll({
     where: { organizationId, id: ids },
-    attributes: ['id', 'taskId'],
-    include: [{ model: Task, as: 'task', attributes: ['deadline'], required: true }],
+    attributes: ['id', 'name', 'taskId'],
+    include: [
+      {
+        model: Task,
+        as: 'task',
+        attributes: ['title', 'projectId', 'parentTaskId', 'deadline'],
+        required: true,
+      },
+    ],
   });
-  return designs.map((design) => ({
-    kind: 'DESIGN' as const,
-    id: design.id,
-    taskId: design.taskId,
-    deadline: (design as unknown as { task: { deadline: string | null } }).task.deadline,
-  }));
+  return designs.map((design) => {
+    const task = (design as unknown as {
+      task: { title: string; projectId: string; parentTaskId: string | null; deadline: string | null };
+    }).task;
+    return {
+      kind: 'DESIGN' as const,
+      id: design.id,
+      taskId: design.taskId,
+      title: design.name,
+      projectId: task.projectId,
+      parentTaskId: task.parentTaskId,
+      deadline: task.deadline,
+    };
+  });
 }
 
-/** Everything this viewer must decide now, counted against the organization's today. */
+/** Everything this viewer must decide now, counted against the organization's today. Not cached: see the cached form. */
 export async function reviewObligations(
   userRole: Role,
   userId: number,
@@ -95,6 +153,17 @@ export async function reviewObligations(
     taskReviewObligations(userRole, userId, organizationId),
     designApprovalObligations(userRole, userId, organizationId),
   ]);
+
+  const everything = distinctObligations([...taskReviewItems, ...designApprovalItems]);
+  const byProject: Record<string, number> = {};
+  const subtasksWaitingByParent: Record<string, number> = {};
+  for (const item of everything) {
+    if (item.projectId) byProject[item.projectId] = (byProject[item.projectId] ?? 0) + 1;
+    if (item.kind === 'TASK' && item.parentTaskId) {
+      subtasksWaitingByParent[item.parentTaskId] = (subtasksWaitingByParent[item.parentTaskId] ?? 0) + 1;
+    }
+  }
+
   return {
     today,
     taskReviews: countObligations(taskReviewItems, today),
@@ -102,5 +171,91 @@ export async function reviewObligations(
     total: combinedTotal(taskReviewItems, designApprovalItems),
     taskReviewItems,
     designApprovalItems,
+    byProject,
+    subtasksWaitingByParent,
+  };
+}
+
+/**
+ * The same answer, reused for a short time per viewer. Every review decision, submission and status or assignment change
+ * in the organization clears the organization's entries, so a count changes as soon as the work does. The short time
+ * limit covers changes that come from elsewhere, such as project membership.
+ */
+const CACHE_MS = 15_000;
+const cache = new Map<string, { at: number; value: Promise<ReviewObligations> }>();
+
+export function cachedReviewObligations(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+): Promise<ReviewObligations> {
+  const key = `${organizationId}:${userId}:${userRole}`;
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+  const value = reviewObligations(userRole, userId, organizationId);
+  cache.set(key, { at: Date.now(), value });
+  // A failed answer is never kept.
+  value.catch(() => cache.delete(key));
+  return value;
+}
+
+/** Forget what this organization's viewers were shown: called after any change that can move an obligation. */
+export function invalidateReviewObligations(organizationId: string): void {
+  for (const key of [...cache.keys()]) {
+    if (key.startsWith(`${organizationId}:`)) cache.delete(key);
+  }
+}
+
+export interface TaskReviewRow {
+  taskId: string;
+  title: string;
+  projectId: string | null;
+  projectName: string | null;
+  parentTaskId: string | null;
+  deadline: string | null;
+  /** Overdue, due today, later or no deadline: the task's deadline, never an approval deadline. */
+  timing: 'OVERDUE' | 'DUE_TODAY' | 'LATER' | 'NONE';
+}
+
+/**
+ * One page of the task reviews this viewer may decide, most urgent first: overdue, then due today, then later, then
+ * undated; older deadlines first within each group, then by task id so that pages never swap rows.
+ */
+export async function taskReviewPage(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  page: number,
+  limit: number,
+): Promise<{ today: string; items: TaskReviewRow[]; pagination: { page: number; limit: number; total: number; totalPages: number } }> {
+  const result = await cachedReviewObligations(userRole, userId, organizationId);
+  const ordered = [...result.taskReviewItems].sort((a, b) => {
+    const [groupA, dayA] = urgencyRank(a.deadline, result.today);
+    const [groupB, dayB] = urgencyRank(b.deadline, result.today);
+    return groupA - groupB || dayA.localeCompare(dayB) || a.id.localeCompare(b.id);
+  });
+  const slice = ordered.slice((page - 1) * limit, page * limit);
+  const projectIds = [...new Set(slice.map((item) => item.projectId).filter((id): id is string => !!id))];
+  const projects = projectIds.length
+    ? await Project.findAll({ where: { organizationId, id: projectIds }, attributes: ['id', 'name'] })
+    : [];
+  const names = new Map(projects.map((project) => [project.id, project.name]));
+  return {
+    today: result.today,
+    items: slice.map((item) => ({
+      taskId: item.taskId,
+      title: item.title ?? '',
+      projectId: item.projectId ?? null,
+      projectName: item.projectId ? names.get(item.projectId) ?? null : null,
+      parentTaskId: item.parentTaskId ?? null,
+      deadline: item.deadline,
+      timing: timingOf(item.deadline, result.today),
+    })),
+    pagination: {
+      page,
+      limit,
+      total: ordered.length,
+      totalPages: Math.ceil(ordered.length / limit),
+    },
   };
 }

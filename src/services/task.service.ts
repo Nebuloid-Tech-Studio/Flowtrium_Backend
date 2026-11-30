@@ -80,6 +80,8 @@ interface GlobalTaskListQuery {
   assigneeId?: number;
   dueDate?: string;
   overdue?: boolean;
+  /** Only the tasks this viewer must review or send back now. */
+  needsMyReview?: boolean;
 }
 
 interface CreateTaskInput {
@@ -611,6 +613,16 @@ export async function getGlobalTasks(
 
   const countWhere = { ...where };
 
+  // The review filter narrows the list only: the tab counts above still cover everything the other filters match.
+  if (query.needsMyReview) {
+    const { cachedReviewObligations } = await import('./approval-obligations');
+    const review = await cachedReviewObligations(userRole, userId, organizationId);
+    where[Op.and] = [
+      ...(where[Op.and] ?? []),
+      { id: { [Op.in]: review.taskReviewItems.map((item) => item.id) } },
+    ];
+  }
+
   if (query.statusId) {
     where[Op.and] = [...(where[Op.and] ?? []), { statusId: query.statusId }];
   }
@@ -697,10 +709,17 @@ export async function getGlobalTasks(
     organizationId,
     rows.map((row) => ({ id: row.id, statusName: (row.toJSON() as any).taskStatus?.name })),
   );
+  // What this viewer must decide: the same obligations the sidebar counts, so the marks and the count always agree.
+  const { cachedReviewObligations } = await import('./approval-obligations');
+  const review = await cachedReviewObligations(userRole, userId, organizationId);
+  const reviewable = new Set(review.taskReviewItems.map((item) => item.id));
   const tasks = rows.map((task) => ({
     ...mapTaskListItem(task, permissionsByTask.get(task.id)!),
     needsRevision: revisions.has(task.id),
     completedLate: late.has(task.id),
+    // A review this viewer may decide now, and how many subtasks under this task are waiting for them.
+    canDecideReview: reviewable.has(task.id),
+    subtasksAwaitingReview: review.subtasksWaitingByParent[task.id] ?? 0,
   }));
 
   let listed: Array<Record<string, unknown>> = tasks;

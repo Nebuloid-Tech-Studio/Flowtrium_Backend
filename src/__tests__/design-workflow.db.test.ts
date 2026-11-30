@@ -3794,6 +3794,54 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       }
     });
 
+    it('marks and filters the global task list by the same obligations, and flags a parent with its waiting subtasks', async () => {
+      // After the lifecycle above: T1 is back under review, T4 still is, and the design on T4 is approved.
+      const managerList = await taskService.getGlobalTasks(...actor('manager'), { needsMyReview: true, limit: 100 });
+      const listedForManager = managerList.tasks.map((t: any) => t.id);
+      expect(listedForManager).toEqual(expect.arrayContaining([obl.T1, obl.T3, obl.T4]));
+      expect(listedForManager).not.toContain(obl.T2);
+      expect(managerList.tasks.filter((t: any) => t.id === obl.T1)[0]).toMatchObject({ canDecideReview: true });
+      expect(managerList.tasks.filter((t: any) => t.id === obl.T4)[0]).toMatchObject({ canDecideReview: true });
+
+      // The parent of a waiting subtask says so, without the subtask being opened by the viewer.
+      const ownerList = await taskService.getGlobalTasks(...actor('owner'), { limit: 100 });
+      const parent = ownerList.tasks.find((t: any) => t.id === obl.T1);
+      expect(parent.subtasksAwaitingReview).toBeGreaterThanOrEqual(1);
+
+      // Nobody sees a filter of other people's work: the employee has nothing to review in this fixture.
+      const employeeList = await taskService.getGlobalTasks(...actor('employee'), { needsMyReview: true, limit: 100 });
+      expect(employeeList.tasks.map((t: any) => t.id).filter((id: string) => Object.values(obl).includes(id))).toEqual([]);
+    });
+
+    it('serves a cached answer that a review decision clears at once', async () => {
+      const { cachedReviewObligations } = await import('../services/approval-obligations');
+      const cachedIds = async () =>
+        (await cachedReviewObligations(AppRole.OWNER, ids.owner, orgA)).taskReviewItems.map((i) => i.id);
+      expect(await cachedIds()).toContain(obl.T1);
+      await reviews.rejectTask(...actor('manager'), obl.T1, 'Once more');
+      expect(await cachedIds()).not.toContain(obl.T1);
+      await reviews.submitForReview(...actor('employee'), obl.T1);
+      expect(await cachedIds()).toContain(obl.T1);
+    });
+
+    it('pages the task reviews most urgent first, with no page missing a review', async () => {
+      const first = await api('owner', 'GET', '/api/approvals/task-reviews?limit=2');
+      expect(first.status).toBe(200);
+      const rank: Record<string, number> = { OVERDUE: 0, DUE_TODAY: 1, LATER: 2, NONE: 3 };
+      const timings: number[] = first.body.data.items.map((i: any) => rank[i.timing]);
+      expect(timings).toEqual([...timings].sort((a, b) => a - b));
+      const total = first.body.data.pagination.total;
+      expect(total).toBe((await obligationsOf('owner')).total - (await obligationsOf('owner')).designIds.length);
+
+      const seen: string[] = [];
+      for (let page = 1; page <= first.body.data.pagination.totalPages; page++) {
+        const res = await api('owner', 'GET', `/api/approvals/task-reviews?limit=2&page=${page}`);
+        seen.push(...res.body.data.items.map((i: any) => i.taskId));
+      }
+      expect(new Set(seen).size).toBe(seen.length);
+      expect(seen).toEqual(expect.arrayContaining([obl.T1, obl.T2, obl.T3, obl.T4]));
+    });
+
     it('is served on the approvals route, with the same total', async () => {
       const owner = await api('owner', 'GET', '/api/approvals/obligations');
       expect(owner.status).toBe(200);

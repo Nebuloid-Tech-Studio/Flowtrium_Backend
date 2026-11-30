@@ -19,6 +19,11 @@ export interface Obligation {
   /** The task id for a task review, the design id for a design approval. */
   id: string;
   taskId: string;
+  /** The task's title, or the design's name, for the screens that list it. */
+  title?: string;
+  projectId?: string | null;
+  /** The parent task of a subtask, or null for a top-level task. */
+  parentTaskId?: string | null;
   /** The task deadline as YYYY-MM-DD, or null. */
   deadline: string | null;
 }

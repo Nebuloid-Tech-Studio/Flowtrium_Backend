@@ -939,6 +939,9 @@ async function applyDecision(
     return version;
   });
 
+  // The obligations this design belonged to have changed: nothing waits on it any more.
+  const { invalidateReviewObligations } = await import('./approval-obligations');
+  invalidateReviewObligations(organizationId);
   // Told only once the decision is saved.
   void notifyDesignDecision(organizationId, taskId, userId, saved.uploadedBy, nextStatus, comment, designName);
   const loaded = await loadVersion(organizationId, deliverableId, saved.id);
