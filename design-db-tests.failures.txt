@@ -1,0 +1,23 @@
+482:FAIL src/__tests__/design-workflow.db.test.ts (88.612 s)
+710:      ✕ reopens an approved design for changes: the new decision is stored, the task goes back, and the earlier approval is kept in the log (104 ms)
+713:      ✕ requires a reason, through the API and the service (86 ms)
+717:      ✕ refuses a completed project with "reopen the project first", and an archived project with "restore the project first" (90 ms)
+718:      ✕ refuses to change a design version that a newer version replaced (174 ms)
+724:      ✕ refuses a request without a valid key, and a revision for an approved design, and one from someone without decision rights (96 ms)
+731:    TypeError: Cannot read properties of undefined (reading 'findAll')
+745:    expect(received).toBe(expected) // Object.is equality
+747:    Expected: 400
+748:    Received: 422
+751:      4779 |       const res = await api('manager', 'POST', reopenUrl(taskId, d), { status: 'REJECTED', reason: '   ', expectedStatus: 'APPROVED' });
+756:      4783 |         designs.reopenVersionDecision(...actor('manager'), taskId, d.id, d.versionId, { status: 'REJECTED', reason: 'no', expectedStatus: 'APPROVED' }),
+762:    expect(received).toBe(expected) // Object.is equality
+764:    Expected: 400
+765:    Received: 403
+767:      4862 |         expectedStatus: 'APPROVED',
+779:    expect(received).toBe(expected) // Object.is equality
+781:    Expected: 400
+782:    Received: 422
+785:      4887 |       const obsolete = await api('manager', 'POST', reopenUrl(taskId, d), { status: 'REJECTED', reason: 'Trying the old version', expectedStatus: 'CHANGES_REQUESTED' });
+796:    expect(received).toBe(expected) // Object.is equality
+798:    Expected: 400
+799:    Received: 422

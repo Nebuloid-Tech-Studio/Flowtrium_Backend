@@ -1,0 +1,120 @@
+      ✓ accepts a subtask due before the parent, and on the same day as the parent (23 ms)
+      ✓ refuses a subtask due after the parent, and creates nothing (9 ms)
+      ✓ refuses the same when sent straight to the API, with a 400 and the message (15 ms)
+      ✓ refuses moving an existing subtask beyond its parent, and leaves its deadline as it was (20 ms)
+      ✓ refuses a generic task edit that moves a subtask beyond its parent (16 ms)
+      ✓ refuses shortening a parent below an existing subtask, names the conflict, and does not shorten the subtask (19 ms)
+      ✓ refuses the same shortening through the API, with a 400 (25 ms)
+      ✓ allows valid parent changes: a later date, and an earlier one that still covers every subtask on its day (38 ms)
+      ✓ allows a subtask with no deadline, and a parent with no deadline (32 ms)
+      ✓ does not rewrite an older subtask that already breaks the rule, while its other fields still save (11 ms)
+      ✓ keeps the invariant when a parent shortening and a subtask extension race (21 ms)
+      ✓ refuses a change made by someone outside the organization (11 ms)
+      ✓ lets an employee who has no part in the project not create a task there, and lets the manager create one (33 ms)
+    changing an approved design, and revision subtasks for rejected designs
+      ✕ reopens an approved design for changes: the new decision is stored, the task goes back, and the earlier approval is kept in the log (104 ms)
+      ✓ reopens an approved design for review again, so it returns to the reviewer queue, and an approval then clears it again (175 ms)
+      ✓ moves an approved design to rejected, with the reason kept on the version (102 ms)
+      ✕ requires a reason, through the API and the service (86 ms)
+      ✓ refuses a stale reopen, and a reopen by the assignee (168 ms)
+      ✓ a completed task: refused without confirmation, refused to a Manager even when confirmed, and reopened with the design by the Owner (160 ms)
+      ✓ is atomic: when the design change fails after the task was reopened, the task stays completed and the design stays approved (125 ms)
+      ✕ refuses a completed project with "reopen the project first", and an archived project with "restore the project first" (90 ms)
+      ✕ refuses to change a design version that a newer version replaced (174 ms)
+      ✓ lets only one of two simultaneous reopens of the same decision succeed (120 ms)
+      ✓ reopens nothing for another organization (90 ms)
+      ✓ creates a revision subtask for a rejected design: linked, carrying the feedback, assigned with a notice (736 ms)
+      ✓ allows several revision subtasks for one design version, one per request (208 ms)
+      ✓ a retry with the same key creates nothing new, and concurrent requests with one key create one subtask (168 ms)
+      ✕ refuses a request without a valid key, and a revision for an approved design, and one from someone without decision rights (96 ms)
+      ✓ applies the subtask deadline rule to a revision subtask (102 ms)
+      ✓ a revised design is resubmitted and approved again through the existing flow (148 ms)
+      ✓ tells each viewer which decision actions they may use, from the server, and includes a completed task rule (334 ms)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › changing an approved design, and revision subtasks for rejected designs › reopens an approved design for changes: the new decision is stored, the task goes back, and the earlier approval is kept in the log
+
+    TypeError: Cannot read properties of undefined (reading 'findAll')
+
+      4741 |       expect((await versionRow(d.versionId))!.approvalStatus).toBe(DeliverableApprovalState.CHANGES_REQUESTED);
+      4742 |       expect(await statusOf(taskId)).toBe(statusIds.Assigned);
+    > 4743 |       const logs = await M.TaskActivityLog.findAll({ where: { taskId } });
+           |                                            ^
+      4744 |       expect(
+      4745 |         logs.some((l) => l.details !== null && 'reopened' in l.details && l.details.reopened === true && 'previousStatus' in l.details && l.details.previousStatus === 'APPROVED'),
+      4746 |       ).toBe(true);
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:4743:44)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › changing an approved design, and revision subtasks for rejected designs › requires a reason, through the API and the service
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 400
+    Received: 422
+
+      4778 |       const { taskId, d } = await decidedDesign('approve');
+      4779 |       const res = await api('manager', 'POST', reopenUrl(taskId, d), { status: 'REJECTED', reason: '   ', expectedStatus: 'APPROVED' });
+    > 4780 |       expect(res.status).toBe(400);
+           |                          ^
+      4781 |       const { REOPEN_REASON_REQUIRED } = await import('../services/design-reopen-rules');
+      4782 |       await expect(
+      4783 |         designs.reopenVersionDecision(...actor('manager'), taskId, d.id, d.versionId, { status: 'REJECTED', reason: 'no', expectedStatus: 'APPROVED' }),
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:4780:26)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › changing an approved design, and revision subtasks for rejected designs › refuses a completed project with "reopen the project first", and an archived project with "restore the project first"
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 400
+    Received: 403
+
+      4862 |         expectedStatus: 'APPROVED',
+      4863 |       });
+    > 4864 |       expect(closedRes.status).toBe(400);
+           |                                ^
+      4865 |       expect(closedRes.body.message).toBe(REOPEN_PROJECT_COMPLETED);
+      4866 |
+      4867 |       const archivedProject = await newProject('Archived for design');
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:4864:32)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › changing an approved design, and revision subtasks for rejected designs › refuses to change a design version that a newer version replaced
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 400
+    Received: 422
+
+      4886 |       await approve('manager', taskId, { id: d.id, versionId: second.id as string });
+      4887 |       const obsolete = await api('manager', 'POST', reopenUrl(taskId, d), { status: 'REJECTED', reason: 'Trying the old version', expectedStatus: 'CHANGES_REQUESTED' });
+    > 4888 |       expect(obsolete.status).toBe(400);
+           |                               ^
+      4889 |       expect(obsolete.body.message).toBe(REOPEN_NOT_LATEST);
+      4890 |       expect(await designStatus(d.id)).toBe(DeliverableApprovalState.APPROVED);
+      4891 |     });
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:4888:31)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › changing an approved design, and revision subtasks for rejected designs › refuses a request without a valid key, and a revision for an approved design, and one from someone without decision rights
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 400
+    Received: 422
+
+      4971 |       const rejected = await decidedDesign('reject');
+      4972 |       const noKey = await api('manager', 'POST', revisionUrl(rejected.taskId, rejected.d), { versionId: rejected.d.versionId, title: 'No key' });
+    > 4973 |       expect(noKey.status).toBe(400);
+           |                            ^
+      4974 |
+      4975 |       const approved = await decidedDesign('approve');
+      4976 |       const notRejected = await api('manager', 'POST', revisionUrl(approved.taskId, approved.d), { versionId: approved.d.versionId, idempotencyKey: requestKey(), title: 'Not needed' });
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:4973:28)
+
+Test Suites: 1 failed, 1 total
+Tests:       5 failed, 208 passed, 213 total
+Snapshots:   0 total
+Time:        88.806 s
+Ran all test suites matching src/__tests__/design-workflow.db.test.ts.
