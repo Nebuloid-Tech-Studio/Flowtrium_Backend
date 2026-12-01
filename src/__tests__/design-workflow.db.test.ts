@@ -1545,18 +1545,22 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect((await summaryOf('manager')).delayedProjects).toBe(managerBefore.delayedProjects);
       expect((await summaryOf('owner')).delayedProjects).toBe(ownerBefore.delayedProjects + 1);
 
-      // A project member counts the top-level review they may open, not someone else's subtask.
+      // The Projects count is the reviews the viewer may decide, the same obligations the sidebar counts. A project member
+      // who can open a review but has no decision right is not counted: visibility alone is not an obligation.
       const shared = await newProject('Shared');
       await M.ProjectMember.create({ organizationId: orgA, projectId: shared, userId: ids.colleague, roleInProject: 'MEMBER' });
       const colleagueBefore = (await summaryOf('colleague')).pendingApprovals;
+      const ownerSharedBefore = (await summaryOf('owner')).pendingApprovals;
       const parentId = await newTask('employee', 'Shared parent', shared);
       const subId = (
         await subtasks.createSubtask(...actor('employee'), parentId, { title: 'Private sub', assigneeId: ids.recipient })
       ).id;
       await submit('recipient', subId);
       expect((await summaryOf('colleague')).pendingApprovals).toBe(colleagueBefore);
+      expect((await summaryOf('owner')).pendingApprovals).toBe(ownerSharedBefore + 1);
       await submit('employee', parentId);
-      expect((await summaryOf('colleague')).pendingApprovals).toBe(colleagueBefore + 1);
+      expect((await summaryOf('colleague')).pendingApprovals).toBe(colleagueBefore);
+      expect((await summaryOf('owner')).pendingApprovals).toBe(ownerSharedBefore + 2);
     });
 
     it('changes with project, task and approval actions', async () => {
@@ -4373,6 +4377,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       made.assigned = assigned.id;
       made.toStart = (await taskRow(`${SW} to start`, {})).id;
       made.ownByManager = (await taskRow(`${SW} manager own`, { assigneeId: ids.manager, assignedBy: ids.owner })).id;
+      made.ownFresh = (await taskRow(`${SW} manager fresh`, { assigneeId: ids.manager, assignedBy: ids.owner })).id;
       made.unassigned = (
         await taskRow(`${SW} unassigned`, { assigneeId: null, assignedBy: null, statusId: statusIds.Pending })
       ).id;
@@ -4447,7 +4452,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(await startable('employee', made.assigned)).toBe(true);
       expect(await startable('owner', made.assigned)).toBe(false);
       expect(await startable('manager', made.assigned)).toBe(false);
-      expect(await startable('manager', made.ownByManager)).toBe(true);
+      // Started by the earlier test: already In Progress, so no longer offered. A fresh task is still offered.
+      expect(await startable('manager', made.ownByManager)).toBe(false);
+      expect(await startable('manager', made.ownFresh)).toBe(true);
       expect(await startable('employee', made.toStart)).toBe(false);
       expect(await startable('employee', made.unassigned)).toBe(false);
     });
