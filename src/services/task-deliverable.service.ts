@@ -1129,8 +1129,9 @@ export async function reopenVersionDecision(
 ): Promise<Record<string, unknown>> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
   const { REOPEN_PROJECT_COMPLETED, REOPEN_PROJECT_ARCHIVED } = await import('./design-reopen-rules');
-  // A closed project takes no decisions. Said before the authority check, which refuses everyone in a closed project,
-  // so the reviewer gets the reason rather than a bare Forbidden.
+  // The closed-project reason is given only to people who may view the task (the same gate as reading it), so a
+  // closed project's state is not disclosed to anyone else. Those people then get the reason rather than a bare Forbidden.
+  if (!taskAuthorization.canViewTask(ctx)) throw new Error('Forbidden');
   if (ctx.projectCompleted) throw new Error(REOPEN_PROJECT_COMPLETED);
   if (ctx.projectArchived) throw new Error(REOPEN_PROJECT_ARCHIVED);
   const isOwnerDecision = userRole === Role.OWNER;

@@ -5,7 +5,6 @@ import { sendSuccess, sendError } from '../utils/response';
 import { handleTaskServiceError } from '../utils/task-service-error';
 import { sanitizeDownloadFilename } from '../utils/sanitize-filename';
 import { AuthRequest } from '../types';
-import * as designRevisionSubtaskService from '../services/design-revision-subtask.service';
 
 export async function list(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -298,6 +297,8 @@ export async function reopenVersion(req: AuthRequest, res: Response, next: NextF
 
 export async function createRevisionSubtask(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
+    // Loaded on the first request, so importing this controller does not pull in the revision service and the modules it needs.
+    const designRevisionSubtaskService = await import('../services/design-revision-subtask.service');
     const created = await designRevisionSubtaskService.createRevisionSubtask(
       req.user!.role,
       req.user!.userId,
@@ -323,6 +324,7 @@ export async function createRevisionSubtask(req: AuthRequest, res: Response, nex
 
 export async function listRevisionSubtasks(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
+    const designRevisionSubtaskService = await import('../services/design-revision-subtask.service');
     const rows = await designRevisionSubtaskService.listRevisionSubtasks(
       req.user!.role,
       req.user!.userId,
