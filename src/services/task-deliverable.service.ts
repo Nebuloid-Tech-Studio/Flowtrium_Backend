@@ -538,7 +538,25 @@ export async function listVersions(
         isOwner,
         isUploader: row.uploadedBy === userId,
       });
-      return { ...(toVersionJson(row, taskId) as Record<string, unknown>), canDecide };
+      // The authority to change a decision that was already made (reopen) or to ask for a revision of a rejected design.
+      // The reopen and revision endpoints check again; the flags only show the actions to the people who may use them.
+      const mayActOnDecision =
+        canApproveStage &&
+        permitted &&
+        row.versionNumber === deliverable.latestVersionNumber &&
+        !(ctx.isAssignee && !isOwner) &&
+        !(row.uploadedBy === userId && !isOwner);
+      const canChangeDecision = mayActOnDecision && row.approvalStatus === DeliverableApprovalState.APPROVED;
+      const canCreateRevision =
+        mayActOnDecision &&
+        (row.approvalStatus === DeliverableApprovalState.REJECTED ||
+          row.approvalStatus === DeliverableApprovalState.CHANGES_REQUESTED);
+      return {
+        ...(toVersionJson(row, taskId) as Record<string, unknown>),
+        canDecide,
+        canChangeDecision,
+        canCreateRevision,
+      };
     });
   await markExpiredFiles(organizationId, versions);
   return versions;
