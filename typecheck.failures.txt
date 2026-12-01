@@ -1,0 +1,7 @@
+5:src/__tests__/design-workflow.db.test.ts(4741,25): error TS7006: Parameter 'l' implicitly has an 'any' type.
+6:src/services/design-revision-subtask.service.ts(73,5): error TS2322: Type 'import("/home/runner/work/Flowtrium_Backend/Flowtrium_Backend/src/types/index").DeliverableApprovalState | null' is not assignable to type 'string'.
+8:src/services/design-revision-subtask.service.ts(74,5): error TS2322: Type 'import("/home/runner/work/Flowtrium_Backend/Flowtrium_Backend/src/types/index").DeliverableApprovalState | null' is not assignable to type 'string'.
+10:src/services/design-revision-subtask.service.ts(110,7): error TS2322: Type 'string | null' is not assignable to type 'string | undefined'.
+12:src/services/task-deliverable.service.ts(1094,7): error TS2322: Type 'import("/home/runner/work/Flowtrium_Backend/Flowtrium_Backend/src/types/index").DeliverableApprovalState | null' is not assignable to type 'string'.
+14:src/services/task-deliverable.service.ts(1095,7): error TS2322: Type 'import("/home/runner/work/Flowtrium_Backend/Flowtrium_Backend/src/types/index").DeliverableApprovalState | null' is not assignable to type 'string'.
+16:src/services/task-deliverable.service.ts(1112,5): error TS2322: Type 'import("/home/runner/work/Flowtrium_Backend/Flowtrium_Backend/src/types/index").DeliverableApprovalState | null' is not assignable to type 'string'.
