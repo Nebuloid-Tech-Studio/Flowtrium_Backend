@@ -63,7 +63,7 @@ export async function decidableDesignIds(
   if (!underReview) return [];
 
   const waiting = await TaskDeliverable.findAll({
-    where: { organizationId, requiresApproval: true, approvalStatus: DeliverableApprovalState.PENDING_APPROVAL },
+    where: { organizationId, requiresApproval: true, withdrawnAt: null, approvalStatus: DeliverableApprovalState.PENDING_APPROVAL },
     attributes: ['id', 'taskId', 'latestVersionNumber'],
     include: [
       { model: Task, as: 'task', required: true, where: { organizationId, statusId: underReview.id }, attributes: [] },

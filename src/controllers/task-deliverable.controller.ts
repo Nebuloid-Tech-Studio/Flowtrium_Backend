@@ -337,3 +337,19 @@ export async function listRevisionSubtasks(req: AuthRequest, res: Response, next
     handleTaskServiceError(err, res, next);
   }
 }
+
+/** The assignee removes a rejected or changes-requested design from the submission, or withdraws it from review. */
+export async function withdraw(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const design = await taskDeliverableService.withdrawDesign(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+    );
+    sendSuccess(res, design, 'Design removed from the submission');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}

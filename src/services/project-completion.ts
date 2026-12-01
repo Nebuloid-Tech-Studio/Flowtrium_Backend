@@ -115,6 +115,7 @@ export async function projectCompletionBlockers(
             organizationId,
             taskId: { [Op.in]: rows.map((t) => t.id) },
             requiresApproval: true,
+            withdrawnAt: null,
             approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
           },
           attributes: ['id', 'taskId', 'name'],

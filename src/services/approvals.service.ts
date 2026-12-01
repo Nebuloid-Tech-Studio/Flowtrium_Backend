@@ -290,6 +290,7 @@ async function loadItems(
         canDecide: actionable.has(d.id),
         /** A stored "pending" design can be decided only while this is true. */
         inActiveReview:
+          d.withdrawnAt == null &&
           latest.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL &&
           !!underReview &&
           t.statusId === underReview.id &&

@@ -28,6 +28,7 @@ import {
   revisionSourceRefusal,
 } from './design-reopen-rules';
 import { PROJECT_ARCHIVED_DECISIONS, PROJECT_ARCHIVED_LOCKED, PROJECT_COMPLETED_LOCKED } from './task-status-rules';
+import { WITHDRAWN_NO_REVISION } from './design-withdrawal-rules';
 
 const taskAuthorization = new TaskAuthorizationService();
 
@@ -113,6 +114,11 @@ export async function createRevisionSubtask(
     });
     if (!deliverable) {
       throw new Error('Deliverable not found');
+    }
+
+    // A removed design takes no revision subtask: its assignee removed it from the submission.
+    if (deliverable.withdrawnAt !== null) {
+      throw new Error(WITHDRAWN_NO_REVISION);
     }
 
     // A retry with the same key: the subtask already exists, so nothing new is created.

@@ -94,7 +94,14 @@ export async function publishDrafts(
     const uploadedAt = version.createdAt;
     await version.update({ approvalStatus, submittedBy: submitterId, submittedAt }, { transaction: tx });
     await deliverable.update(
-      { latestVersionNumber: version.versionNumber, approvalStatus, updatedBy: submitterId },
+      {
+        latestVersionNumber: version.versionNumber,
+        approvalStatus,
+        updatedBy: submitterId,
+        withdrawnAt: null,
+        withdrawnBy: null,
+        withdrawnVersionNumber: null,
+      },
       { transaction: tx },
     );
     const details = { deliverableId: deliverable.id, versionId: version.id, versionNumber: version.versionNumber };

@@ -77,6 +77,31 @@ export class TaskDeliverable extends Model {
   })
   latestVersionNumber!: number | null;
 
+  /**
+   * Set when the assignee removes this design from the active submission (rejected or changes requested) or withdraws it
+   * from review. A withdrawn design is not a required approval. Cleared when a new version is submitted, so a replacement
+   * re-enters review. Previous versions, decisions and feedback are never removed.
+   * Requires the columns to exist on production before the backend starts (see DEVELOPMENT_ROADMAP.md).
+   */
+  @Column({
+    type: DataType.DATE,
+    allowNull: true,
+  })
+  withdrawnAt!: Date | null;
+
+  @Column({
+    type: DataType.INTEGER,
+    allowNull: true,
+  })
+  withdrawnBy!: number | null;
+
+  /** The version number that was active when the design was withdrawn. */
+  @Column({
+    type: DataType.INTEGER,
+    allowNull: true,
+  })
+  withdrawnVersionNumber!: number | null;
+
   @Column({
     type: DataType.INTEGER,
     allowNull: true,

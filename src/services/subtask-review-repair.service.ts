@@ -41,7 +41,7 @@ async function loadRow(organizationId: string, subtaskId: string, tx?: Transacti
 
   const status = await TaskStatus.findByPk(subtask.statusId, { attributes: ['name', 'isCompleted'], transaction: tx });
   const pendingDesignCount = await TaskDeliverable.count({
-    where: { organizationId, taskId: subtaskId, requiresApproval: true, approvalStatus: DeliverableApprovalState.PENDING_APPROVAL },
+    where: { organizationId, taskId: subtaskId, requiresApproval: true, withdrawnAt: null, approvalStatus: DeliverableApprovalState.PENDING_APPROVAL },
     transaction: tx,
   });
 
@@ -99,6 +99,7 @@ export async function listSubtaskReviewRepairRows(options: { organizationId?: st
     where: {
       ...(options.organizationId ? { organizationId: options.organizationId } : {}),
       requiresApproval: true,
+      withdrawnAt: null,
       approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
     },
     attributes: ['organizationId', 'taskId'],

@@ -10,6 +10,7 @@ import { BlockingDeliverableInfo } from '../utils/task-service-error';
 import { TaskAuthorizationService } from './task-authorization.service';
 import { createActivityLog, findTaskStatusByName, getAssignedStatus, getUnderReviewStatus } from './task-activity.service';
 import { canDecideDesignVersion } from './design-decision-rights';
+import { WITHDRAWN_NO_DECISION, WITHDRAW_PROJECT_CLOSED, withdrawalPlan } from './design-withdrawal-rules';
 import {
   DraftAccess,
   canSeeDeliverable,
@@ -143,6 +144,7 @@ function toDeliverableJson(
     requiresApproval: j.requiresApproval,
     deliveryType: latest ? latest.deliveryType : null,
     approvalStatus: latest ? latest.approvalStatus : null,
+    withdrawn: j.withdrawnAt != null,
     latestVersionNumber: latest ? latest.versionNumber : null,
     latestVersion: withDecisionFlags(toVersionJson(latest, j.taskId), latest ? flags.get(latest.id) : undefined),
     lastSubmittedVersion: toVersionJson(submitted, j.taskId),
@@ -501,7 +503,13 @@ export async function deleteDeliverable(
   }).then(() => removeUnreferencedDesignFiles(organizationId, (record as any).versions ?? []));
 }
 
-type DecisionFlags = { canDecide: boolean; canChangeDecision: boolean; canCreateRevision: boolean };
+type DecisionFlags = {
+  canDecide: boolean;
+  canChangeDecision: boolean;
+  canCreateRevision: boolean;
+  canWithdraw: boolean;
+  canRemove: boolean;
+};
 type AccessContext = Awaited<ReturnType<TaskAuthorizationService['resolve']>>;
 
 /** What this viewer may do with the designs of one task. Worked out once per request, then applied per version. */
@@ -543,7 +551,11 @@ function decisionFlagsFor(
   deliverable: TaskDeliverable,
   row: TaskDeliverableVersion,
 ): DecisionFlags {
-  const canDecide = canDecideDesignVersion({
+  // A withdrawn design is not decided, revised or changed by anyone; its assignee may only replace it with a new version.
+  const withdrawn = deliverable.withdrawnAt !== null;
+  const isLatest = row.versionNumber === deliverable.latestVersionNumber;
+  const open = !ctx.projectCompleted && !ctx.projectArchived && !dc.taskDone;
+  const canDecide = !withdrawn && canDecideDesignVersion({
     requiresApproval: deliverable.requiresApproval,
     pending: row.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL,
     latest: row.versionNumber === deliverable.latestVersionNumber,
@@ -564,13 +576,30 @@ function decisionFlagsFor(
     mayActOnDecision && row.approvalStatus === DeliverableApprovalState.APPROVED && (!dc.taskDone || dc.isOwner);
   // Only the person the task is assigned to may ask for revision subtasks. The reviewer's authority does not grant it.
   const canCreateRevision =
+    !withdrawn &&
     ctx.isAssignee &&
     !ctx.projectCompleted &&
     !ctx.projectArchived &&
-    row.versionNumber === deliverable.latestVersionNumber &&
+    isLatest &&
     (row.approvalStatus === DeliverableApprovalState.REJECTED ||
       row.approvalStatus === DeliverableApprovalState.CHANGES_REQUESTED);
-  return { canDecide, canChangeDecision, canCreateRevision };
+  // The assignee controls the submission: they may withdraw a design awaiting review, or remove a rejected or
+  // changes-requested one. Approved designs are never removed directly (the decision is changed first).
+  const canWithdraw =
+    ctx.isAssignee &&
+    open &&
+    isLatest &&
+    !withdrawn &&
+    row.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL &&
+    dc.inReviewRound;
+  const canRemove =
+    ctx.isAssignee &&
+    open &&
+    isLatest &&
+    !withdrawn &&
+    (row.approvalStatus === DeliverableApprovalState.REJECTED ||
+      row.approvalStatus === DeliverableApprovalState.CHANGES_REQUESTED);
+  return { canDecide, canChangeDecision, canCreateRevision, canWithdraw, canRemove };
 }
 
 /** The flags of each design's latest version, keyed by version id, for the design list and the design detail. */
@@ -840,6 +869,9 @@ export async function createVersion(
 }
 
 function assertDecisionAllowed(deliverable: TaskDeliverable, version: TaskDeliverableVersion): void {
+  if (deliverable.withdrawnAt !== null) {
+    throw new Error(WITHDRAWN_NO_DECISION);
+  }
   if (!deliverable.requiresApproval) {
     throw new Error('This deliverable does not participate in approval');
   }
@@ -1331,7 +1363,7 @@ export async function getRequiredDeliverableApprovalState(
   }
 
   const deliverables = await TaskDeliverable.findAll({
-    where: { organizationId, taskId, requiresApproval: true },
+    where: { organizationId, taskId, requiresApproval: true, withdrawnAt: null },
     attributes: ['id', 'name', 'latestVersionNumber'],
     transaction,
     lock: lock ? transaction!.LOCK.UPDATE : undefined,
@@ -1402,6 +1434,78 @@ export async function getRequiredDeliverableApprovalState(
     approvedCount,
     blockingDeliverables,
   };
+}
+
+/**
+ * The assignee removes a rejected or changes-requested design from the active submission, or withdraws a design awaiting
+ * review. Logical only: versions, decisions, feedback, annotations, activity and files are kept, and linked revision
+ * subtasks are left as they are. Authority is the task's current assignee (not the role). The task and design rows are
+ * locked, and the status is read under the lock, so a decision made concurrently is never overwritten.
+ */
+export async function withdrawDesign(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  taskId: string,
+  deliverableId: string,
+): Promise<Record<string, unknown>> {
+  const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
+  if (!taskAuthorization.canViewTask(ctx) || !ctx.isAssignee) {
+    throw new Error('Forbidden');
+  }
+  if (ctx.projectCompleted || ctx.projectArchived) {
+    throw new Error(WITHDRAW_PROJECT_CLOSED);
+  }
+  await loadVisibleDeliverable(ctx, taskId, deliverableId);
+
+  await sequelize.transaction(async (tx: Transaction) => {
+    await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
+    const deliverable = await TaskDeliverable.findOne({
+      where: { id: deliverableId, taskId, organizationId },
+      transaction: tx,
+      lock: tx.LOCK.UPDATE,
+    });
+    if (!deliverable) {
+      throw new Error('Deliverable not found');
+    }
+    const task = await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx });
+    const status = task ? await TaskStatus.findByPk(task.statusId, { attributes: ['isCompleted'], transaction: tx }) : null;
+    const version = await TaskDeliverableVersion.findOne({
+      where: { organizationId, deliverableId, versionNumber: deliverable.latestVersionNumber },
+      transaction: tx,
+    });
+    const plan = withdrawalPlan({
+      status: version ? version.approvalStatus : null,
+      alreadyWithdrawn: deliverable.withdrawnAt !== null,
+      inReview: await isInReview(organizationId, task),
+      taskCompleted: status?.isCompleted === true,
+    });
+    if (!plan.ok) {
+      throw new Error(plan.message);
+    }
+    const withdrawnVersionNumber = deliverable.latestVersionNumber;
+    await deliverable.update(
+      { withdrawnAt: new Date(), withdrawnBy: userId, withdrawnVersionNumber, updatedBy: userId },
+      { transaction: tx },
+    );
+    await createActivityLog(
+      organizationId,
+      taskId,
+      userId,
+      TaskActivityAction.UPDATED,
+      {
+        type: 'DESIGN_WITHDRAWN',
+        deliverableId,
+        versionNumber: withdrawnVersionNumber,
+        previousStatus: version ? version.approvalStatus : null,
+        kind: plan.kind,
+      },
+      tx,
+    );
+  });
+
+  const { record, access } = await loadVisibleDeliverable(ctx, taskId, deliverableId);
+  return toDeliverableJson(record, access, await latestDecisionFlags(ctx, userRole, userId, organizationId, [record]));
 }
 
 export interface RequiredDesignGate {

@@ -5175,6 +5175,103 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(page.permissions.canApprove).toBe(true);
       await expect(reviews.approveTask(...actor('manager'), taskId)).resolves.toBeDefined();
     });
+
+    const withdrawUrl = (taskId: string, d: { id: string }) => `/api/tasks/${taskId}/deliverables/${d.id}/withdraw`;
+
+    it('the assignee removes a rejected design: it no longer blocks approval, and its history stays', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      const before = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(before.designGate.blockingCount).toBe(1);
+
+      const res = await api('employee', 'POST', withdrawUrl(taskId, d));
+      expect(res.status).toBe(200);
+      expect(res.body.data.withdrawn).toBe(true);
+
+      const after = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(after.designGate.blockingCount).toBe(0);
+      expect(after.designGate.satisfied).toBe(true);
+      // The decision, its reason and the version are kept.
+      const version = await versionRow(d.versionId);
+      expect(version.approvalStatus).toBe(DeliverableApprovalState.REJECTED);
+      expect(version.decisionComment).toBe('Off brand');
+      const { TaskActivityLog } = await import('../models/task-activity-log.model');
+      const logs = await TaskActivityLog.findAll({ where: { taskId } });
+      expect(logs.some((l) => l.details !== null && 'type' in l.details && l.details.type === 'DESIGN_WITHDRAWN')).toBe(true);
+    });
+
+    it('the assignee removes a design whose changes were requested', async () => {
+      const { taskId, d } = await decidedDesign('none');
+      await designs.requestChangesVersion(...actor('manager'), taskId, d.id, d.versionId, 'Tighter');
+      const res = await api('employee', 'POST', withdrawUrl(taskId, d));
+      expect(res.status).toBe(200);
+      expect((await versionRow(d.versionId)).approvalStatus).toBe(DeliverableApprovalState.CHANGES_REQUESTED);
+      expect((await reviews.getTaskReviewPage(...actor('manager'), taskId)).designGate.blockingCount).toBe(0);
+    });
+
+    it('nobody but the actual assignee removes a design: the Owner, a Manager and an unrelated employee are refused', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      for (const who of ['owner', 'manager', 'colleague'] as const) {
+        expect((await api(who, 'POST', withdrawUrl(taskId, d))).status).toBe(403);
+      }
+      expect((await M.Deliverable.findByPk(d.id)).withdrawnAt).toBeNull();
+      expect((await reviews.getTaskReviewPage(...actor('manager'), taskId)).designGate.blockingCount).toBe(1);
+    });
+
+    it('an approved design cannot be removed directly', async () => {
+      const { WITHDRAW_APPROVED } = await import('../services/design-withdrawal-rules');
+      const { taskId, d } = await decidedDesign('approve');
+      const res = await api('employee', 'POST', withdrawUrl(taskId, d));
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe(WITHDRAW_APPROVED);
+      expect((await versionRow(d.versionId)).approvalStatus).toBe(DeliverableApprovalState.APPROVED);
+    });
+
+    it('withdrawing a design from review removes it from the reviewer obligations, and a decision on it is refused', async () => {
+      const { WITHDRAWN_NO_DECISION } = await import('../services/design-withdrawal-rules');
+      const { taskId, d } = await decidedDesign('none');
+      const pending = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(pending.designGate.awaitingMyReviewCount).toBe(1);
+
+      const res = await api('employee', 'POST', withdrawUrl(taskId, d));
+      expect(res.status).toBe(200);
+      const listed: Array<{ id: string; withdrawn: boolean; latestVersion: { canDecide?: boolean } | null }> = await list('manager', taskId);
+      const row = listed.find((x) => x.id === d.id);
+      expect(row?.withdrawn).toBe(true);
+      expect(row?.latestVersion?.canDecide).toBe(false);
+      const after = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(after.designGate.awaitingMyReviewCount).toBe(0);
+      expect(after.designGate.blockingCount).toBe(0);
+      await expect(approve('manager', taskId, d)).rejects.toThrow(WITHDRAWN_NO_DECISION);
+    });
+
+    it('a replacement version after removal is one obligation; the superseded version adds none', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      expect((await api('employee', 'POST', withdrawUrl(taskId, d))).status).toBe(200);
+      await upload('employee', taskId, d.id, 'replacement.png');
+      await submit('employee', taskId);
+      const page = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(page.designGate.blockingCount).toBe(1);
+      expect(page.designGate.revisionRequiredCount).toBe(0);
+      expect(page.designGate.awaitingMyReviewCount).toBe(1);
+      expect((await M.Deliverable.findByPk(d.id)).withdrawnAt).toBeNull();
+    });
+
+    it('linked revision subtasks and the feedback survive a removal; no new revision is created for the removed design', async () => {
+      const { WITHDRAWN_NO_REVISION } = await import('../services/design-withdrawal-rules');
+      const { taskId, d } = await decidedDesign('reject');
+      const created = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Kept revision' });
+      expect(created.status).toBe(201);
+      const subId = created.body.data.subtaskId as string;
+      expect((await api('employee', 'POST', withdrawUrl(taskId, d))).status).toBe(200);
+      expect(await M.Task.findByPk(subId)).not.toBeNull();
+      expect(await childrenOf(taskId)).toBe(1);
+      const listed = await api('manager', 'GET', revisionUrl(taskId, d));
+      expect(listed.body.data.map((r: { subtaskId: string }) => r.subtaskId)).toEqual([subId]);
+      expect((await versionRow(d.versionId)).decisionComment).toBe('Off brand');
+      const refused = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Too late' });
+      expect(refused.status).toBe(400);
+      expect(refused.body.message).toBe(WITHDRAWN_NO_REVISION);
+    });
   });
 
 });

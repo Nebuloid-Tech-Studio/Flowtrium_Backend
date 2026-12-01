@@ -41,7 +41,7 @@ async function loadRow(organizationId: string, taskId: string, tx?: Transaction)
 
   const status = await TaskStatus.findByPk(task.statusId, { attributes: ['name', 'isCompleted'], transaction: tx });
   const deliverables = await TaskDeliverable.findAll({
-    where: { organizationId, taskId, requiresApproval: true },
+    where: { organizationId, taskId, requiresApproval: true, withdrawnAt: null },
     transaction: tx,
   });
   const awaitingCount = deliverables.filter((d) => d.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL).length;

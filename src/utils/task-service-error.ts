@@ -4,6 +4,7 @@ import { STATUS_RULE_MESSAGES } from '../services/task-status-rules';
 import { FILE_EXPIRED_MESSAGE } from '../services/design-expiry';
 import { SubtaskDeadlineError } from '../services/subtask-deadline-rules';
 import { DESIGN_REOPEN_MESSAGES, REOPEN_TASK_OWNER_ONLY } from '../services/design-reopen-rules';
+import { DESIGN_WITHDRAW_MESSAGES } from '../services/design-withdrawal-rules';
 
 export interface BlockingDeliverableInfo {
   id: string;
@@ -96,6 +97,7 @@ const BAD_REQUEST = new Set([
   'This design is already integrated into the task',
   ...STATUS_RULE_MESSAGES,
   ...DESIGN_REOPEN_MESSAGES,
+  ...DESIGN_WITHDRAW_MESSAGES,
 ]);
 
 export function handleTaskServiceError(err: unknown, res: Response, next: NextFunction): void {
