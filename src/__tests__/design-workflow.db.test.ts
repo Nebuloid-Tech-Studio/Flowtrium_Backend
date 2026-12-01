@@ -4447,16 +4447,29 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     });
 
     it('offers Start work to the assignee only, from the server, on work waiting to start', async () => {
+      // Self-contained: each row's state is set here, not left by the tests above, so the order of the tests does not matter.
       const startable = async (who: Who, taskId: string) =>
         (await reviews.getTaskReviewPage(...actor(who), taskId)).permissions.canStartWork;
+      const waitingForManager = (await taskRow(`${SW} offer manager`, { assigneeId: ids.manager, assignedBy: ids.owner })).id;
+      const startedByManager = (
+        await taskRow(`${SW} offer manager started`, { assigneeId: ids.manager, assignedBy: ids.owner, statusId: inProgress })
+      ).id;
+      const startedByEmployee = (await taskRow(`${SW} offer employee started`, { statusId: inProgress })).id;
+
+      // The assignee may start work that is waiting; management who are not the assignee may not.
       expect(await startable('employee', made.assigned)).toBe(true);
       expect(await startable('owner', made.assigned)).toBe(false);
       expect(await startable('manager', made.assigned)).toBe(false);
-      // Started by the earlier test: already In Progress, so no longer offered. A fresh task is still offered.
-      expect(await startable('manager', made.ownByManager)).toBe(false);
-      expect(await startable('manager', made.ownFresh)).toBe(true);
-      expect(await startable('employee', made.toStart)).toBe(false);
-      expect(await startable('employee', made.unassigned)).toBe(false);
+      expect(await startable('manager', waitingForManager)).toBe(true);
+      expect(await startable('owner', waitingForManager)).toBe(false);
+
+      // Work already in progress is not offered again, to anyone.
+      expect(await startable('manager', startedByManager)).toBe(false);
+      expect(await startable('employee', startedByEmployee)).toBe(false);
+
+      // Unassigned work is not offered to whoever can see it. An employee with no part in it cannot see its detail at all.
+      expect(await startable('owner', made.unassigned)).toBe(false);
+      await expect(reviews.getTaskReviewPage(...actor('employee'), made.unassigned)).rejects.toThrow('Forbidden');
     });
 
     it('marks no approval on work that has not been submitted, in any status, for anyone', async () => {
