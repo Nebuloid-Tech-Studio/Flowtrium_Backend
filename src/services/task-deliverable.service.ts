@@ -11,6 +11,7 @@ import { TaskAuthorizationService } from './task-authorization.service';
 import { createActivityLog, findTaskStatusByName, getAssignedStatus, getUnderReviewStatus } from './task-activity.service';
 import { canDecideDesignVersion } from './design-decision-rights';
 import { WITHDRAWN_NO_DECISION, WITHDRAW_PROJECT_CLOSED, withdrawalPlan } from './design-withdrawal-rules';
+import { PROJECT_ARCHIVED_DECISIONS, PROJECT_ARCHIVED_LOCKED, PROJECT_COMPLETED_LOCKED } from './task-status-rules';
 import {
   DraftAccess,
   canSeeDeliverable,
@@ -1458,7 +1459,22 @@ export async function withdrawDesign(
   }
   await loadVisibleDeliverable(ctx, taskId, deliverableId);
 
+  const { lockOpenProject } = await import('./project-lock');
   await sequelize.transaction(async (tx: Transaction) => {
+    // Lock order is the decision order everywhere: project, then task, then design.
+    try {
+      await lockOpenProject(organizationId, ctx.task!.projectId, tx, { decision: true });
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.message === PROJECT_COMPLETED_LOCKED ||
+          err.message === PROJECT_ARCHIVED_LOCKED ||
+          err.message === PROJECT_ARCHIVED_DECISIONS)
+      ) {
+        throw new Error(WITHDRAW_PROJECT_CLOSED);
+      }
+      throw err;
+    }
     await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
     const deliverable = await TaskDeliverable.findOne({
       where: { id: deliverableId, taskId, organizationId },
@@ -1504,6 +1520,9 @@ export async function withdrawDesign(
     );
   });
 
+  // Obligations, counts and the sidebar change with the withdrawal: their cached values are cleared, as after a decision.
+  const { invalidateReviewObligations } = await import('./approval-obligations');
+  invalidateReviewObligations(organizationId);
   const { record, access } = await loadVisibleDeliverable(ctx, taskId, deliverableId);
   return toDeliverableJson(record, access, await latestDecisionFlags(ctx, userRole, userId, organizationId, [record]));
 }
@@ -1519,6 +1538,8 @@ export interface RequiredDesignGate {
   revisionRequiredCount: number;
   /** True when every required design is approved: the only state in which task-level review actions are offered. */
   satisfied: boolean;
+  /** Every design that was required has been withdrawn by the assignee, and none is active. The reviewer still decides. */
+  allRequiredWithdrawn: boolean;
 }
 
 /** The gate summary for a task, as this viewer sees it. The approve and reject routes enforce the same gate. */
@@ -1553,6 +1574,9 @@ export async function requiredDesignGateFor(
       }
     }
   }
+  const withdrawnRequiredCount = await TaskDeliverable.count({
+    where: { organizationId, taskId, requiresApproval: true, withdrawnAt: { [Op.ne]: null } },
+  });
   return {
     requiredCount: state.requiredCount,
     approvedCount: state.approvedCount,
@@ -1560,6 +1584,7 @@ export async function requiredDesignGateFor(
     awaitingMyReviewCount,
     revisionRequiredCount,
     satisfied: state.canApprove,
+    allRequiredWithdrawn: state.requiredCount === 0 && withdrawnRequiredCount > 0,
   };
 }
 

@@ -7,7 +7,7 @@ import express from 'express';
 import { Server } from 'http';
 import { PassThrough, Readable } from 'stream';
 import zlib from 'zlib';
-import { Op, Sequelize } from 'sequelize';
+import { Op, QueryTypes, Sequelize } from 'sequelize';
 import { DeliverableApprovalState, ProjectStatus as ProjectStatusEnum, Role as AppRole, TaskType } from '../types';
 
 // Opt-in: needs DESIGN_WORKFLOW_DB_TESTS=1 and a LOCAL PostgreSQL server. It creates and removes an isolated database
@@ -5271,6 +5271,74 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       const refused = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Too late' });
       expect(refused.status).toBe(400);
       expect(refused.body.message).toBe(WITHDRAWN_NO_REVISION);
+    });
+
+    it('when every submitted design is withdrawn, the reviewer is told so, and nothing is approved or completed automatically', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      const fresh = await newTask('employee', 'Task that never had designs');
+      expect((await reviews.getTaskReviewPage(...actor('manager'), fresh)).designGate.allRequiredWithdrawn).toBe(false);
+      expect((await api('employee', 'POST', withdrawUrl(taskId, d))).status).toBe(200);
+      const page = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(page.designGate.allRequiredWithdrawn).toBe(true);
+      expect(page.designGate.requiredCount).toBe(0);
+      expect(page.designGate.satisfied).toBe(true);
+      expect(await statusOf(taskId)).not.toBe(statusIds.Completed);
+    });
+
+    it('uploading a replacement draft keeps the removal until the new version is submitted', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      expect((await api('employee', 'POST', withdrawUrl(taskId, d))).status).toBe(200);
+      await upload('employee', taskId, d.id, 'draft-only.png');
+      expect((await M.Deliverable.findByPk(d.id)).withdrawnAt).not.toBeNull();
+      await submit('employee', taskId);
+      expect((await M.Deliverable.findByPk(d.id)).withdrawnAt).toBeNull();
+    });
+
+    it('a concurrent approval and withdrawal cannot both succeed; the loser is refused, with no deadlock', async () => {
+      const { WITHDRAW_APPROVED, WITHDRAWN_NO_DECISION } = await import('../services/design-withdrawal-rules');
+      const { taskId, d } = await decidedDesign('none');
+      const outcomes = await Promise.allSettled([
+        approve('manager', taskId, d),
+        designs.withdrawDesign(...actor('employee'), taskId, d.id),
+      ]);
+      expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
+      const refused = outcomes.flatMap((o) => (o.status === 'rejected' ? [o.reason] : []));
+      expect(refused).toHaveLength(1);
+      const reason = refused[0] instanceof Error ? refused[0].message : '';
+      expect(reason).not.toMatch(/deadlock/i);
+      const version = await versionRow(d.versionId);
+      const deliverable = await M.Deliverable.findByPk(d.id);
+      if (version.approvalStatus === DeliverableApprovalState.APPROVED) {
+        // The approval stood: the withdrawal was refused, and the design is not withdrawn.
+        expect(reason).toBe(WITHDRAW_APPROVED);
+        expect(deliverable.withdrawnAt).toBeNull();
+      } else {
+        // The withdrawal stood: the decision was refused, and the design is withdrawn and still pending.
+        expect(reason).toBe(WITHDRAWN_NO_DECISION);
+        expect(version.approvalStatus).toBe(DeliverableApprovalState.PENDING_APPROVAL);
+        expect(deliverable.withdrawnAt).not.toBeNull();
+      }
+    });
+
+    it('the migration adds three nullable columns to an existing table, twice, and leaves every existing row unchanged', async () => {
+      // Existing data first, then the schema as it was before this feature.
+      await decidedDesign('reject');
+      const snapshot = `SELECT "id", "name", "approvalStatus", "latestVersionNumber", "requiresApproval" FROM "task_deliverables" ORDER BY "id"`;
+      const before = await db.query(snapshot, { type: QueryTypes.SELECT });
+      await db.query(
+        `ALTER TABLE "task_deliverables" DROP COLUMN IF EXISTS "withdrawnAt", DROP COLUMN IF EXISTS "withdrawnBy", DROP COLUMN IF EXISTS "withdrawnVersionNumber"`,
+      );
+      const migration = fs.readFileSync(path.resolve(__dirname, '../../migrations/add-design-withdrawal.sql'), 'utf8');
+      await db.query(migration);
+      await db.query(migration);
+      const columns = await db.query<{ column_name: string; is_nullable: string }>(
+        `SELECT column_name, is_nullable FROM information_schema.columns
+          WHERE table_name = 'task_deliverables' AND column_name IN ('withdrawnAt', 'withdrawnBy', 'withdrawnVersionNumber')`,
+        { type: QueryTypes.SELECT },
+      );
+      expect(columns).toHaveLength(3);
+      expect(columns.every((c) => c.is_nullable === 'YES')).toBe(true);
+      expect(await db.query(snapshot, { type: QueryTypes.SELECT })).toEqual(before);
     });
   });
 

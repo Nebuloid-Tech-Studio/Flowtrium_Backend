@@ -122,6 +122,8 @@ async function listScope(
     'd."organizationId" = :organizationId',
     'd."requiresApproval" = true',
     'd."latestVersionNumber" IS NOT NULL',
+    // A design removed or withdrawn by its assignee is outside the active submission: it is not counted here.
+    'd."withdrawnAt" IS NULL',
   ];
   if (deliveryType) {
     conditions.push('v."deliveryType" = :deliveryType');
