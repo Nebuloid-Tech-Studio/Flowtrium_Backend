@@ -287,6 +287,7 @@ export async function reopenVersion(req: AuthRequest, res: Response, next: NextF
         status: req.body.status as string,
         reason: req.body.reason as string,
         expectedStatus: req.body.expectedStatus as string,
+        reopenTask: req.body.reopenTask === true,
       },
     );
     sendSuccess(res, version, 'Design decision changed');
@@ -305,6 +306,7 @@ export async function createRevisionSubtask(req: AuthRequest, res: Response, nex
       req.params.deliverableId as string,
       {
         versionId: req.body.versionId as string,
+        idempotencyKey: req.body.idempotencyKey as string,
         title: req.body.title as string,
         description: (req.body.description as string | null | undefined) ?? null,
         assigneeId: (req.body.assigneeId as number | null | undefined) ?? null,
@@ -312,7 +314,8 @@ export async function createRevisionSubtask(req: AuthRequest, res: Response, nex
         deadline: (req.body.deadline as string | null | undefined) ?? null,
       },
     );
-    sendSuccess(res, created, 'Revision subtask created', 201);
+    // A retry with the same key returns what the first request created, and creates nothing.
+    sendSuccess(res, created, created.created ? 'Revision subtask created' : 'Revision subtask already created', created.created ? 201 : 200);
   } catch (err) {
     handleTaskServiceError(err, res, next);
   }

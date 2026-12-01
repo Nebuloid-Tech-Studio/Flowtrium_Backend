@@ -481,12 +481,19 @@ export const reopenVersionValidation = [
     .isLength({ max: 2000 }).withMessage('Reason must be at most 2000 characters'),
   body('expectedStatus')
     .equals('APPROVED').withMessage('The design must still be approved to change its decision'),
-  rejectUnknownFields(['status', 'reason', 'expectedStatus']),
+  body('reopenTask')
+    .optional({ values: 'null' })
+    .isBoolean().withMessage('reopenTask must be true or false'),
+  rejectUnknownFields(['status', 'reason', 'expectedStatus', 'reopenTask']),
 ];
 
 /** A revision subtask for a rejected or changes-requested design version. */
 export const createRevisionSubtaskValidation = [
   body('versionId').isUUID().withMessage('Version is required'),
+  body('idempotencyKey')
+    .isString().withMessage('The request needs an identifier')
+    .isLength({ min: 8, max: 64 }).withMessage('The request identifier must be 8 to 64 characters')
+    .matches(/^[A-Za-z0-9_-]+$/).withMessage('The request identifier has invalid characters'),
   body('title')
     .trim()
     .notEmpty().withMessage('Title is required')
@@ -502,5 +509,5 @@ export const createRevisionSubtaskValidation = [
   body('deadline')
     .optional({ values: 'null' })
     .matches(/^\d{4}-\d{2}-\d{2}$/).withMessage('Deadline must be a date (YYYY-MM-DD)'),
-  rejectUnknownFields(['versionId', 'title', 'description', 'assigneeId', 'priority', 'deadline']),
+  rejectUnknownFields(['versionId', 'idempotencyKey', 'title', 'description', 'assigneeId', 'priority', 'deadline']),
 ];

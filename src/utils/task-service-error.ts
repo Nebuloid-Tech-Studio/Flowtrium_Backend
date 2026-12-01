@@ -3,7 +3,7 @@ import { sendError } from './response';
 import { STATUS_RULE_MESSAGES } from '../services/task-status-rules';
 import { FILE_EXPIRED_MESSAGE } from '../services/design-expiry';
 import { SubtaskDeadlineError } from '../services/subtask-deadline-rules';
-import { DESIGN_REOPEN_MESSAGES, REVISION_OPEN } from '../services/design-reopen-rules';
+import { DESIGN_REOPEN_MESSAGES, REOPEN_TASK_OWNER_ONLY } from '../services/design-reopen-rules';
 
 export interface BlockingDeliverableInfo {
   id: string;
@@ -116,8 +116,8 @@ export function handleTaskServiceError(err: unknown, res: Response, next: NextFu
     sendError(res, message, 403);
     return;
   }
-  if (message === REVISION_OPEN) {
-    sendError(res, message, 409);
+  if (message === REOPEN_TASK_OWNER_ONLY) {
+    sendError(res, message, 403);
     return;
   }
   if (message === FILE_EXPIRED_MESSAGE) {

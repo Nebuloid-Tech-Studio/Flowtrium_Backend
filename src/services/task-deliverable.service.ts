@@ -124,7 +124,11 @@ function accessFor(ctx: TaskAccessContext, integratedBy: number | null): DraftAc
  * author, the latest submitted version for reviewers. While it is a draft, `lastSubmittedVersion` carries what was
  * submitted before, with the reviewer's feedback.
  */
-function toDeliverableJson(deliverable: TaskDeliverable, access: DraftAccess): Record<string, unknown> {
+function toDeliverableJson(
+  deliverable: TaskDeliverable,
+  access: DraftAccess,
+  flags: Map<string, DecisionFlags> = new Map(),
+): Record<string, unknown> {
   const j = deliverable.toJSON() as any;
   const versions: any[] = (j.versions || [])
     .filter((v: any) => canSeeVersion(v, access))
@@ -140,7 +144,7 @@ function toDeliverableJson(deliverable: TaskDeliverable, access: DraftAccess): R
     deliveryType: latest ? latest.deliveryType : null,
     approvalStatus: latest ? latest.approvalStatus : null,
     latestVersionNumber: latest ? latest.versionNumber : null,
-    latestVersion: toVersionJson(latest, j.taskId),
+    latestVersion: withDecisionFlags(toVersionJson(latest, j.taskId), latest ? flags.get(latest.id) : undefined),
     lastSubmittedVersion: toVersionJson(submitted, j.taskId),
     sortOrder: j.sortOrder,
     createdBy: j.createdBy,
@@ -265,10 +269,11 @@ export async function listDeliverables(
   });
   const integrators = await integratorsFor(organizationId, taskId);
 
+  const flags = await latestDecisionFlags(ctx, userRole, userId, organizationId, rows);
   const designs = rows
     .map((row) => ({ row, access: accessFor(ctx, integrators.get(row.id) ?? null) }))
     .filter(({ row, access }) => canSeeDeliverable(row, (row as any).versions ?? [], access))
-    .map(({ row, access }) => toDeliverableJson(row, access));
+    .map(({ row, access }) => toDeliverableJson(row, access, flags));
   await markExpiredFiles(organizationId, designs.flatMap(versionsShownIn));
   await hideClosedSources(userRole, userId, organizationId, designs);
   return designs;
@@ -288,7 +293,7 @@ export async function getDeliverable(
   }
 
   const { record, access } = await loadVisibleDeliverable(ctx, taskId, deliverableId);
-  const design = toDeliverableJson(record, access);
+  const design = toDeliverableJson(record, access, await latestDecisionFlags(ctx, userRole, userId, organizationId, [record]));
   await markExpiredFiles(organizationId, versionsShownIn(design));
   await hideClosedSources(userRole, userId, organizationId, [design]);
   return design;
@@ -496,6 +501,104 @@ export async function deleteDeliverable(
   }).then(() => removeUnreferencedDesignFiles(organizationId, (record as any).versions ?? []));
 }
 
+type DecisionFlags = { canDecide: boolean; canChangeDecision: boolean; canCreateRevision: boolean };
+type AccessContext = Awaited<ReturnType<TaskAuthorizationService['resolve']>>;
+
+/** What this viewer may do with the designs of one task. Worked out once per request, then applied per version. */
+interface DecisionContext {
+  isOwner: boolean;
+  canApproveStage: boolean;
+  inReviewRound: boolean;
+  permitted: boolean;
+  taskDone: boolean;
+}
+
+async function decisionContextFor(
+  ctx: AccessContext,
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+): Promise<DecisionContext> {
+  const isOwner = userRole === Role.OWNER;
+  const canApproveStage = taskAuthorization.canApproveStage(ctx, 'manager');
+  const inReviewRound = await isInReview(organizationId, ctx.task);
+  // Loaded when needed, as the visibility rules are. The decision routes refuse an explicit "Edit Approvals" removal.
+  const permitted = canApproveStage
+    ? await (await import('./approval-eligibility')).mayDecideApprovals(userId, organizationId)
+    : false;
+  const currentTaskStatus = ctx.task
+    ? await TaskStatus.findOne({ where: { id: ctx.task.statusId, organizationId }, attributes: ['isCompleted'] })
+    : null;
+  return { isOwner, canApproveStage, inReviewRound, permitted, taskDone: currentTaskStatus?.isCompleted === true };
+}
+
+/**
+ * The actions this viewer may take on one version. The decision, reopen and revision endpoints check the same rules again;
+ * these flags only show the actions to the people who may use them.
+ */
+function decisionFlagsFor(
+  dc: DecisionContext,
+  ctx: AccessContext,
+  userId: number,
+  deliverable: TaskDeliverable,
+  row: TaskDeliverableVersion,
+): DecisionFlags {
+  const canDecide = canDecideDesignVersion({
+    requiresApproval: deliverable.requiresApproval,
+    pending: row.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL,
+    latest: row.versionNumber === deliverable.latestVersionNumber,
+    inReviewRound: dc.inReviewRound,
+    canApproveStage: dc.canApproveStage && dc.permitted,
+    isAssignee: ctx.isAssignee,
+    isOwner: dc.isOwner,
+    isUploader: row.uploadedBy === userId,
+  });
+  const mayActOnDecision =
+    dc.canApproveStage &&
+    dc.permitted &&
+    row.versionNumber === deliverable.latestVersionNumber &&
+    !(ctx.isAssignee && !dc.isOwner) &&
+    !(row.uploadedBy === userId && !dc.isOwner);
+  // A completed task can have its design changed only by the Owner, who reopens it with the design.
+  const canChangeDecision =
+    mayActOnDecision && row.approvalStatus === DeliverableApprovalState.APPROVED && (!dc.taskDone || dc.isOwner);
+  const canCreateRevision =
+    mayActOnDecision &&
+    (row.approvalStatus === DeliverableApprovalState.REJECTED ||
+      row.approvalStatus === DeliverableApprovalState.CHANGES_REQUESTED);
+  return { canDecide, canChangeDecision, canCreateRevision };
+}
+
+/** The flags of each design's latest version, keyed by version id, for the design list and the design detail. */
+async function latestDecisionFlags(
+  ctx: AccessContext,
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  deliverables: TaskDeliverable[],
+): Promise<Map<string, DecisionFlags>> {
+  const flags = new Map<string, DecisionFlags>();
+  if (deliverables.length === 0) return flags;
+  const dc = await decisionContextFor(ctx, userRole, userId, organizationId);
+  const versions = await TaskDeliverableVersion.findAll({
+    where: { organizationId, deliverableId: { [Op.in]: deliverables.map((d) => d.id) } },
+  });
+  for (const version of versions) {
+    const deliverable = deliverables.find((d) => d.id === version.deliverableId);
+    if (deliverable && version.versionNumber === deliverable.latestVersionNumber) {
+      flags.set(version.id, decisionFlagsFor(dc, ctx, userId, deliverable, version));
+    }
+  }
+  return flags;
+}
+
+function withDecisionFlags(
+  version: Record<string, unknown> | null,
+  flags: DecisionFlags | undefined,
+): Record<string, unknown> | null {
+  return version && flags ? { ...version, ...flags } : version;
+}
+
 export async function listVersions(
   userRole: Role,
   userId: number,
@@ -518,46 +621,13 @@ export async function listVersions(
   });
 
   // Each version says whether this viewer may decide it, using the rule the decision endpoint enforces.
-  const isOwner = userRole === Role.OWNER;
-  const canApproveStage = taskAuthorization.canApproveStage(ctx, 'manager');
-  const inReviewRound = await isInReview(organizationId, ctx.task);
-  // Loaded when needed, as the visibility rules are. The decision routes refuse an explicit "Edit Approvals" removal.
-  const permitted = canApproveStage
-    ? await (await import('./approval-eligibility')).mayDecideApprovals(userId, organizationId)
-    : false;
+  const dc = await decisionContextFor(ctx, userRole, userId, organizationId);
   const versions: Array<Record<string, unknown>> = rows
     .filter((row) => canSeeVersion(row, access))
-    .map((row) => {
-      const canDecide = canDecideDesignVersion({
-        requiresApproval: deliverable.requiresApproval,
-        pending: row.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL,
-        latest: row.versionNumber === deliverable.latestVersionNumber,
-        inReviewRound,
-        canApproveStage: canApproveStage && permitted,
-        isAssignee: ctx.isAssignee,
-        isOwner,
-        isUploader: row.uploadedBy === userId,
-      });
-      // The authority to change a decision that was already made (reopen) or to ask for a revision of a rejected design.
-      // The reopen and revision endpoints check again; the flags only show the actions to the people who may use them.
-      const mayActOnDecision =
-        canApproveStage &&
-        permitted &&
-        row.versionNumber === deliverable.latestVersionNumber &&
-        !(ctx.isAssignee && !isOwner) &&
-        !(row.uploadedBy === userId && !isOwner);
-      const canChangeDecision = mayActOnDecision && row.approvalStatus === DeliverableApprovalState.APPROVED;
-      const canCreateRevision =
-        mayActOnDecision &&
-        (row.approvalStatus === DeliverableApprovalState.REJECTED ||
-          row.approvalStatus === DeliverableApprovalState.CHANGES_REQUESTED);
-      return {
-        ...(toVersionJson(row, taskId) as Record<string, unknown>),
-        canDecide,
-        canChangeDecision,
-        canCreateRevision,
-      };
-    });
+    .map((row) => ({
+      ...(toVersionJson(row, taskId) as Record<string, unknown>),
+      ...decisionFlagsFor(dc, ctx, userId, deliverable, row),
+    }));
   await markExpiredFiles(organizationId, versions);
   return versions;
 }
@@ -1038,11 +1108,15 @@ export interface ReopenDecisionInput {
   reason: string;
   /** The status the reviewer saw. A different current decision means the answer is stale. */
   expectedStatus: string;
+  /** Confirmed by the reviewer when the design's task is completed and is reopened with it (Owner only). */
+  reopenTask?: boolean;
 }
 
 /**
- * Changes an approved design's decision: back to Under Review, or to Needs changes or Rejected. The same authority and locks
- * as a decision; the earlier approval is kept in the activity log and the reason is recorded with the new decision.
+ * Changes an approved design's decision: back to Under Review, or to Needs changes or Rejected. The same authority, locks
+ * and history as a decision. When the design's task is completed, the Owner may reopen the task in the same transaction,
+ * using the same send-back as a completed task (task-review): if the design change fails, the task stays completed. The
+ * earlier approval is kept in the activity log, and the reason is recorded with the new decision.
  */
 export async function reopenVersionDecision(
   userRole: Role,
@@ -1060,16 +1134,31 @@ export async function reopenVersionDecision(
   }
   const reason = (input.reason ?? '').trim();
   const { lockOpenProject } = await import('./project-lock');
-  const { reopenRefusal } = await import('./design-reopen-rules');
-  let designName: string | null = null;
-  let previousStatus = '';
-  const saved = await sequelize.transaction(async (tx: Transaction) => {
-    // The project first (completed or archived projects take no decisions), then task, then design: the decision lock order.
-    await lockOpenProject(organizationId, ctx.task!.projectId, tx, { decision: true });
+  const { PROJECT_COMPLETED_LOCKED, PROJECT_ARCHIVED_LOCKED, PROJECT_ARCHIVED_DECISIONS } = await import('./task-status-rules');
+  const { sendTaskBackInTransaction } = await import('./task-review.service');
+  const { reopenRefusal, REOPEN_PROJECT_COMPLETED, REOPEN_PROJECT_ARCHIVED } = await import('./design-reopen-rules');
+  const target = input.status as DeliverableApprovalState;
+  const toPending = target === DeliverableApprovalState.PENDING_APPROVAL;
+
+  const outcome = await sequelize.transaction(async (tx: Transaction) => {
+    // The project first. A completed or archived project takes no change: the reviewer is told to reopen it first.
+    try {
+      await lockOpenProject(organizationId, ctx.task!.projectId, tx, { decision: true });
+    } catch (err) {
+      if (err instanceof Error && err.message === PROJECT_COMPLETED_LOCKED) throw new Error(REOPEN_PROJECT_COMPLETED);
+      if (
+        err instanceof Error &&
+        (err.message === PROJECT_ARCHIVED_LOCKED || err.message === PROJECT_ARCHIVED_DECISIONS)
+      ) {
+        throw new Error(REOPEN_PROJECT_ARCHIVED);
+      }
+      throw err;
+    }
     const task = await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
     if (!task) {
       throw new Error('Task not found');
     }
+    const current = await TaskStatus.findOne({ where: { id: task.statusId, organizationId }, transaction: tx });
     const deliverable = await TaskDeliverable.findOne({
       where: { id: deliverableId, taskId, organizationId },
       transaction: tx,
@@ -1089,7 +1178,7 @@ export async function reopenVersionDecision(
     if (version.uploadedBy === userId && !isOwnerDecision) {
       throw new Error('Forbidden');
     }
-    const current = await TaskStatus.findOne({ where: { id: task.statusId, organizationId }, transaction: tx });
+    const taskCompleted = current?.isCompleted === true;
     const refusal = reopenRefusal({
       deliverableStatus: deliverable.approvalStatus,
       versionStatus: version.approvalStatus,
@@ -1097,20 +1186,34 @@ export async function reopenVersionDecision(
       target: input.status,
       reason,
       isLatest: version.versionNumber === deliverable.latestVersionNumber,
-      taskCompleted: current?.isCompleted === true,
+      taskCompleted,
+      actorIsOwner: isOwnerDecision,
+      reopenTaskConfirmed: input.reopenTask === true,
     });
     if (refusal) {
       throw new Error(refusal);
     }
-    // A decision is only made while the task is in a review round, the same rule as a first decision.
-    if (!(await isInReview(organizationId, task))) {
-      throw new Error(DESIGN_NOT_IN_REVIEW);
+
+    const taskWasInReview = await isInReview(organizationId, task);
+    const previousStatus = version.approvalStatus;
+    const designName = deliverable.name;
+    const taskStatusBefore = task.statusId;
+    const taskStatusNameBefore = current?.name ?? null;
+
+    // A completed task is reopened first, in this transaction, by the same send-back the Owner uses on a completed task.
+    if (taskCompleted) {
+      await sendTaskBackInTransaction(tx, {
+        organizationId,
+        task,
+        userId,
+        reason,
+        stage: 'owner',
+        reopened: true,
+        fromStatusId: taskStatusBefore,
+        fromName: taskStatusNameBefore,
+      });
     }
 
-    const target = input.status as DeliverableApprovalState;
-    const toPending = target === DeliverableApprovalState.PENDING_APPROVAL;
-    previousStatus = version.approvalStatus;
-    designName = deliverable.name;
     await version.update(
       {
         approvalStatus: target,
@@ -1140,30 +1243,47 @@ export async function reopenVersionDecision(
         reopened: true,
         previousStatus,
         newStatus: target,
+        taskReopened: taskCompleted,
       },
       tx,
     );
-    if (!toPending) {
-      // A design that now needs changes or is rejected sends its task back, as a first decision does.
+    // A design that now needs changes or is rejected sends its task back, as a first decision does (only while in review).
+    if (!toPending && !taskCompleted) {
       await returnTaskForRevision(organizationId, taskId, userId, tx);
     }
-    return version;
+    return {
+      version,
+      designName,
+      taskReopened: taskCompleted,
+      taskWasInReview,
+      taskAssigneeId: task.assigneeId,
+    };
   });
 
   const { invalidateReviewObligations } = await import('./approval-obligations');
   invalidateReviewObligations(organizationId);
-  if (saved.approvalStatus !== DeliverableApprovalState.PENDING_APPROVAL) {
+  // Notices go out only after the commit. One notice per person: the task audience hears of a reopened task; the designer
+  // hears of the design change unless they are already the task's assignee, who heard already.
+  const { notifyTaskDecision, notifyReviewRequested } = await import('./task-notifications.service');
+  if (outcome.taskReopened) {
+    void notifyTaskDecision(organizationId, taskId, userId, 'REOPENED', reason);
+  }
+  if (toPending) {
+    if (outcome.taskWasInReview && !outcome.taskReopened) {
+      void notifyReviewRequested(organizationId, taskId, userId, { designs: 1, resubmitted: true });
+    }
+  } else if (outcome.version.uploadedBy !== outcome.taskAssigneeId) {
     void notifyDesignDecision(
       organizationId,
       taskId,
       userId,
-      saved.uploadedBy,
-      saved.approvalStatus as DeliverableApprovalState,
+      outcome.version.uploadedBy,
+      target,
       reason,
-      designName,
+      outcome.designName,
     );
   }
-  const loaded = await loadVersion(organizationId, deliverableId, saved.id);
+  const loaded = await loadVersion(organizationId, deliverableId, outcome.version.id);
   return toVersionJson(loaded, taskId) as Record<string, unknown>;
 }
 

@@ -794,6 +794,48 @@ export async function approveTask(
   return getTaskReviewPage(userRole, userId, organizationId, taskId);
 }
 
+/**
+ * Sends a task back for changes inside the caller's transaction: its status becomes Assigned, the decision is logged, and
+ * the reason is kept as a comment. Used by the Owner's send-back of a completed task, and by a design reopen that reopens
+ * its completed task. The caller holds the project and task locks.
+ */
+export async function sendTaskBackInTransaction(
+  tx: Transaction,
+  args: {
+    organizationId: string;
+    task: Task;
+    userId: number;
+    reason: string;
+    stage: ApprovalStage;
+    reopened: boolean;
+    fromStatusId: string;
+    fromName: string | null;
+  },
+): Promise<void> {
+  const { organizationId, task, userId, reason } = args;
+  const assigned = await getAssignedStatus(organizationId);
+  await task.update({ statusId: assigned.id, updatedBy: userId }, { transaction: tx });
+  await createActivityLog(
+    organizationId,
+    task.id,
+    userId,
+    TaskActivityAction.STATUS_CHANGED,
+    {
+      transition: 'REJECTED',
+      stage: args.stage,
+      reason,
+      reopened: args.reopened,
+      fromStatusId: args.fromStatusId,
+      toStatusId: assigned.id,
+      fromName: args.fromName,
+      toName: assigned.name,
+    },
+    tx,
+  );
+  // The reviewer's note is also kept as a comment, so the assignee reads it on the task itself.
+  await TaskComment.create({ organizationId, taskId: task.id, userId, comment: reason }, { transaction: tx });
+}
+
 export async function rejectTask(
   userRole: Role,
   userId: number,
@@ -832,30 +874,16 @@ export async function rejectTask(
     if (locked.statusId !== oldStatusId) {
       throw new Error(TASK_CHANGED_DURING_DECISION);
     }
-    const assigned = await getAssignedStatus(organizationId);
-    await task.update({ statusId: assigned.id, updatedBy: userId }, { transaction: tx });
-    await createActivityLog(
+    await sendTaskBackInTransaction(tx, {
       organizationId,
-      task.id,
+      task,
       userId,
-      TaskActivityAction.STATUS_CHANGED,
-      {
-        transition: 'REJECTED',
-        stage: pendingStage,
-        reason,
-        reopened,
-        fromStatusId: oldStatusId,
-        toStatusId: assigned.id,
-        fromName: oldStatusName,
-        toName: assigned.name,
-      },
-      tx,
-    );
-    // The reviewer's note is also kept as a comment, so the assignee reads it on the task itself.
-    await TaskComment.create(
-      { organizationId, taskId: task.id, userId, comment: reason },
-      { transaction: tx },
-    );
+      reason,
+      stage: pendingStage,
+      reopened,
+      fromStatusId: oldStatusId,
+      fromName: oldStatusName,
+    });
   });
 
   const { invalidateReviewObligations } = await import('./approval-obligations');

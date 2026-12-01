@@ -298,6 +298,8 @@ export async function createSubtask(
     estimatedHours?: number | null;
     sortOrder?: number;
   },
+  /** A caller that makes this subtask part of a larger transaction (for example, a revision link) passes it here. */
+  options: { transaction?: Transaction } = {},
 ) {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
@@ -326,7 +328,9 @@ export async function createSubtask(
     await assertNotReviewStatus(organizationId, statusId);
   }
 
-  const created = await sequelize.transaction(async (tx: Transaction) => {
+  const insideTransaction = (fn: (tx: Transaction) => Promise<ReturnType<typeof toSubtaskListRow>>) =>
+    options.transaction ? fn(options.transaction) : sequelize.transaction(fn);
+  const created = await insideTransaction(async (tx: Transaction) => {
     await lockOpenProject(organizationId, parent.projectId, tx, { newTask: true });
     // A subtask's due date may not pass its parent's. Checked against the parent as it is locked now.
     await assertSubtaskWithinParent(organizationId, taskId, data.deadline ?? null, tx);
@@ -385,15 +389,29 @@ export async function createSubtask(
     return saved ? toSubtaskListRow(saved) : toSubtaskListRow(record);
   });
 
-  // Told only once the subtask is saved. Giving it to yourself sends nothing (notify skips the actor).
+  // A caller with its own transaction completes the team membership and the notice after its commit.
+  if (options.transaction) return created;
   if (data.assigneeId) {
-    // They join the team first: whether the notification may name the parent depends on it.
-    const assigneeId = data.assigneeId;
-    void addAssigneeToTeam(organizationId, parent.projectId, assigneeId, userId).finally(() =>
-      notifySubtaskAssigned(organizationId, created.id, assigneeId, userId),
-    );
+    completeSubtaskAssignment(organizationId, parent.projectId, created.id, data.assigneeId, userId);
   }
   return created;
+}
+
+/**
+ * What follows a saved subtask with an assignee: they join the project team, then the assignment notice goes out. Called
+ * once the subtask is committed. Giving it to yourself sends nothing (notify skips the actor).
+ */
+export function completeSubtaskAssignment(
+  organizationId: string,
+  projectId: string,
+  subtaskId: string,
+  assigneeId: number,
+  actorId: number,
+): void {
+  // They join the team first: whether the notification may name the parent depends on it.
+  void addAssigneeToTeam(organizationId, projectId, assigneeId, actorId).finally(() =>
+    notifySubtaskAssigned(organizationId, subtaskId, assigneeId, actorId),
+  );
 }
 
 export async function getSubtask(

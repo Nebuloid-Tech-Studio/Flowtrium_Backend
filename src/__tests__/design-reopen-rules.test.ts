@@ -1,24 +1,36 @@
+import { DeliverableApprovalState } from '../types';
 import {
   REOPEN_NOT_APPROVED,
+  REOPEN_NOT_LATEST,
+  REOPEN_PROJECT_ARCHIVED,
+  REOPEN_PROJECT_COMPLETED,
   REOPEN_REASON_REQUIRED,
   REOPEN_STALE,
-  REOPEN_TASK_COMPLETED,
   REOPEN_TARGET_INVALID,
+  REOPEN_TASK_CONFIRM_REQUIRED,
+  REOPEN_TASK_OWNER_ONLY,
+  REVISION_KEY_INVALID,
+  REVISION_NOT_LATEST,
   REVISION_NOT_REJECTED,
+  isIdempotencyKey,
   isReopenTarget,
   reopenRefusal,
   revisionSourceRefusal,
 } from '../services/design-reopen-rules';
 
 const approvedLatest = {
-  deliverableStatus: 'APPROVED',
-  versionStatus: 'APPROVED',
+  deliverableStatus: DeliverableApprovalState.APPROVED,
+  versionStatus: DeliverableApprovalState.APPROVED,
   expectedStatus: 'APPROVED',
   target: 'CHANGES_REQUESTED',
   reason: 'The logo is too small',
   isLatest: true,
   taskCompleted: false,
+  actorIsOwner: false,
+  reopenTaskConfirmed: false,
 };
+
+const completedByOwner = { ...approvedLatest, taskCompleted: true, actorIsOwner: true };
 
 describe('changing an approved design', () => {
   it('allows reopening an approved latest version to each target, with a reason', () => {
@@ -37,36 +49,80 @@ describe('changing an approved design', () => {
     expect(reopenRefusal({ ...approvedLatest, target: 'APPROVED' })).toBe(REOPEN_TARGET_INVALID);
   });
 
-  it('refuses a design that is not approved, and an older version', () => {
-    expect(reopenRefusal({ ...approvedLatest, deliverableStatus: 'PENDING_APPROVAL' })).toBe(REOPEN_NOT_APPROVED);
-    expect(reopenRefusal({ ...approvedLatest, versionStatus: 'REJECTED' })).toBe(REOPEN_NOT_APPROVED);
-    expect(reopenRefusal({ ...approvedLatest, isLatest: false })).toMatch(/latest version/);
+  it('refuses a design that is not approved', () => {
+    expect(
+      reopenRefusal({ ...approvedLatest, deliverableStatus: DeliverableApprovalState.PENDING_APPROVAL }),
+    ).toBe(REOPEN_NOT_APPROVED);
+    expect(reopenRefusal({ ...approvedLatest, versionStatus: DeliverableApprovalState.REJECTED })).toBe(REOPEN_NOT_APPROVED);
+  });
+
+  it('refuses an older version, which a newer version replaced', () => {
+    expect(reopenRefusal({ ...approvedLatest, isLatest: false })).toBe(REOPEN_NOT_LATEST);
   });
 
   it('refuses when the reviewer saw an earlier decision (stale)', () => {
     expect(reopenRefusal({ ...approvedLatest, expectedStatus: 'REJECTED' })).toBe(REOPEN_STALE);
   });
 
-  it('refuses on a completed task, with the reopen-the-task instruction', () => {
-    expect(reopenRefusal({ ...approvedLatest, taskCompleted: true })).toBe(REOPEN_TASK_COMPLETED);
+  it('refuses a completed task for anyone but the Owner, even when confirmed', () => {
+    expect(reopenRefusal({ ...approvedLatest, taskCompleted: true, reopenTaskConfirmed: true })).toBe(REOPEN_TASK_OWNER_ONLY);
+  });
+
+  it('asks the Owner to confirm before reopening a completed task', () => {
+    expect(reopenRefusal({ ...completedByOwner, reopenTaskConfirmed: false })).toBe(REOPEN_TASK_CONFIRM_REQUIRED);
+    expect(reopenRefusal({ ...completedByOwner, reopenTaskConfirmed: true })).toBeNull();
+  });
+
+  it('has refusal messages for completed and archived projects', () => {
+    expect(REOPEN_PROJECT_COMPLETED).toMatch(/Reopen the project first/);
+    expect(REOPEN_PROJECT_ARCHIVED).toMatch(/Restore the project first/);
   });
 });
 
 describe('a revision subtask answers a rejected or changes-requested design', () => {
-  const answered = { deliverableStatus: 'REJECTED', versionStatus: 'REJECTED', isLatest: true };
+  const answered = {
+    deliverableStatus: DeliverableApprovalState.REJECTED,
+    versionStatus: DeliverableApprovalState.REJECTED,
+    isLatest: true,
+  };
 
   it('is allowed for the latest rejected or changes-requested version', () => {
     expect(revisionSourceRefusal(answered)).toBeNull();
     expect(
-      revisionSourceRefusal({ deliverableStatus: 'CHANGES_REQUESTED', versionStatus: 'CHANGES_REQUESTED', isLatest: true }),
+      revisionSourceRefusal({
+        deliverableStatus: DeliverableApprovalState.CHANGES_REQUESTED,
+        versionStatus: DeliverableApprovalState.CHANGES_REQUESTED,
+        isLatest: true,
+      }),
     ).toBeNull();
   });
 
-  it('is refused for an approved, pending or superseded design', () => {
-    expect(revisionSourceRefusal({ ...answered, deliverableStatus: 'APPROVED', versionStatus: 'APPROVED' })).toBe(
+  it('is refused for an approved or pending design', () => {
+    expect(
+      revisionSourceRefusal({
+        deliverableStatus: DeliverableApprovalState.APPROVED,
+        versionStatus: DeliverableApprovalState.APPROVED,
+        isLatest: true,
+      }),
+    ).toBe(REVISION_NOT_REJECTED);
+    expect(revisionSourceRefusal({ ...answered, versionStatus: DeliverableApprovalState.PENDING_APPROVAL })).toBe(
       REVISION_NOT_REJECTED,
     );
-    expect(revisionSourceRefusal({ ...answered, versionStatus: 'PENDING_APPROVAL' })).toBe(REVISION_NOT_REJECTED);
-    expect(revisionSourceRefusal({ ...answered, isLatest: false })).toMatch(/latest version/);
+  });
+
+  it('is refused for a superseded version', () => {
+    expect(revisionSourceRefusal({ ...answered, isLatest: false })).toBe(REVISION_NOT_LATEST);
+  });
+});
+
+describe('idempotency keys', () => {
+  it('accepts a client key of 8 to 64 safe characters and nothing else', () => {
+    expect(isIdempotencyKey('abcd1234')).toBe(true);
+    expect(isIdempotencyKey('a'.repeat(64))).toBe(true);
+    expect(isIdempotencyKey('short')).toBe(false);
+    expect(isIdempotencyKey('a'.repeat(65))).toBe(false);
+    expect(isIdempotencyKey('has spaces here')).toBe(false);
+    expect(isIdempotencyKey(undefined)).toBe(false);
+    expect(REVISION_KEY_INVALID).toMatch(/identifier/);
   });
 });
