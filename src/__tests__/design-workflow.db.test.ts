@@ -4917,5 +4917,19 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       await approve('manager', taskId, { id: d.id, versionId: revised.id as string });
       expect(await designStatus(d.id)).toBe(DeliverableApprovalState.APPROVED);
     });
+
+    it('tells each viewer which decision actions they may use, from the server', async () => {
+      const approved = await decidedDesign('approve');
+      const asManager = (await designs.listVersions(...actor('manager'), approved.taskId, approved.d.id)) as any[];
+      expect(asManager[0].canChangeDecision).toBe(true);
+      expect(asManager[0].canCreateRevision).toBe(false);
+      const asEmployee = (await designs.listVersions(...actor('employee'), approved.taskId, approved.d.id)) as any[];
+      expect(asEmployee[0].canChangeDecision).toBe(false);
+
+      const rejected = await decidedDesign('reject');
+      const rejectedVersions = (await designs.listVersions(...actor('manager'), rejected.taskId, rejected.d.id)) as any[];
+      expect(rejectedVersions[0].canCreateRevision).toBe(true);
+      expect(rejectedVersions[0].canChangeDecision).toBe(false);
+    });
   });
 });
