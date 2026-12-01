@@ -5340,6 +5340,19 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(columns.every((c) => c.is_nullable === 'YES')).toBe(true);
       expect(await db.query(snapshot, { type: QueryTypes.SELECT })).toEqual(before);
     });
+
+    it('each blocking design is named with its exact reason: unsubmitted, or pending while the task is not under review', async () => {
+      const taskId = await newTask('employee', 'Exact reasons task');
+      await draft('employee', taskId, 'Unsent poster');
+      const unsent = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(unsent.designGate.blockingDesigns.map((b: { reason: string }) => b.reason)).toEqual(['NOT_SUBMITTED']);
+
+      const { taskId: pendingTask } = await decidedDesign('none');
+      await M.Task.update({ statusId: statusIds.Assigned }, { where: { id: pendingTask } });
+      const stale = await reviews.getTaskReviewPage(...actor('manager'), pendingTask);
+      expect(stale.designGate.blockingDesigns.map((b: { reason: string }) => b.reason)).toEqual(['PENDING_OUTSIDE_REVIEW']);
+      expect(stale.designGate.awaitingMyReviewCount).toBe(0);
+    });
   });
 
 });

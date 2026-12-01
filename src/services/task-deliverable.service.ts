@@ -1540,6 +1540,20 @@ export interface RequiredDesignGate {
   satisfied: boolean;
   /** Every design that was required has been withdrawn by the assignee, and none is active. The reviewer still decides. */
   allRequiredWithdrawn: boolean;
+  /** Each design that blocks approval, with the exact reason. Empty when nothing blocks. */
+  blockingDesigns: BlockingDesignSummary[];
+}
+
+export type DesignBlockReason =
+  | 'NOT_SUBMITTED'
+  | 'AWAITING_MY_DECISION'
+  | 'AWAITING_OTHER_DECISION'
+  | 'PENDING_OUTSIDE_REVIEW'
+  | 'REVISION_REQUIRED';
+
+export interface BlockingDesignSummary {
+  name: string;
+  reason: DesignBlockReason;
 }
 
 /** The gate summary for a task, as this viewer sees it. The approve and reject routes enforce the same gate. */
@@ -1553,8 +1567,10 @@ export async function requiredDesignGateFor(
   const state = await getRequiredDeliverableApprovalState(organizationId, taskId);
   let awaitingMyReviewCount = 0;
   let revisionRequiredCount = 0;
+  const reasonByDesign = new Map<string, DesignBlockReason>();
   const blockingIds = state.blockingDeliverables.map((b) => b.id);
   if (blockingIds.length > 0) {
+    const inReview = await isInReview(organizationId, ctx.task);
     const deliverables = await TaskDeliverable.findAll({ where: { organizationId, id: { [Op.in]: blockingIds } } });
     const flags = await latestDecisionFlags(ctx, userRole, userId, organizationId, deliverables);
     const versions = await TaskDeliverableVersion.findAll({
@@ -1563,17 +1579,30 @@ export async function requiredDesignGateFor(
     for (const version of versions) {
       const deliverable = deliverables.find((d) => d.id === version.deliverableId);
       if (!deliverable || version.versionNumber !== deliverable.latestVersionNumber) continue;
-      if (version.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL && flags.get(version.id)?.canDecide) {
-        awaitingMyReviewCount += 1;
-      }
-      if (
+      if (version.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL) {
+        // Pending outside an active review round: nobody may decide it, so the reason is named, not left vague.
+        if (!inReview) {
+          reasonByDesign.set(version.deliverableId, 'PENDING_OUTSIDE_REVIEW');
+        } else if (flags.get(version.id)?.canDecide) {
+          awaitingMyReviewCount += 1;
+          reasonByDesign.set(version.deliverableId, 'AWAITING_MY_DECISION');
+        } else {
+          reasonByDesign.set(version.deliverableId, 'AWAITING_OTHER_DECISION');
+        }
+      } else if (
         version.approvalStatus === DeliverableApprovalState.REJECTED ||
         version.approvalStatus === DeliverableApprovalState.CHANGES_REQUESTED
       ) {
         revisionRequiredCount += 1;
+        reasonByDesign.set(version.deliverableId, 'REVISION_REQUIRED');
       }
     }
   }
+  // Every blocking design, with its exact reason. An unsubmitted design's name is not disclosed (see the gate).
+  const blockingDesigns: BlockingDesignSummary[] = state.blockingDeliverables.map((b) => ({
+    name: b.name,
+    reason: reasonByDesign.get(b.id) ?? (b.approvalStatus === null ? 'NOT_SUBMITTED' : 'AWAITING_OTHER_DECISION'),
+  }));
   const withdrawnRequiredCount = await TaskDeliverable.count({
     where: { organizationId, taskId, requiresApproval: true, withdrawnAt: { [Op.ne]: null } },
   });
@@ -1585,6 +1614,7 @@ export async function requiredDesignGateFor(
     revisionRequiredCount,
     satisfied: state.canApprove,
     allRequiredWithdrawn: state.requiredCount === 0 && withdrawnRequiredCount > 0,
+    blockingDesigns,
   };
 }
 
