@@ -17,7 +17,7 @@ const live = process.env.DESIGN_WORKFLOW_DB_TESTS === '1' ? describe : describe.
 
 jest.setTimeout(120_000);
 
-type Who = 'owner' | 'manager' | 'employee' | 'colleague' | 'recipient' | 'outsider';
+type Who = 'owner' | 'manager' | 'employee' | 'colleague' | 'recipient' | 'outsider' | 'superadmin';
 
 live('private design drafts, explicit submission and review rounds (PostgreSQL)', () => {
   const database = `design_workflow_${crypto.randomBytes(6).toString('hex')}`;
@@ -57,6 +57,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     colleague: AppRole.EMPLOYEE,
     recipient: AppRole.EMPLOYEE,
     outsider: AppRole.EMPLOYEE,
+    superadmin: AppRole.SUPER_ADMIN,
   };
   const actor = (who: Who) => [roleOf[who], ids[who], orgA] as const;
 
@@ -183,6 +184,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       ['recipient', orgA, roles.employee, AppRole.EMPLOYEE],
       ['outsider', orgA, roles.employee, AppRole.EMPLOYEE],
       ['otherOwner', orgB, roles.owner, AppRole.OWNER],
+      // A platform Super Admin in the same organisation, with no task assignment: the platform role bypasses route
+      // permission checks, so only the assignee rule protects revision creation.
+      ['superadmin', orgA, roles.employee, AppRole.SUPER_ADMIN],
     ];
     for (const [who, organizationId, role, appRole] of people) {
       const user = await M.User.create({
@@ -5121,6 +5125,51 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(page.designGate.revisionRequiredCount).toBe(1);
       expect(page.designGate.awaitingMyReviewCount).toBe(0);
       expect(page.permissions.canApprove).toBe(false);
+    });
+
+    it('an ordinary employee assignee without CREATE_TASKS creates a revision over HTTP and assigns it to an eligible colleague', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      // The general subtask route refuses this employee: they do not hold CREATE_TASKS.
+      const generic = await api('employee', 'POST', `/api/tasks/${taskId}/subtasks`, { title: 'Generic subtask' });
+      expect(generic.status).toBe(403);
+      // The revision route, with the assignee rule as its only authority, accepts the same person.
+      const res = await api('employee', 'POST', revisionUrl(taskId, d), {
+        versionId: d.versionId,
+        idempotencyKey: requestKey(),
+        title: 'Delegated revision',
+        assigneeId: ids.colleague,
+      });
+      expect(res.status).toBe(201);
+      const subId = res.body.data.subtaskId as string;
+      const sub = await M.Task.findByPk(subId);
+      expect(sub!.parentTaskId).toBe(taskId);
+      expect(sub!.assigneeId).toBe(ids.colleague);
+      await settle();
+      expect(await noticesFor(subId, 'TASK_ASSIGNED')).not.toHaveLength(0);
+    });
+
+    it('a Super Admin who is not the task assignee cannot create a revision subtask, and creates nothing', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      const res = await api('superadmin', 'POST', revisionUrl(taskId, d), {
+        versionId: d.versionId,
+        idempotencyKey: requestKey(),
+        title: 'Platform admin revision',
+      });
+      expect(res.status).toBe(403);
+      expect(await childrenOf(taskId)).toBe(0);
+    });
+
+    it('an optional design that is not approved does not block task-level approval', async () => {
+      const taskId = await newTask('employee', 'Optional design task');
+      const required = await draft('employee', taskId, 'Required poster');
+      await draft('employee', taskId, 'Optional extra', false);
+      await submit('employee', taskId);
+      await approve('manager', taskId, required);
+      const page = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(page.designGate.requiredCount).toBe(1);
+      expect(page.designGate.satisfied).toBe(true);
+      expect(page.permissions.canApprove).toBe(true);
+      await expect(reviews.approveTask(...actor('manager'), taskId)).resolves.toBeDefined();
     });
   });
 
