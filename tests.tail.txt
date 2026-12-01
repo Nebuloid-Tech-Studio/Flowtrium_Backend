@@ -1,0 +1,120 @@
+PASS src/__tests__/workzen-attendance.test.ts
+PASS src/__tests__/task-hierarchy.test.ts
+PASS src/__tests__/subtask-deadline-rules.test.ts
+PASS src/__tests__/task-status-rules.test.ts
+PASS src/__tests__/notification-redaction.test.ts
+PASS src/__tests__/google-chat.test.ts (503.447 s)
+  ● Console
+
+    console.error
+      [GoogleDrive] [GoogleChat] auto_join membership_create failed failed: {
+        "name": "Error",
+        "message": "You do not have permission to add members to this space."
+      }
+
+      49 | export function logGoogleApiError(operation: string, err: unknown): void {
+      50 |   const details = extractGaxiosDetails(err);
+    > 51 |   console.error(`[GoogleDrive] ${operation} failed:`, JSON.stringify(details, null, 2));
+         |           ^
+      52 | }
+      53 |
+      54 | function getOAuth2Client(): OAuth2Client {
+
+      at logGoogleApiError (src/services/google-drive.service.ts:51:11)
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:725:22)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:814:5)
+
+    console.error
+      [GoogleChat] auto_join context: {"orgId":"org-1","userId":1,"email":"employee@example.com","existingMemberUserId":2,"spaceId":"SPACE-1"}
+
+      724 |     const details = extractGaxiosDetails(err);
+      725 |     logGoogleApiError('[GoogleChat] auto_join membership_create failed', err);
+    > 726 |     console.error(
+          |             ^
+      727 |       `[GoogleChat] auto_join context: ${JSON.stringify({
+      728 |         orgId,
+      729 |         userId,
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:726:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:814:5)
+
+    console.error
+      [GoogleChat] auto_join skipped: {"orgId":"org-1","userId":1,"email":"employee@example.com","spaceId":"SPACE-1","reason":"Organization Google Chat space exists, but no connected organization member is available to add this user"}
+
+      712 |       reason: 'Organization Google Chat space exists, but no connected organization member is available to add this user',
+      713 |     };
+    > 714 |     console.error(
+          |             ^
+      715 |       `[GoogleChat] auto_join skipped: ${JSON.stringify(details)}`,
+      716 |     );
+      717 |     return { status: 'no_member_available', reason: details.reason };
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:714:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:917:5)
+
+PASS src/__tests__/organization-chat-space.test.ts
+PASS src/__tests__/project-summary-rules.test.ts
+PASS src/__tests__/task-start-work.test.ts
+PASS src/__tests__/crypto.test.ts
+PASS src/__tests__/attendance.test.ts
+PASS src/__tests__/workzen-matching.test.ts (6.333 s)
+A worker process has failed to exit gracefully and has been force exited. This is likely caused by tests leaking due to improper teardown. Try running with --detectOpenHandles to find leaks. Active timers can also cause this, ensure that .unref() was called on them.
+
+Summary of all failing tests
+FAIL src/__tests__/google-drive-phase3b.test.ts (315.752 s)
+  ● Phase 3E - Drive folder hierarchy › Phase 3E - Download preview support › deliverable version download sets Content-Disposition inline with ?preview
+
+    TypeError:
+
+      63 | import { WorkzenLiveSession } from '../models/workzen-live-session.model';
+      64 |
+    > 65 | const sequelize = new Sequelize({
+         |                   ^
+      66 |   dialect: 'postgres',
+      67 |   host: process.env.DB_HOST || 'localhost',
+      68 |   port: Number(process.env.DB_PORT) || 5432,
+
+      at Reflect.getMetadata (node_modules/reflect-metadata/Reflect.js:367:23)
+      at getModelName (node_modules/sequelize-typescript/dist/model/shared/model-service.js:21:20)
+      at node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:62:64
+          at Array.map (<anonymous>)
+      at Sequelize.defineModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:61:23)
+      at Sequelize.addModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:37:36)
+      at new Sequelize (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:20:22)
+      at Object.<anonymous> (src/config/database.ts:65:19)
+      at Object.<anonymous> (src/services/design-revision-subtask.service.ts:13:1)
+      at Object.<anonymous> (src/controllers/task-deliverable.controller.ts:8:1)
+      at src/__tests__/google-drive-phase3b.test.ts:1820:35
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:1820:35)
+
+  ● Phase 3E - Drive folder hierarchy › Phase 3E - Download preview support › deliverable version download sets Content-Disposition attachment without ?preview
+
+    TypeError:
+
+      63 | import { WorkzenLiveSession } from '../models/workzen-live-session.model';
+      64 |
+    > 65 | const sequelize = new Sequelize({
+         |                   ^
+      66 |   dialect: 'postgres',
+      67 |   host: process.env.DB_HOST || 'localhost',
+      68 |   port: Number(process.env.DB_PORT) || 5432,
+
+      at Reflect.getMetadata (node_modules/reflect-metadata/Reflect.js:367:23)
+      at getModelName (node_modules/sequelize-typescript/dist/model/shared/model-service.js:21:20)
+      at node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:62:64
+          at Array.map (<anonymous>)
+      at Sequelize.defineModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:61:23)
+      at Sequelize.addModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:37:36)
+      at new Sequelize (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:20:22)
+      at Object.<anonymous> (src/config/database.ts:65:19)
+      at Object.<anonymous> (src/services/design-revision-subtask.service.ts:13:1)
+      at Object.<anonymous> (src/controllers/task-deliverable.controller.ts:8:1)
+      at src/__tests__/google-drive-phase3b.test.ts:1842:35
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:1842:35)
+
+
+Test Suites: 1 failed, 5 skipped, 32 passed, 33 of 38 total
+Tests:       2 failed, 305 skipped, 711 passed, 1018 total
+Snapshots:   0 total
+Time:        587.778 s
+Ran all test suites.
