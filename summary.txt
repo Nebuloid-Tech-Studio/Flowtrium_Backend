@@ -1,0 +1,2 @@
+job=backend status=failure sha=eb9d7ac13bd86d2414622bbdbf53e8237a882904 run=46608898918.1
+=== typecheck.log
