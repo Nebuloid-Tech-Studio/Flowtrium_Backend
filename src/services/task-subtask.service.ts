@@ -298,8 +298,12 @@ export async function createSubtask(
     estimatedHours?: number | null;
     sortOrder?: number;
   },
-  /** A caller that makes this subtask part of a larger transaction (for example, a revision link) passes it here. */
-  options: { transaction?: Transaction } = {},
+  /**
+   * A caller that makes this subtask part of a larger transaction (for example, a revision link) passes it here.
+   * selfAssignable: the caller has already established that the actor is the task's assignee, so the actor may name
+   * themselves as this subtask's assignee (a revision done personally). Other assignees follow the usual rule.
+   */
+  options: { transaction?: Transaction; selfAssignable?: boolean } = {},
 ) {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
@@ -316,7 +320,8 @@ export async function createSubtask(
     throw new Error('Subtasks cannot contain subtasks');
   }
 
-  if (data.assigneeId) {
+  const selfAssigned = options.selfAssignable === true && data.assigneeId === userId;
+  if (data.assigneeId && !selfAssigned) {
     await assertAssigneeEligible(organizationId, data.assigneeId, userId, userRole, {
       managesTask: taskAuthorization.canManageSubtasks(ctx),
       projectId: parent.projectId,

@@ -160,7 +160,7 @@ export async function createRevisionSubtask(
         deadline: input.deadline ?? null,
         assigneeId: effectiveAssignee,
       },
-      { transaction: tx },
+      { transaction: tx, selfAssignable: true },
     );
     await DesignRevisionSubtask.create(
       {

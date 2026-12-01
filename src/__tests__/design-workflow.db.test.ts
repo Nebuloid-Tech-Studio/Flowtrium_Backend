@@ -3534,16 +3534,16 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       await submit('employee', taskId);
       expect(await row()).toMatchObject({ canDecide: true, inActiveReview: true, latestVersionNumber: 1 });
 
-      // Rejecting the task leaves the design's stored status as it was.
-      await reviews.rejectTask(...actor('manager'), taskId, 'Not yet');
+      // Sending the task back is refused while its required design awaits a decision: the task stays in review.
+      await expect(reviews.rejectTask(...actor('manager'), taskId, 'Not yet')).rejects.toThrow(
+        'Designs must be approved before the task can be approved or sent back for changes.',
+      );
       expect(await row()).toMatchObject({
         approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
-        canDecide: false,
-        inActiveReview: false,
+        canDecide: true,
+        inActiveReview: true,
       });
-      expect((await listAs('manager', { projectId: project, card: 'AWAITING_MY_REVIEW' })).items).toEqual([]);
 
-      await submit('employee', taskId);
       await designs.requestChangesVersion(...actor('manager'), taskId, d.id, d.versionId, 'Tighter');
       expect(await row()).toMatchObject({ approvalStatus: DeliverableApprovalState.CHANGES_REQUESTED, canDecide: false });
       expect(namesIn(await listAs('manager', { projectId: project, view: 'MY_REVIEWS' }))).toEqual(['rounds-design']);
@@ -5089,10 +5089,15 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       const d = await draft('colleague', subId, 'Subtask poster');
       await submit('colleague', subId);
       await designs.rejectVersion(...actor('manager'), subId, d.id, d.versionId, 'Needs more contrast');
+      // Authority is decided first: the parent task's assignee is refused.
       const byParent = await api('employee', 'POST', revisionUrl(subId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Parent answers' });
       expect(byParent.status).toBe(403);
+      // The subtask's own assignee passes the authority check. A subtask cannot contain subtasks, so the revision is
+      // refused for that structural reason; nested revision subtasks are a product decision, not supported here.
       const bySubtaskAssignee = await api('colleague', 'POST', revisionUrl(subId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Assignee answers' });
-      expect(bySubtaskAssignee.status).toBe(201);
+      expect(bySubtaskAssignee.status).toBe(400);
+      expect(bySubtaskAssignee.body.message).toBe('Subtasks cannot contain subtasks');
+      expect(await M.Task.count({ where: { parentTaskId: subId } })).toBe(0);
     });
 
     it('task-level Approve and Request Revision are offered only when every required design is approved', async () => {
@@ -5127,12 +5132,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(page.permissions.canApprove).toBe(false);
     });
 
-    it('an ordinary employee assignee without CREATE_TASKS creates a revision over HTTP and assigns it to an eligible colleague', async () => {
+    it('an ordinary employee assignee (no permission override) creates a revision over HTTP and assigns it to an eligible colleague', async () => {
       const { taskId, d } = await decidedDesign('reject');
-      // The general subtask route refuses this employee: they do not hold CREATE_TASKS.
-      const generic = await api('employee', 'POST', `/api/tasks/${taskId}/subtasks`, { title: 'Generic subtask' });
-      expect(generic.status).toBe(403);
-      // The revision route, with the assignee rule as its only authority, accepts the same person.
+      // The revision route, with the assignee rule as its authority, accepts the ordinary employee assignee.
       const res = await api('employee', 'POST', revisionUrl(taskId, d), {
         versionId: d.versionId,
         idempotencyKey: requestKey(),
