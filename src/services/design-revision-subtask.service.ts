@@ -70,6 +70,9 @@ export async function createRevisionSubtask(
   input: RevisionSubtaskInput,
 ): Promise<RevisionSubtaskResult> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
+  // Stated before the authority check, which refuses everyone in a closed project (same message as the reopen).
+  if (ctx.projectCompleted) throw new Error(REOPEN_PROJECT_COMPLETED);
+  if (ctx.projectArchived) throw new Error(REOPEN_PROJECT_ARCHIVED);
   assertMayAnswerDesign(ctx, userRole);
   if (!isIdempotencyKey(input.idempotencyKey)) {
     throw new Error(REVISION_KEY_INVALID);

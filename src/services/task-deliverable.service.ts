@@ -1128,6 +1128,11 @@ export async function reopenVersionDecision(
   input: ReopenDecisionInput,
 ): Promise<Record<string, unknown>> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
+  const { REOPEN_PROJECT_COMPLETED, REOPEN_PROJECT_ARCHIVED } = await import('./design-reopen-rules');
+  // A closed project takes no decisions. Said before the authority check, which refuses everyone in a closed project,
+  // so the reviewer gets the reason rather than a bare Forbidden.
+  if (ctx.projectCompleted) throw new Error(REOPEN_PROJECT_COMPLETED);
+  if (ctx.projectArchived) throw new Error(REOPEN_PROJECT_ARCHIVED);
   const isOwnerDecision = userRole === Role.OWNER;
   if (!taskAuthorization.canApproveStage(ctx, 'manager') || (ctx.isAssignee && !isOwnerDecision)) {
     throw new Error('Forbidden');
@@ -1136,7 +1141,7 @@ export async function reopenVersionDecision(
   const { lockOpenProject } = await import('./project-lock');
   const { PROJECT_COMPLETED_LOCKED, PROJECT_ARCHIVED_LOCKED, PROJECT_ARCHIVED_DECISIONS } = await import('./task-status-rules');
   const { sendTaskBackInTransaction } = await import('./task-review.service');
-  const { reopenRefusal, REOPEN_PROJECT_COMPLETED, REOPEN_PROJECT_ARCHIVED } = await import('./design-reopen-rules');
+  const { reopenRefusal } = await import('./design-reopen-rules');
   const target = input.status as DeliverableApprovalState;
   const toPending = target === DeliverableApprovalState.PENDING_APPROVAL;
 

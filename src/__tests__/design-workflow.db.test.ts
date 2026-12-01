@@ -4741,7 +4741,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect((await versionRow(d.versionId))!.approvalStatus).toBe(DeliverableApprovalState.CHANGES_REQUESTED);
       expect(await statusOf(taskId)).toBe(statusIds.Assigned);
       const { TaskActivityLog } = await import('../models/task-activity-log.model');
-      const logs: TaskActivityLog[] = await TaskActivityLog.findAll({ where: { taskId } });
+      const logs = await TaskActivityLog.findAll({ where: { taskId } });
       expect(
         logs.some((l) => l.details !== null && 'reopened' in l.details && l.details.reopened === true && 'previousStatus' in l.details && l.details.previousStatus === 'APPROVED'),
       ).toBe(true);
@@ -4777,8 +4777,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
 
     it('requires a reason, through the API and the service', async () => {
       const { taskId, d } = await decidedDesign('approve');
+      // Request validation refuses a blank reason before the service runs (422, as for other validation failures).
       const res = await api('manager', 'POST', reopenUrl(taskId, d), { status: 'REJECTED', reason: '   ', expectedStatus: 'APPROVED' });
-      expect(res.status).toBe(400);
+      expect(res.status).toBe(422);
       const { REOPEN_REASON_REQUIRED } = await import('../services/design-reopen-rules');
       await expect(
         designs.reopenVersionDecision(...actor('manager'), taskId, d.id, d.versionId, { status: 'REJECTED', reason: 'no', expectedStatus: 'APPROVED' }),
@@ -4885,7 +4886,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       const second = await upload('employee', taskId, d.id, 'second.png');
       await submit('employee', taskId);
       await approve('manager', taskId, { id: d.id, versionId: second.id as string });
-      const obsolete = await api('manager', 'POST', reopenUrl(taskId, d), { status: 'REJECTED', reason: 'Trying the old version', expectedStatus: 'CHANGES_REQUESTED' });
+      const obsolete = await api('manager', 'POST', reopenUrl(taskId, d), { status: 'REJECTED', reason: 'Trying the old version', expectedStatus: 'APPROVED' });
       expect(obsolete.status).toBe(400);
       expect(obsolete.body.message).toBe(REOPEN_NOT_LATEST);
       expect(await designStatus(d.id)).toBe(DeliverableApprovalState.APPROVED);
@@ -4972,7 +4973,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     it('refuses a request without a valid key, and a revision for an approved design, and one from someone without decision rights', async () => {
       const rejected = await decidedDesign('reject');
       const noKey = await api('manager', 'POST', revisionUrl(rejected.taskId, rejected.d), { versionId: rejected.d.versionId, title: 'No key' });
-      expect(noKey.status).toBe(400);
+      expect(noKey.status).toBe(422);
 
       const approved = await decidedDesign('approve');
       const notRejected = await api('manager', 'POST', revisionUrl(approved.taskId, approved.d), { versionId: approved.d.versionId, idempotencyKey: requestKey(), title: 'Not needed' });
