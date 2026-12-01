@@ -52,6 +52,32 @@ describe('the review obligation store', () => {
     expect(storedObligationAnswers()).toBe(1);
   });
 
+  it('does not restore a load that was in flight when its organization was invalidated', async () => {
+    let finishOld!: (value: string) => void;
+    const oldLoad = getCachedObligations('org-a', 1, 'MANAGER', () => new Promise<string>((resolve) => (finishOld = resolve)));
+    // A write happens while the old load is still running.
+    invalidateOrganization('org-a');
+    // The next request starts a fresh load, which is kept.
+    const freshLoad = jest.fn(async () => 'fresh');
+    expect(await getCachedObligations('org-a', 1, 'MANAGER', freshLoad)).toBe('fresh');
+    // The old load now completes with the pre-write answer. Its own caller gets it, but the store does not take it back.
+    finishOld('stale');
+    expect(await oldLoad).toBe('stale');
+    expect(await getCachedObligations('org-a', 1, 'MANAGER', async () => 'must-not-load')).toBe('fresh');
+    expect(freshLoad).toHaveBeenCalledTimes(1);
+  });
+
+  it('a rejected old load cannot remove the newer answer that replaced it', async () => {
+    let failOld!: (reason: Error) => void;
+    const oldLoad = getCachedObligations('org-a', 2, 'MANAGER', () => new Promise<string>((_, reject) => (failOld = reject)));
+    invalidateOrganization('org-a');
+    expect(await getCachedObligations('org-a', 2, 'MANAGER', async () => 'new')).toBe('new');
+    failOld(new Error('late failure'));
+    await expect(oldLoad).rejects.toThrow('late failure');
+    await flushMicrotasks();
+    expect(await getCachedObligations('org-a', 2, 'MANAGER', async () => 'must-not-load')).toBe('new');
+  });
+
   it('is never larger than its bound, dropping the oldest answer first', async () => {
     for (let i = 0; i < OBLIGATION_CACHE_MAX_ENTRIES + 25; i++) {
       await getCachedObligations('org-a', i, 'MANAGER', async () => i);

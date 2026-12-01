@@ -14,7 +14,8 @@ import {
   TaskType,
 } from '../types';
 import { TaskAuthorizationService } from './task-authorization.service';
-import { designsAwaitingReview } from './approvals.service';
+import { cachedReviewObligations } from './approval-obligations';
+import { orderObligations, timingOf } from './approval-obligation-rules';
 import {
   progressFromUnits,
   effectiveTaskProgress,
@@ -247,7 +248,6 @@ export async function getDashboard(
   let tasksOverdue = 0;
   let highPriorityOverdue = 0;
   let tasksInReview = 0;
-  const reviewTasks: any[] = [];
   let highPriorityDeadlineSoon = 0;
 
   const overdueTaskAlerts: any[] = [];
@@ -336,7 +336,6 @@ export async function getDashboard(
 
     if (inLiveProject && (t.taskStatus?.name || '').toLowerCase() === 'under review') {
       tasksInReview += 1;
-      reviewTasks.push(t);
     }
   }
 
@@ -434,46 +433,34 @@ export async function getDashboard(
   const allAlerts = [...criticalAlerts, ...highAlerts, ...mediumAlerts];
 
   // ---- Pending approvals ----
-  // Task reviews and design approvals are different things and are counted apart. The design number is the Approvals
-  // page's "Awaiting my review": a count from the database, so it is not limited to the few designs listed here.
-  const designs = await designsAwaitingReview(userRole, userId, organizationId, 5);
-
-  const taskReviewItems = [...reviewTasks]
-    .sort((a, b) => new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime())
-    .map((t) => ({
-      id: `task-${t.id}`,
-      kind: 'TASK',
-      deliverableId: null,
-      taskId: t.id,
-      name: t.title,
-      deliveryType: null,
-      approvalStatus: null,
-      projectId: t.projectId,
-      projectName: t.project?.name || null,
-      taskTitle: t.title,
-      requester: null,
-      submittedAt: t.updatedAt,
-      href: `/tasks/${t.id}`,
-    }));
-  const pendingTaskReviews = taskReviewItems.length;
-
-  const designApprovalItems = designs.items.map((raw: any) => ({
-    id: raw.id,
-    kind: 'DESIGN',
-    deliverableId: raw.deliverableId,
-    taskId: raw.taskId,
-    name: raw.name,
-    deliveryType: raw.deliveryType,
-    approvalStatus: raw.approvalStatus,
-    projectId: raw.task?.projectId || null,
-    projectName: raw.task?.project?.name || null,
-    taskTitle: raw.task?.title || null,
-    requester: raw.submitter?.name || null,
-    submittedAt: raw.submittedAt,
-    href: `/approvals/${raw.taskId}/${raw.deliverableId}`,
+  // The same obligations the sidebar and the Approvals page count (approval-obligations): only what this viewer may decide
+  // now, judged by the decision rules, never by status alone. Task reviews (subtasks included) and design approvals are
+  // counted apart; the combined number is what the viewer must decide. Cached per viewer like the sidebar's count.
+  const approvals = await cachedReviewObligations(userRole, userId, organizationId);
+  const ordered = orderObligations([...approvals.taskReviewItems, ...approvals.designApprovalItems], approvals.today);
+  const shown = ordered.slice(0, 5);
+  const projectIds = [...new Set(shown.map((item) => item.projectId).filter((id): id is string => !!id))];
+  const projectNames = new Map(
+    projectIds.length
+      ? (await Project.findAll({ where: { organizationId, id: projectIds }, attributes: ['id', 'name'] })).map(
+          (project) => [project.id, project.name] as const,
+        )
+      : [],
+  );
+  // Navigation is built by the client from these ids (lib/approval-indicators: approvalHref), so a subtask opens under its parent.
+  const pendingApprovals = shown.map((item) => ({
+    id: `${item.kind}:${item.id}`,
+    kind: item.kind,
+    taskId: item.taskId,
+    parentTaskId: item.parentTaskId ?? null,
+    deliverableId: item.kind === 'DESIGN' ? item.id : null,
+    taskTitle: item.taskTitle ?? null,
+    designName: item.kind === 'DESIGN' ? item.title ?? null : null,
+    projectId: item.projectId ?? null,
+    projectName: item.projectId ? projectNames.get(item.projectId) ?? null : null,
+    deadline: item.deadline,
+    timing: timingOf(item.deadline, approvals.today),
   }));
-  // Designs first: a task cannot be approved while a design it requires is still waiting.
-  const pendingApprovals = [...designApprovalItems, ...taskReviewItems].slice(0, 5);
 
   // ---- Upcoming deadlines list (mixed projects + tasks) ----
   const upcomingDeadlines: Array<Record<string, unknown>> = [];
@@ -600,18 +587,20 @@ export async function getDashboard(
     summary: {
       activeProjects: totalActiveProjects,
       delayedProjects,
-      // Task reviews only. Designs are counted separately.
-      pendingApprovals: pendingTaskReviews,
-      designsAwaitingMyReview: designs.total,
+      // Everything this viewer must decide now: task reviews and design approvals, each counted once.
+      awaitingMyReview: approvals.total,
+      // Task reviews (subtasks included) and design approvals, counted apart.
+      pendingApprovals: approvals.taskReviews.total,
+      designsAwaitingMyReview: approvals.designApprovals.total,
       upcomingDeadlines: upcomingDeadlines.length,
     },
     operationalSummary: {
       tasksDueToday,
       tasksOverdue,
-      approvalsPending: designs.total,
+      approvalsPending: approvals.total,
       projectsDueToday,
       tasksInReview,
-      deliverablesAwaitingApproval: designs.total,
+      deliverablesAwaitingApproval: approvals.designApprovals.total,
     },
     health: {
       productivity,

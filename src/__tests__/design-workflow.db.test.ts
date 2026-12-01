@@ -4139,4 +4139,205 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     });
   });
 
+  describe('the dashboard approval queue: the sidebar\'s answer, navigation, order and lifecycle', () => {
+    let dash: typeof import('../services/dashboard.service');
+    let obligationsModule: typeof import('../services/approval-obligations');
+    let rules: typeof import('../services/approval-list-rules');
+    // Its own organization: the five items the dashboard shows, and the counts, belong to this fixture alone.
+    let orgD = '';
+    let today = '';
+    const queue: Record<'owner' | 'employee', number> = { owner: 0, employee: 0 };
+    const tasks: Record<string, string> = {};
+    let design = { id: '', versionId: '' };
+
+    const view = async (role: AppRole, userId: number, organizationId: string): Promise<any> =>
+      dash.getDashboard(role, userId, organizationId);
+    const oursOf = (list: string[]) => list.filter((id) => Object.values(tasks).includes(id) || id === design.id);
+
+    beforeAll(async () => {
+      dash = await import('../services/dashboard.service');
+      obligationsModule = await import('../services/approval-obligations');
+      rules = await import('../services/approval-list-rules');
+      const { createDefaultTaskStatuses } = await import('../services/task-status.service');
+      today = rules.dateIn('Asia/Kolkata', new Date());
+
+      orgD = (await M.Organization.create({ companyName: 'Tenant Queue', businessAddress: 'Test', timezone: 'Asia/Kolkata' })).id;
+      const ownerRole = (await M.Role.findOne({ where: { name: 'Owner', isSystem: true } }))!.id;
+      const employeeRole = (await M.Role.findOne({ where: { name: 'Employee', isSystem: true } }))!.id;
+      const person = (name: string, roleId: string) =>
+        M.User.create({
+          firstName: name,
+          lastName: 'Queue',
+          name: `${name} Queue`,
+          phoneNumber: `+${crypto.randomBytes(8).toString('hex')}`,
+          email: `${name}@queue.test`,
+          organizationId: orgD,
+          roleId,
+          status: 'ACTIVE',
+        });
+      const owner = await person('queue-owner', ownerRole);
+      const employee = await person('queue-employee', employeeRole);
+      queue.owner = owner.id;
+      queue.employee = employee.id;
+
+      const statuses = await createDefaultTaskStatuses(orgD, owner.id);
+      const statusD = Object.fromEntries(statuses.map((s) => [s.name, s.id])) as Record<string, string>;
+      const projectStatus = await M.ProjectStatus.create({
+        organizationId: orgD,
+        name: 'Active',
+        color: '#000000',
+        sortOrder: 1,
+        isDefault: true,
+        createdBy: owner.id,
+      });
+      const project = await M.Project.create({
+        organizationId: orgD,
+        projectCode: `PRJ-Q-${crypto.randomBytes(4).toString('hex')}`,
+        name: 'Queue project',
+        statusId: projectStatus.id,
+        status: ProjectStatusEnum.ACTIVE,
+        ownerId: owner.id,
+        managerId: owner.id,
+        createdBy: owner.id,
+      });
+      const task = async (key: string, extra: Record<string, unknown>) => {
+        const row = await M.Task.create({
+          organizationId: orgD,
+          projectId: project.id,
+          title: `Queue ${key}`,
+          taskType: TaskType.TASK,
+          statusId: statusD['Under Review'],
+          assigneeId: employee.id,
+          assignedBy: owner.id,
+          createdBy: owner.id,
+          priority: 'MEDIUM',
+          progress: 0,
+          ...extra,
+        });
+        tasks[key] = row.id;
+        return row;
+      };
+      await task('over', { deadline: rules.shiftDay(today, -1) });
+      await task('today', { deadline: today });
+      await task('later', { deadline: rules.shiftDay(today, 3) });
+      await task('sub', { parentTaskId: tasks.later, taskType: TaskType.SUBTASK, deadline: rules.shiftDay(today, 5) });
+      await task('none', { deadline: null });
+
+      // A design awaiting decision on the due-today task: one more obligation, separate from that task's own review.
+      const deliverable = await M.Deliverable.create({
+        organizationId: orgD,
+        taskId: tasks.today,
+        name: 'Queue design',
+        requiresApproval: true,
+        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
+        latestVersionNumber: 1,
+        createdBy: employee.id,
+      });
+      const version = await M.Version.create({
+        organizationId: orgD,
+        deliverableId: deliverable.id,
+        versionNumber: 1,
+        deliveryType: 'DESIGN',
+        originalName: 'queue.png',
+        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
+        uploadedBy: employee.id,
+        submittedBy: employee.id,
+        submittedAt: new Date(),
+      });
+      design = { id: deliverable.id, versionId: version.id };
+      // Records were written directly, not through the API, so nothing has cleared an earlier answer for them.
+      obligationsModule.invalidateReviewObligations(orgD);
+    });
+
+    it('shows the owner and the manager the same numbers the sidebar shows', async () => {
+      obligationsModule.invalidateReviewObligations(orgA);
+      for (const [who, role, userId] of [
+        ['owner', AppRole.OWNER, ids.owner],
+        ['manager', AppRole.MANAGER, ids.manager],
+      ] as const) {
+        const dashboard = await view(role, userId, orgA);
+        const sidebar = await api(who, 'GET', '/api/approvals/obligations');
+        expect(sidebar.status).toBe(200);
+        expect(dashboard.summary.awaitingMyReview).toBe(sidebar.body.data.total);
+        expect(dashboard.summary.pendingApprovals).toBe(sidebar.body.data.taskReviews.total);
+        expect(dashboard.summary.designsAwaitingMyReview).toBe(sidebar.body.data.designApprovals.total);
+      }
+    });
+
+    it('gives an employee who is only assigned work nothing to decide, and keeps the queue inside its organization', async () => {
+      const employeeView = await view(AppRole.EMPLOYEE, queue.employee, orgD);
+      expect(employeeView.summary.awaitingMyReview).toBe(0);
+      expect(employeeView.pendingApprovals).toEqual([]);
+
+      const otherOrganization = await view(AppRole.OWNER, ids.otherOwner, orgB);
+      expect(oursOf(otherOrganization.pendingApprovals.map((i: any) => i.taskId))).toEqual([]);
+
+      const orgAOwner = await obligationsModule.reviewObligations(AppRole.OWNER, ids.owner, orgA);
+      expect(oursOf(orgAOwner.taskReviewItems.map((i) => i.taskId))).toEqual([]);
+    });
+
+    it('lists the most urgent items first, subtasks and designs included, and says where each one opens', async () => {
+      const d = await view(AppRole.OWNER, queue.owner, orgD);
+      expect(d.summary.awaitingMyReview).toBe(6); // five task reviews (a subtask among them) and one design
+      expect(d.summary.pendingApprovals).toBe(5);
+      expect(d.summary.designsAwaitingMyReview).toBe(1);
+      // Overdue, then due today (the task before its design), then later by date. The undated task is counted, not shown first.
+      expect(d.pendingApprovals.map((i: any) => i.id)).toEqual([
+        `TASK:${tasks.over}`,
+        `TASK:${tasks.today}`,
+        `DESIGN:${design.id}`,
+        `TASK:${tasks.later}`,
+        `TASK:${tasks.sub}`,
+      ]);
+      const [overdue, dueToday, designItem, later, subtask] = d.pendingApprovals;
+      expect(overdue).toMatchObject({
+        kind: 'TASK',
+        taskId: tasks.over,
+        taskTitle: 'Queue over',
+        projectName: 'Queue project',
+        timing: 'OVERDUE',
+        deadline: rules.shiftDay(today, -1),
+      });
+      expect(dueToday).toMatchObject({ kind: 'TASK', taskId: tasks.today, timing: 'DUE_TODAY' });
+      expect(designItem).toMatchObject({
+        kind: 'DESIGN',
+        deliverableId: design.id,
+        taskId: tasks.today,
+        designName: 'Queue design',
+        taskTitle: 'Queue today',
+        timing: 'DUE_TODAY',
+      });
+      expect(later).toMatchObject({ kind: 'TASK', taskId: tasks.later, parentTaskId: null, timing: 'LATER' });
+      // A subtask keeps its parent, so the client can open it under that parent.
+      expect(subtask).toMatchObject({ kind: 'TASK', taskId: tasks.sub, parentTaskId: tasks.later, timing: 'LATER' });
+    });
+
+    it('removes an obligation when it is rejected or its design is approved, and restores it when resubmitted', async () => {
+      const awaiting = async () => (await view(AppRole.OWNER, queue.owner, orgD)).summary.awaitingMyReview;
+      expect(await awaiting()).toBe(6);
+
+      await reviews.rejectTask(AppRole.OWNER, queue.owner, orgD, tasks.over, 'Please revise');
+      expect(await awaiting()).toBe(5);
+
+      await reviews.submitForReview(AppRole.EMPLOYEE, queue.employee, orgD, tasks.over);
+      expect(await awaiting()).toBe(6);
+
+      await designs.approveVersion(AppRole.OWNER, queue.owner, orgD, tasks.today, design.id, design.versionId);
+      const afterDesign = await view(AppRole.OWNER, queue.owner, orgD);
+      expect(afterDesign.summary.designsAwaitingMyReview).toBe(0);
+      expect(afterDesign.summary.awaitingMyReview).toBe(5);
+    });
+
+    it('shows nothing to review once every obligation is decided', async () => {
+      await reviews.approveTask(AppRole.OWNER, queue.owner, orgD, tasks.none);
+      await reviews.approveTask(AppRole.OWNER, queue.owner, orgD, tasks.over);
+      await reviews.approveTask(AppRole.OWNER, queue.owner, orgD, tasks.today);
+      await reviews.approveTask(AppRole.OWNER, queue.owner, orgD, tasks.sub);
+      await reviews.approveTask(AppRole.OWNER, queue.owner, orgD, tasks.later);
+      const cleared = await view(AppRole.OWNER, queue.owner, orgD);
+      expect(cleared.summary.awaitingMyReview).toBe(0);
+      expect(cleared.pendingApprovals).toEqual([]);
+    });
+  });
+
 });

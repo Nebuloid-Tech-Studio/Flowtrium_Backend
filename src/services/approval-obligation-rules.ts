@@ -21,6 +21,8 @@ export interface Obligation {
   taskId: string;
   /** The task's title, or the design's name, for the screens that list it. */
   title?: string;
+  /** The title of the task the obligation belongs to (for a design, the task it is part of). */
+  taskTitle?: string;
   projectId?: string | null;
   /** The parent task of a subtask, or null for a top-level task. */
   parentTaskId?: string | null;
@@ -84,4 +86,23 @@ export function urgencyRank(deadline: string | null, today: string): [number, st
   const timing = timingOf(deadline, today);
   const group = timing === 'OVERDUE' ? 0 : timing === 'DUE_TODAY' ? 1 : timing === 'LATER' ? 2 : 3;
   return [group, deadline ? deadline.slice(0, 10) : '9999-12-31'];
+}
+
+const KIND_ORDER: Record<ObligationKind, number> = { TASK: 0, DESIGN: 1 };
+
+/**
+ * Distinct obligations, most urgent first (urgencyRank). Ties are broken by kind, then by record id, so the same answer
+ * always comes out in the same order. Nothing here creates a deadline: an approval has none of its own.
+ */
+export function orderObligations(obligations: Obligation[], today: string): Obligation[] {
+  return distinctObligations(obligations).sort((a, b) => {
+    const [groupA, dayA] = urgencyRank(a.deadline, today);
+    const [groupB, dayB] = urgencyRank(b.deadline, today);
+    return (
+      groupA - groupB ||
+      dayA.localeCompare(dayB) ||
+      KIND_ORDER[a.kind] - KIND_ORDER[b.kind] ||
+      a.id.localeCompare(b.id)
+    );
+  });
 }

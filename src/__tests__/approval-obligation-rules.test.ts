@@ -3,6 +3,7 @@ import {
   countObligations,
   distinctObligations,
   obligationKey,
+  orderObligations,
   timingOf,
   urgencyRank,
   type Obligation,
@@ -72,5 +73,48 @@ describe('urgency order', () => {
       return ga - gb || da.localeCompare(db);
     });
     expect(sorted).toEqual(['2026-11-20', '2026-11-25', '2026-11-30', '2026-12-05', null]);
+  });
+});
+
+describe('ordering the obligations a viewer sees first', () => {
+  const design = (id: string, taskId: string, deadline: string | null = null): Obligation => ({
+    kind: 'DESIGN',
+    id,
+    taskId,
+    deadline,
+  });
+
+  it('puts overdue first, then due today, then later, then undated', () => {
+    const ordered = orderObligations(
+      [
+        task('undated', null),
+        task('later', '2026-12-05'),
+        task('today', TODAY),
+        task('overdue', '2026-11-20'),
+      ],
+      TODAY,
+    );
+    expect(ordered.map((o) => o.id)).toEqual(['overdue', 'today', 'later', 'undated']);
+  });
+
+  it('keeps a task review and a design approval on the same task as two obligations, in a fixed order', () => {
+    const ordered = orderObligations(
+      [design('d1', 'shared', TODAY), task('shared', TODAY)],
+      TODAY,
+    );
+    expect(ordered.map((o) => obligationKey(o))).toEqual(['TASK:shared', 'DESIGN:d1']);
+  });
+
+  it('breaks ties by record id, the same way every time, whatever the input order', () => {
+    const a = orderObligations([task('b', TODAY), task('a', TODAY), task('c', TODAY)], TODAY);
+    const b = orderObligations([task('c', TODAY), task('b', TODAY), task('a', TODAY)], TODAY);
+    expect(a.map((o) => o.id)).toEqual(['a', 'b', 'c']);
+    expect(b.map((o) => o.id)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('counts a repeated obligation once, and never invents a deadline for an approval', () => {
+    const ordered = orderObligations([task('t1', TODAY), task('t1', TODAY), design('d1', 't1', null)], TODAY);
+    expect(ordered.map((o) => obligationKey(o))).toEqual(['TASK:t1', 'DESIGN:d1']);
+    expect(ordered[1].deadline).toBeNull();
   });
 });
