@@ -31,6 +31,12 @@ import {
 import { addAssigneeToTeam } from './project-member.service';
 import { destroyTasksWithDependents, removeStoredFiles } from './task-deletion.service';
 import { STATUS_REVIEW_BLOCKED, startWorkRefusal } from './task-status-rules';
+import {
+  assertParentCoversSubtasks,
+  assertSubtaskWithinParent,
+  lockProjectForDeadlines,
+  sameDay,
+} from './subtask-deadline-rules';
 import { assertCompletionAllowed, assertStatusChangeAllowed, lockTaskForStatus } from './task-status-guard.service';
 import { tasksNeedingRevision } from './task-revision-state';
 import { lockOpenProject } from './project-lock';
@@ -945,6 +951,17 @@ export async function updateTask(
   const previousAssigneeId = task.assigneeId;
 
   const updated = await sequelize.transaction(async (t: Transaction) => {
+    // A changed due date keeps the subtask and parent invariant. The project is locked first, then the parent, then the
+    // child, the same order every deadline write takes. A subtask must fit under its parent; a parent may not move before
+    // one of its subtasks, and its subtasks are never shortened to fit.
+    if (data.deadline !== undefined && !sameDay(data.deadline, task.deadline)) {
+      await lockProjectForDeadlines(organizationId, task.projectId, t);
+      if (task.parentTaskId) {
+        await assertSubtaskWithinParent(organizationId, task.parentTaskId, data.deadline, t);
+      } else {
+        await assertParentCoversSubtasks(organizationId, task.id, data.deadline, t);
+      }
+    }
     // Status and completion follow the review rules for everyone, the Owner included: review is left only by
     // approving or asking for a revision, and work that needs approval is completed only by approving it.
     const statusRequested = data.statusId !== undefined && data.statusId !== task.statusId;

@@ -34,6 +34,7 @@ import {
 import { STATUS_REVIEW_BLOCKED, startWorkRefusal } from './task-status-rules';
 import { assertCompletionAllowed, assertStatusChangeAllowed, lockTaskForStatus } from './task-status-guard.service';
 import { tasksNeedingRevision } from './task-revision-state';
+import { assertSubtaskWithinParent, lockProjectForDeadlines, sameDay } from './subtask-deadline-rules';
 import { lockOpenProject } from './project-lock';
 import { mayOpenSubtask, onlyOpenSubtasks, subtaskScope } from './task-visibility';
 
@@ -327,6 +328,8 @@ export async function createSubtask(
 
   const created = await sequelize.transaction(async (tx: Transaction) => {
     await lockOpenProject(organizationId, parent.projectId, tx, { newTask: true });
+    // A subtask's due date may not pass its parent's. Checked against the parent as it is locked now.
+    await assertSubtaskWithinParent(organizationId, taskId, data.deadline ?? null, tx);
     let sortOrder = data.sortOrder;
     if (sortOrder === undefined) {
       const max = (await Task.max('sortOrder', {
@@ -493,6 +496,11 @@ export async function updateSubtask(
   const before = snapshotOf(record);
 
   const updated = await sequelize.transaction(async (tx: Transaction) => {
+    // A changed due date may not pass the parent's. The project is locked first, then the parent, then this subtask.
+    if (data.deadline !== undefined && !sameDay(data.deadline, record.deadline)) {
+      await lockProjectForDeadlines(organizationId, record.projectId, tx);
+      await assertSubtaskWithinParent(organizationId, taskId, data.deadline, tx);
+    }
     const updates: Record<string, unknown> = {};
     if (data.title !== undefined) updates.title = data.title;
     if (data.description !== undefined) updates.description = data.description;

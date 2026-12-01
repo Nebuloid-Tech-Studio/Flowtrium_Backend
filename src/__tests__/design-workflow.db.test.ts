@@ -4549,4 +4549,161 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(res.body.data.tasks).toEqual([]);
     });
   });
+  describe('subtask deadlines never pass their parent, and a parent never moves before its subtasks', () => {
+    let deadlineProject = '';
+    const unique = (label: string) => `${label} ${crypto.randomBytes(3).toString('hex')}`;
+    const parentWith = async (deadline: string | null) =>
+      (
+        await M.Task.create({
+          organizationId: orgA,
+          projectId: deadlineProject,
+          title: unique('Deadline parent'),
+          taskType: TaskType.TASK,
+          statusId: statusIds.Assigned,
+          assigneeId: ids.employee,
+          assignedBy: ids.manager,
+          createdBy: ids.manager,
+          priority: 'MEDIUM',
+          progress: 0,
+          deadline,
+        })
+      ).id as string;
+    const deadlineOf = async (id: string) => (await M.Task.findByPk(id))!.deadline as string | null;
+    const childCount = (parentId: string) => M.Task.count({ where: { parentTaskId: parentId } });
+
+    beforeAll(async () => {
+      deadlineProject = await newProject('Deadline project');
+    });
+
+    it('accepts a subtask due before the parent, and on the same day as the parent', async () => {
+      const parent = await parentWith('2026-12-10');
+      const early = await subtasks.createSubtask(...actor('owner'), parent, { title: unique('Early'), deadline: '2026-12-08' });
+      const same = await subtasks.createSubtask(...actor('owner'), parent, { title: unique('Same day'), deadline: '2026-12-10' });
+      expect(await deadlineOf(early.id as string)).toBe('2026-12-08');
+      expect(await deadlineOf(same.id as string)).toBe('2026-12-10');
+    });
+
+    it('refuses a subtask due after the parent, and creates nothing', async () => {
+      const { SUBTASK_AFTER_PARENT } = await import('../services/subtask-deadline-rules');
+      const parent = await parentWith('2026-12-10');
+      await expect(
+        subtasks.createSubtask(...actor('owner'), parent, { title: unique('Late'), deadline: '2026-12-12' }),
+      ).rejects.toThrow(SUBTASK_AFTER_PARENT);
+      expect(await childCount(parent)).toBe(0);
+    });
+
+    it('refuses the same when sent straight to the API, with a 400 and the message', async () => {
+      const { SUBTASK_AFTER_PARENT } = await import('../services/subtask-deadline-rules');
+      const parent = await parentWith('2026-12-10');
+      const res = await api('owner', 'POST', `/api/tasks/${parent}/subtasks`, { title: unique('Bypass'), deadline: '2026-12-12' });
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe(SUBTASK_AFTER_PARENT);
+      expect(await childCount(parent)).toBe(0);
+    });
+
+    it('refuses moving an existing subtask beyond its parent, and leaves its deadline as it was', async () => {
+      const { SUBTASK_AFTER_PARENT } = await import('../services/subtask-deadline-rules');
+      const parent = await parentWith('2026-12-10');
+      const sub = await subtasks.createSubtask(...actor('owner'), parent, { title: unique('Movable'), deadline: '2026-12-08' });
+      await expect(
+        subtasks.updateSubtask(...actor('owner'), parent, sub.id as string, { deadline: '2026-12-12' }),
+      ).rejects.toThrow(SUBTASK_AFTER_PARENT);
+      expect(await deadlineOf(sub.id as string)).toBe('2026-12-08');
+    });
+
+    it('refuses a generic task edit that moves a subtask beyond its parent', async () => {
+      const { SUBTASK_AFTER_PARENT } = await import('../services/subtask-deadline-rules');
+      const parent = await parentWith('2026-12-10');
+      const sub = await subtasks.createSubtask(...actor('owner'), parent, { title: unique('Generic'), deadline: '2026-12-08' });
+      await expect(
+        taskService.updateTask(...actor('owner'), sub.id as string, { deadline: '2026-12-12' }),
+      ).rejects.toThrow(SUBTASK_AFTER_PARENT);
+      expect(await deadlineOf(sub.id as string)).toBe('2026-12-08');
+    });
+
+    it('refuses shortening a parent below an existing subtask, names the conflict, and does not shorten the subtask', async () => {
+      const parent = await parentWith('2026-12-10');
+      const title = unique('Blocking');
+      const sub = await subtasks.createSubtask(...actor('owner'), parent, { title, deadline: '2026-12-09' });
+      await expect(taskService.updateTask(...actor('owner'), parent, { deadline: '2026-12-08' })).rejects.toThrow(
+        `"${title}", which is due 2026-12-09`,
+      );
+      expect(await deadlineOf(parent)).toBe('2026-12-10');
+      expect(await deadlineOf(sub.id as string)).toBe('2026-12-09');
+    });
+
+    it('refuses the same shortening through the API, with a 400', async () => {
+      const parent = await parentWith('2026-12-10');
+      await subtasks.createSubtask(...actor('owner'), parent, { title: unique('Api block'), deadline: '2026-12-10' });
+      const res = await api('owner', 'PATCH', `/api/tasks/${parent}`, { deadline: '2026-12-08' });
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain('cannot be earlier than the subtask');
+      expect(await deadlineOf(parent)).toBe('2026-12-10');
+    });
+
+    it('allows valid parent changes: a later date, and an earlier one that still covers every subtask on its day', async () => {
+      const parent = await parentWith('2026-12-10');
+      await subtasks.createSubtask(...actor('owner'), parent, { title: unique('Covered'), deadline: '2026-12-09' });
+      await taskService.updateTask(...actor('owner'), parent, { deadline: '2026-12-09' });
+      expect(await deadlineOf(parent)).toBe('2026-12-09');
+      await taskService.updateTask(...actor('owner'), parent, { deadline: '2026-12-20' });
+      expect(await deadlineOf(parent)).toBe('2026-12-20');
+    });
+
+    it('allows a subtask with no deadline, and a parent with no deadline', async () => {
+      const parent = await parentWith('2026-12-10');
+      const open = await subtasks.createSubtask(...actor('owner'), parent, { title: unique('No date'), deadline: null });
+      expect(await deadlineOf(open.id as string)).toBeNull();
+      const undated = await parentWith(null);
+      const child = await subtasks.createSubtask(...actor('owner'), undated, { title: unique('Under undated'), deadline: '2026-12-20' });
+      expect(await deadlineOf(child.id as string)).toBe('2026-12-20');
+    });
+
+    it('does not rewrite an older subtask that already breaks the rule, while its other fields still save', async () => {
+      const parent = await parentWith('2026-12-10');
+      const legacy = await M.Task.create({
+        organizationId: orgA, projectId: deadlineProject, title: unique('Legacy'), taskType: TaskType.SUBTASK,
+        parentTaskId: parent, statusId: statusIds.Assigned, assigneeId: ids.employee, assignedBy: ids.employee,
+        createdBy: ids.manager, priority: 'MEDIUM', progress: 0, deadline: '2026-12-15',
+      });
+      const renamed = await subtasks.updateSubtask(...actor('owner'), parent, legacy.id as string, { title: 'Legacy renamed' });
+      expect(renamed).toBeTruthy();
+      expect(await deadlineOf(legacy.id as string)).toBe('2026-12-15');
+    });
+
+    it('keeps the invariant when a parent shortening and a subtask extension race', async () => {
+      const parent = await parentWith('2026-12-10');
+      const sub = await subtasks.createSubtask(...actor('owner'), parent, { title: unique('Race'), deadline: '2026-12-09' });
+      await Promise.allSettled([
+        taskService.updateTask(...actor('owner'), parent, { deadline: '2026-12-08' }),
+        subtasks.updateSubtask(...actor('owner'), parent, sub.id as string, { deadline: '2026-12-12' }),
+      ]);
+      const parentDue = (await deadlineOf(parent)) as string;
+      const subDue = (await deadlineOf(sub.id as string)) as string;
+      expect(subDue <= parentDue).toBe(true);
+    });
+
+    it('refuses a change made by someone outside the organization', async () => {
+      const parent = await parentWith('2026-12-10');
+      const res = await api('otherOwner', 'PATCH', `/api/tasks/${parent}`, { deadline: '2026-12-08' });
+      expect(res.status).not.toBe(200);
+      expect(await deadlineOf(parent)).toBe('2026-12-10');
+    });
+
+    it('lets an employee who has no part in the project not create a task there, and lets the manager create one', async () => {
+      const denied = await api('outsider', 'POST', `/api/projects/${deadlineProject}/tasks`, {
+        title: unique('Outsider task'),
+        deadline: '2026-12-20',
+        priority: 'MEDIUM',
+      });
+      expect(denied.status).toBe(403);
+      const allowed = await api('manager', 'POST', `/api/projects/${deadlineProject}/tasks`, {
+        title: unique('Manager task'),
+        deadline: '2026-12-20',
+        priority: 'MEDIUM',
+      });
+      expect(allowed.status).toBe(201);
+      expect((await M.Task.findByPk(allowed.body.data.id))!.projectId).toBe(deadlineProject);
+    });
+  });
 });

@@ -2,6 +2,7 @@ import { Response, NextFunction } from 'express';
 import { sendError } from './response';
 import { STATUS_RULE_MESSAGES } from '../services/task-status-rules';
 import { FILE_EXPIRED_MESSAGE } from '../services/design-expiry';
+import { SubtaskDeadlineError } from '../services/subtask-deadline-rules';
 
 export interface BlockingDeliverableInfo {
   id: string;
@@ -93,6 +94,10 @@ const BAD_REQUEST = new Set([
 ]);
 
 export function handleTaskServiceError(err: unknown, res: Response, next: NextFunction): void {
+  if (err instanceof SubtaskDeadlineError) {
+    sendError(res, err.message, 400);
+    return;
+  }
   if (err instanceof DeliverableApprovalGateError) {
     res.status(400).json({
       success: false,

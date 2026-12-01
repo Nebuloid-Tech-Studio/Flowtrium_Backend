@@ -3,6 +3,7 @@ import * as taskService from '../services/task.service';
 import { sendSuccess, sendError } from '../utils/response';
 import { AuthRequest } from '../types';
 import { STATUS_RULE_MESSAGES } from '../services/task-status-rules';
+import { SubtaskDeadlineError } from '../services/subtask-deadline-rules';
 
 export async function list(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -136,6 +137,11 @@ export async function update(req: AuthRequest, res: Response, next: NextFunction
     );
     sendSuccess(res, task, 'Task updated successfully');
   } catch (err) {
+    // A deadline that would break the subtask and parent rule is a 400 with its own message.
+    if (err instanceof SubtaskDeadlineError) {
+      sendError(res, err.message, 400);
+      return;
+    }
     if (err instanceof Error && err.message === 'Task not found') {
       sendError(res, err.message, 404);
       return;
