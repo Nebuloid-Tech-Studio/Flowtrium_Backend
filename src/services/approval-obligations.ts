@@ -49,6 +49,11 @@ export interface ReviewObligations {
   byProject: Record<string, number>;
   /** Waiting subtasks per parent task, so that the parent can say so without its subtasks being opened. */
   subtasksWaitingByParent: Record<string, number>;
+  /**
+   * Design approvals waiting per task (the task the design belongs to), with the first such design, so a row can open it.
+   * A design is never listed here for a task that is not under review: decidableDesignIds requires that.
+   */
+  designApprovalsByTask: Record<string, { count: number; deliverableId: string }>;
 }
 
 /**
@@ -165,10 +170,16 @@ export async function reviewObligations(
   const everything = distinctObligations([...taskReviewItems, ...designApprovalItems]);
   const byProject: Record<string, number> = {};
   const subtasksWaitingByParent: Record<string, number> = {};
+  const designApprovalsByTask: Record<string, { count: number; deliverableId: string }> = {};
   for (const item of everything) {
     if (item.projectId) byProject[item.projectId] = (byProject[item.projectId] ?? 0) + 1;
     if (item.kind === 'TASK' && item.parentTaskId) {
       subtasksWaitingByParent[item.parentTaskId] = (subtasksWaitingByParent[item.parentTaskId] ?? 0) + 1;
+    }
+    if (item.kind === 'DESIGN') {
+      const entry = designApprovalsByTask[item.taskId];
+      if (entry) entry.count += 1;
+      else designApprovalsByTask[item.taskId] = { count: 1, deliverableId: item.id };
     }
   }
 
@@ -181,6 +192,7 @@ export async function reviewObligations(
     designApprovalItems,
     byProject,
     subtasksWaitingByParent,
+    designApprovalsByTask,
   };
 }
 

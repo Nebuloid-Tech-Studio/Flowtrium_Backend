@@ -31,7 +31,7 @@ import {
   getCompletedStatus,
   resolveTaskStatus,
 } from './task-activity.service';
-import { STATUS_REVIEW_BLOCKED } from './task-status-rules';
+import { STATUS_REVIEW_BLOCKED, startWorkRefusal } from './task-status-rules';
 import { assertCompletionAllowed, assertStatusChangeAllowed, lockTaskForStatus } from './task-status-guard.service';
 import { tasksNeedingRevision } from './task-revision-state';
 import { lockOpenProject } from './project-lock';
@@ -542,7 +542,19 @@ export async function updateSubtask(
         if (!staleForm) target = data.statusId;
       }
       if (target !== undefined) {
+        // The review and completion rules speak first, so their messages stay the same. Then beginning work belongs to
+        // the subtask's own assignee, not to whoever may manage the parent task.
         await assertStatusChangeAllowed(organizationId, locked, target, tx);
+        const targetStatus = await TaskStatus.findOne({ where: { id: target, organizationId }, transaction: tx });
+        if (
+          startWorkRefusal({
+            isAssignee: record.assigneeId === userId,
+            currentName: current?.name,
+            targetName: targetStatus?.name ?? '',
+          })
+        ) {
+          throw new Error('Forbidden');
+        }
         updates.statusId = target;
       }
       if (finishing) {

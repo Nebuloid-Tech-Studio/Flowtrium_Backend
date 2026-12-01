@@ -4340,4 +4340,193 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     });
   });
 
+  describe('starting work, and what each row shows for approvals', () => {
+    const SW = 'SWFX';
+    const made: Record<string, string> = {};
+    let inProgress = '';
+
+    const rowFor = async (who: Who, title: string) => {
+      const res = await api(who, 'GET', `/api/tasks?type=ALL&search=${encodeURIComponent(title)}`);
+      expect(res.status).toBe(200);
+      return (res.body.data.tasks as any[]).find((t) => t.title === title);
+    };
+    const taskRow = (title: string, fields: Record<string, unknown>) =>
+      M.Task.create({
+        organizationId: orgA,
+        projectId: startProject,
+        title,
+        taskType: TaskType.TASK,
+        statusId: statusIds.Assigned,
+        assigneeId: ids.employee,
+        assignedBy: ids.manager,
+        createdBy: ids.manager,
+        priority: 'MEDIUM',
+        progress: 0,
+        ...fields,
+      });
+    let startProject = '';
+
+    beforeAll(async () => {
+      inProgress = statusIds['In Progress'];
+      startProject = await newProject('Start work project');
+      const assigned = await taskRow(`${SW} assigned`, {});
+      made.assigned = assigned.id;
+      made.toStart = (await taskRow(`${SW} to start`, {})).id;
+      made.ownByManager = (await taskRow(`${SW} manager own`, { assigneeId: ids.manager, assignedBy: ids.owner })).id;
+      made.unassigned = (
+        await taskRow(`${SW} unassigned`, { assigneeId: null, assignedBy: null, statusId: statusIds.Pending })
+      ).id;
+      made.parent = (await taskRow(`${SW} parent`, {})).id;
+      made.subMine = (
+        await M.Task.create({
+          organizationId: orgA, projectId: startProject, title: `${SW} sub mine`, taskType: TaskType.SUBTASK,
+          parentTaskId: made.parent, statusId: statusIds.Assigned, assigneeId: ids.employee, assignedBy: ids.employee,
+          createdBy: ids.manager, priority: 'MEDIUM', progress: 0,
+        })
+      ).id;
+      made.subOther = (
+        await M.Task.create({
+          organizationId: orgA, projectId: startProject, title: `${SW} sub other`, taskType: TaskType.SUBTASK,
+          parentTaskId: made.parent, statusId: statusIds.Assigned, assigneeId: ids.colleague, assignedBy: ids.employee,
+          createdBy: ids.manager, priority: 'MEDIUM', progress: 0,
+        })
+      ).id;
+      made.review = (await taskRow(`${SW} review`, {})).id;
+      made.parentReview = (await taskRow(`${SW} parent review`, {})).id;
+      made.subReview = (
+        await M.Task.create({
+          organizationId: orgA, projectId: startProject, title: `${SW} sub review`, taskType: TaskType.SUBTASK,
+          parentTaskId: made.parentReview, statusId: statusIds.Assigned, assigneeId: ids.employee,
+          assignedBy: ids.employee, createdBy: ids.manager, priority: 'MEDIUM', progress: 0,
+        })
+      ).id;
+      made.design = (await taskRow(`${SW} design`, {})).id;
+    });
+
+    it('refuses the Owner and the Manager starting a task assigned to someone else, and changes nothing', async () => {
+      const owner = await api('owner', 'PATCH', `/api/tasks/${made.assigned}`, { statusId: inProgress });
+      expect(owner.status).toBe(403);
+      const manager = await api('manager', 'PATCH', `/api/tasks/${made.assigned}`, { statusId: inProgress });
+      expect(manager.status).toBe(403);
+      expect(await statusOf(made.assigned)).toBe(statusIds.Assigned);
+    });
+
+    it('lets the actual assignee start their own task', async () => {
+      const res = await api('employee', 'PATCH', `/api/tasks/${made.toStart}`, { statusId: inProgress });
+      expect(res.status).toBe(200);
+      expect(await statusOf(made.toStart)).toBe(inProgress);
+    });
+
+    it('lets a Manager who is personally assigned start their own work', async () => {
+      const res = await api('manager', 'PATCH', `/api/tasks/${made.ownByManager}`, { statusId: inProgress });
+      expect(res.status).toBe(200);
+    });
+
+    it('lets nobody start unassigned work', async () => {
+      expect((await api('owner', 'PATCH', `/api/tasks/${made.unassigned}`, { statusId: inProgress })).status).toBe(403);
+      expect((await api('employee', 'PATCH', `/api/tasks/${made.unassigned}`, { statusId: inProgress })).status).toBe(403);
+      expect(await statusOf(made.unassigned)).toBe(statusIds.Pending);
+    });
+
+    it('refuses a parent assignee starting a subtask that belongs to someone else, but lets the subtask assignee start it', async () => {
+      await expect(
+        subtasks.updateSubtask(...actor('employee'), made.parent, made.subOther, { statusId: inProgress }),
+      ).rejects.toThrow('Forbidden');
+      await expect(
+        subtasks.updateSubtask(...actor('owner'), made.parent, made.subMine, { statusId: inProgress }),
+      ).rejects.toThrow('Forbidden');
+      expect(await statusOf(made.subOther)).toBe(statusIds.Assigned);
+      expect(await statusOf(made.subMine)).toBe(statusIds.Assigned);
+      await subtasks.updateSubtask(...actor('employee'), made.parent, made.subMine, { statusId: inProgress });
+      expect(await statusOf(made.subMine)).toBe(inProgress);
+    });
+
+    it('offers Start work to the assignee only, from the server, on work waiting to start', async () => {
+      const startable = async (who: Who, taskId: string) =>
+        (await reviews.getTaskReviewPage(...actor(who), taskId)).permissions.canStartWork;
+      expect(await startable('employee', made.assigned)).toBe(true);
+      expect(await startable('owner', made.assigned)).toBe(false);
+      expect(await startable('manager', made.assigned)).toBe(false);
+      expect(await startable('manager', made.ownByManager)).toBe(true);
+      expect(await startable('employee', made.toStart)).toBe(false);
+      expect(await startable('employee', made.unassigned)).toBe(false);
+    });
+
+    it('marks no approval on work that has not been submitted, in any status, for anyone', async () => {
+      const cases: Array<[Who, string]> = [
+        ['owner', `${SW} assigned`],
+        ['owner', `${SW} to start`],
+        ['owner', `${SW} unassigned`],
+        ['manager', `${SW} assigned`],
+        ['employee', `${SW} assigned`],
+        ['employee', `${SW} to start`],
+      ];
+      for (const [who, title] of cases) {
+        const row = await rowFor(who, title);
+        expect(row).toBeDefined();
+        expect(row.canDecideReview).toBe(false);
+        expect(row.reviewTiming).toBeNull();
+        expect(row.designApproval).toBeNull();
+      }
+      expect(await statusOf(made.toStart)).toBe(inProgress);
+    });
+
+    it('marks a submitted task only for the viewer who may decide it, and clears the mark on send-back, resubmission and approval', async () => {
+      await submit('employee', made.review);
+      expect((await rowFor('owner', `${SW} review`)).canDecideReview).toBe(true);
+      expect((await rowFor('employee', `${SW} review`)).canDecideReview).toBe(false); // their own work
+
+      await reviews.rejectTask(...actor('owner'), made.review, 'Please revise');
+      expect((await rowFor('owner', `${SW} review`)).canDecideReview).toBe(false);
+
+      await submit('employee', made.review);
+      expect((await rowFor('owner', `${SW} review`)).canDecideReview).toBe(true);
+
+      await reviews.approveTask(...actor('owner'), made.review);
+      expect((await rowFor('owner', `${SW} review`)).canDecideReview).toBe(false);
+    });
+
+    it('shows the parent its waiting subtask, not an approval of its own, and marks the subtask itself', async () => {
+      await submit('employee', made.subReview);
+      const parent = await rowFor('owner', `${SW} parent review`);
+      expect(parent.canDecideReview).toBe(false);
+      expect(parent.subtasksAwaitingReview).toBe(1);
+      const sub = await rowFor('owner', `${SW} sub review`);
+      expect(sub.canDecideReview).toBe(true);
+    });
+
+    it('marks a design approval on its own, separately from the task review', async () => {
+      await submit('employee', made.design);
+      const deliverable = await M.Deliverable.create({
+        organizationId: orgA,
+        taskId: made.design,
+        name: 'SWFX design',
+        requiresApproval: true,
+        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
+        latestVersionNumber: 1,
+        createdBy: ids.employee,
+      });
+      await M.Version.create({
+        organizationId: orgA,
+        deliverableId: deliverable.id,
+        versionNumber: 1,
+        deliveryType: 'DESIGN',
+        originalName: 'swfx.png',
+        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL,
+        uploadedBy: ids.employee,
+        submittedBy: ids.employee,
+        submittedAt: new Date(),
+      });
+      (await import('../services/approval-obligations')).invalidateReviewObligations(orgA);
+      const row = await rowFor('owner', `${SW} design`);
+      expect(row.canDecideReview).toBe(true);
+      expect(row.designApproval).toEqual({ count: 1, deliverableId: deliverable.id });
+    });
+
+    it('shows another organization none of these rows', async () => {
+      const res = await api('otherOwner', 'GET', `/api/tasks?type=ALL&search=${SW}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.tasks).toEqual([]);
+    });
+  });
 });

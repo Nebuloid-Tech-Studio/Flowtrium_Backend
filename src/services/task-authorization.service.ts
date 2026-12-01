@@ -7,7 +7,7 @@ import { User } from '../models/user.model';
 import { Role as RoleModel } from '../models/role.model';
 import { Role as RoleEnum } from '../types';
 import { completedStatusIds, projectStateFrom, projectStateOf } from './project-state';
-import { PROJECT_ARCHIVED_LOCKED, PROJECT_COMPLETED_LOCKED } from './task-status-rules';
+import { PROJECT_ARCHIVED_LOCKED, PROJECT_COMPLETED_LOCKED, canOfferStartWork } from './task-status-rules';
 import {
   coManagedProjectIds,
   coManagerPermissionsFor,
@@ -76,6 +76,8 @@ export interface TaskPermissions {
   canUpload: boolean;
   canManageMembers: boolean;
   canChangeStatus: boolean;
+  /** May begin the work: only the assignee, on work waiting to start. Drives the Start work button; the server enforces it on every write. */
+  canStartWork: boolean;
   canUpdateProgress: boolean;
   /** May split the task into subtasks: whoever manages the task, or the person it is assigned to. */
   canAddSubtasks: boolean;
@@ -415,7 +417,14 @@ export class TaskAuthorizationService {
     return this.canManageSubtasks(ctx) || ctx.isAssignee || ctx.projectRole === ProjectMemberRole.MEMBER;
   }
 
-  public getPermissions(ctx: TaskAccessContext): TaskPermissions {
+  /**
+   * The rights of this person on this task. `status` is the task's own persisted status; without it the start-work right
+   * is not offered (list rows do not offer Start work).
+   */
+  public getPermissions(
+    ctx: TaskAccessContext,
+    status?: { name: string; isCompleted: boolean } | null,
+  ): TaskPermissions {
     return {
       canEdit: this.canEditTask(ctx),
       canDelete: this.canDeleteTask(ctx),
@@ -424,6 +433,15 @@ export class TaskAuthorizationService {
       canUpload: this.canUpload(ctx),
       canManageMembers: this.canManageMembers(ctx),
       canChangeStatus: this.canChangeStatus(ctx),
+      canStartWork: status
+        ? canOfferStartWork({
+            isAssignee: ctx.isAssignee,
+            currentName: status.name,
+            currentCompleted: status.isCompleted,
+            projectCompleted: !!ctx.projectCompleted,
+            projectArchived: !!ctx.projectArchived,
+          })
+        : false,
       canUpdateProgress: this.canUpdateProgress(ctx),
       canAddSubtasks: this.canAddSubtasks(ctx),
     };

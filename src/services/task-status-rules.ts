@@ -65,3 +65,39 @@ export function statusChangeRefusal(
   }
   return facts.targetCompleted ? completionRefusal(facts) : null;
 }
+
+/** Refused when someone other than the assignee tries to start the work. Management rights never start it. */
+export const START_WORK_NOT_ASSIGNEE = 'Only the person this work is assigned to can start it.';
+
+/** Statuses from which the assignee may start, or resume, work. */
+const STARTABLE_STATUS_NAMES = ['pending', 'assigned', 'revision required'];
+
+/** Whether a status change begins work: it moves the item into In Progress from a status that is not In Progress. */
+export function isStartingWork(currentName: string | null | undefined, targetName: string): boolean {
+  return nameOf(targetName) === 'in progress' && nameOf(currentName ?? '') !== 'in progress';
+}
+
+/**
+ * Who may begin work: only the assignee. Owners, Managers, co-managers, project members and the assigner do not start
+ * somebody else's work, though they keep every other right their role gives them.
+ */
+export function startWorkRefusal(facts: {
+  isAssignee: boolean;
+  currentName: string | null | undefined;
+  targetName: string;
+}): string | null {
+  if (!isStartingWork(facts.currentName, facts.targetName)) return null;
+  return facts.isAssignee ? null : START_WORK_NOT_ASSIGNEE;
+}
+
+/** Whether the Start work button may be offered: the assignee, on work that is waiting to start, in an open project. */
+export function canOfferStartWork(facts: {
+  isAssignee: boolean;
+  currentName: string;
+  currentCompleted: boolean;
+  projectCompleted: boolean;
+  projectArchived?: boolean;
+}): boolean {
+  if (!facts.isAssignee || facts.currentCompleted || facts.projectCompleted || facts.projectArchived) return false;
+  return STARTABLE_STATUS_NAMES.includes(nameOf(facts.currentName));
+}

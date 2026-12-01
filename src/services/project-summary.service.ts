@@ -40,30 +40,21 @@ async function organizationToday(organizationId: string): Promise<string> {
   }
 }
 
+/**
+ * Task reviews this viewer may decide now, in the listed projects: the same obligations the sidebar and the Approvals page
+ * count (approval-obligations), not every task that is merely under review.
+ */
 async function countPendingApprovals(
+  role: RoleEnum,
+  userId: number,
   organizationId: string,
   projectIds: string[],
-  staffUserId: number | null,
 ): Promise<number> {
   if (projectIds.length === 0) return 0;
-  // The same rule as opening a task: project members see top-level tasks; a subtask needs a part in it.
-  const visible =
-    staffUserId === null
-      ? 'TRUE'
-      : `(t."assigneeId" = :staffUserId OR t."assignedBy" = :staffUserId
-          OR EXISTS (SELECT 1 FROM "task_members" tm WHERE tm."taskId" = t."id" AND tm."userId" = :staffUserId)
-          OR (t."parentTaskId" IS NULL AND EXISTS (
-                SELECT 1 FROM "project_members" pm
-                 WHERE pm."projectId" = t."projectId" AND pm."userId" = :staffUserId)))`;
-
-  const rows = await sequelize.query<{ total: number }>(
-    `SELECT COUNT(*)::int AS "total" FROM "tasks" t
-       JOIN "task_statuses" s ON s."id" = t."statusId"
-      WHERE t."organizationId" = :organizationId AND t."projectId" IN (:projectIds)
-        AND lower(s."name") = 'under review' AND s."isCompleted" = false AND ${visible}`,
-    { replacements: { organizationId, projectIds, staffUserId }, type: QueryTypes.SELECT },
-  );
-  return rows[0]?.total ?? 0;
+  const { cachedReviewObligations } = await import('./approval-obligations');
+  const review = await cachedReviewObligations(role, userId, organizationId);
+  const listed = new Set(projectIds);
+  return review.taskReviewItems.filter((item) => !!item.projectId && listed.has(item.projectId)).length;
 }
 
 /**
@@ -98,12 +89,11 @@ export async function projectSummary(
         );
 
   const openIds = rows.filter((p) => lifecycleOf(p) === 'ongoing').map((p) => p.id);
-  const isStaff = role !== RoleEnum.OWNER && role !== RoleEnum.MANAGER;
 
   return {
     ...summarizeProjects(rows, await organizationToday(organizationId)),
     tabs: lifecycleCounts(rows),
-    pendingApprovals: await countPendingApprovals(organizationId, openIds, isStaff ? userId : null),
+    pendingApprovals: await countPendingApprovals(role, userId, organizationId, openIds),
     designsAwaitingMyReview: (
       await (await import('./approvals.service')).designsAwaitingReview(role, userId, organizationId)
     ).total,

@@ -30,7 +30,7 @@ import {
 } from './task-notifications.service';
 import { addAssigneeToTeam } from './project-member.service';
 import { destroyTasksWithDependents, removeStoredFiles } from './task-deletion.service';
-import { STATUS_REVIEW_BLOCKED } from './task-status-rules';
+import { STATUS_REVIEW_BLOCKED, startWorkRefusal } from './task-status-rules';
 import { assertCompletionAllowed, assertStatusChangeAllowed, lockTaskForStatus } from './task-status-guard.service';
 import { tasksNeedingRevision } from './task-revision-state';
 import { lockOpenProject } from './project-lock';
@@ -278,7 +278,13 @@ export async function getTasksByProject(
   const decidable = underReview.length
     ? await (await import('./approval-eligibility')).decidableTaskReviews(userRole, userId, organizationId, underReview)
     : new Set<string>();
-  const listed = tasks.map((task) => ({ ...task, canDecideReview: decidable.has(task.id) }));
+  const { cachedReviewObligations } = await import('./approval-obligations');
+  const review = await cachedReviewObligations(userRole, userId, organizationId);
+  const listed = tasks.map((task) => ({
+    ...task,
+    canDecideReview: decidable.has(task.id),
+    designApproval: review.designApprovalsByTask[task.id] ?? null,
+  }));
 
   return {
     tasks: scope ? await withOpenSubtaskCounts(organizationId, listed, scope) : listed,
@@ -713,9 +719,13 @@ export async function getGlobalTasks(
   const { cachedReviewObligations } = await import('./approval-obligations');
   const { timingOf } = await import('./approval-obligation-rules');
   const review = await cachedReviewObligations(userRole, userId, organizationId);
-  // Whether a row can be decided is checked now for the rows on this page, not read from the cache.
+  // Whether a row can be decided is checked now for the rows on this page, not read from the cache. Only work that is
+  // under review can be decided: the viewer's authority alone never marks a task (an Assigned task awaits no one).
   const { decidableTaskReviews } = await import('./approval-eligibility');
-  const reviewable = await decidableTaskReviews(userRole, userId, organizationId, rows);
+  const underReview = rows.filter(
+    (row) => String((row.toJSON() as any).taskStatus?.name ?? '').trim().toLowerCase() === 'under review',
+  );
+  const reviewable = await decidableTaskReviews(userRole, userId, organizationId, underReview);
   const tasks = rows.map((task) => ({
     ...mapTaskListItem(task, permissionsByTask.get(task.id)!),
     needsRevision: revisions.has(task.id),
@@ -725,6 +735,8 @@ export async function getGlobalTasks(
     // The task's deadline against the organization's today: overdue, due today, later or none. Approvals have no deadline.
     reviewTiming: reviewable.has(task.id) ? timingOf(task.deadline, review.today) : null,
     subtasksAwaitingReview: review.subtasksWaitingByParent[task.id] ?? 0,
+    // A design this viewer must decide on this task, when there is one; the row opens that design, not the task review.
+    designApproval: review.designApprovalsByTask[task.id] ?? null,
   }));
 
   let listed: Array<Record<string, unknown>> = tasks;
@@ -944,7 +956,19 @@ export async function updateTask(
         throw new Error('The task changed while you were deciding. Reload and try again.');
       }
       if (statusRequested) {
+        // The review and completion rules speak first, so their messages stay the same; then beginning work is the assignee's act.
         await assertStatusChangeAllowed(organizationId, locked, data.statusId as string, t);
+        const currentStatus = await TaskStatus.findOne({ where: { id: task.statusId, organizationId }, transaction: t });
+        const requested = await TaskStatus.findOne({ where: { id: data.statusId as string, organizationId }, transaction: t });
+        if (
+          startWorkRefusal({
+            isAssignee: ctx.isAssignee,
+            currentName: currentStatus?.name,
+            targetName: requested?.name ?? '',
+          })
+        ) {
+          throw new Error('Forbidden');
+        }
       }
       if (finishing) {
         await assertCompletionAllowed(organizationId, locked, t);

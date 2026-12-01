@@ -314,10 +314,11 @@ export function computeApproval(
   ctx: TaskAccessContext,
 ): ApprovalInfo {
   const stages = buildApprovalStages(workflow);
-  const phase = reviewPhaseOf(logs);
   const completed = isTaskCompleted(task);
   const pendingStage = computePendingStage(logs, stages);
-  const inReview = !completed && (phase === 'in_review' || isUnderReviewStatus(task));
+  // The persisted status decides whether the task is under review. The review log says how a review began, not whether
+  // it is still open: a task moved back to work by any other route must not keep its Review button.
+  const inReview = !completed && isUnderReviewStatus(task);
 
   let canApprove = false;
   let canReject = false;
@@ -349,9 +350,10 @@ export function computeApproval(
 export function buildReviewPagePermissions(
   ctx: TaskAccessContext,
   approval: ApprovalInfo,
+  status: { name: string; isCompleted: boolean } | null,
 ): TaskReviewPermissions {
   return {
-    ...taskAuthorization.getPermissions(ctx),
+    ...taskAuthorization.getPermissions(ctx, status),
     canSubmitReview: taskAuthorization.canSubmitReview(ctx),
     canApprove: approval.canApprove,
     canReject: approval.canReject,
@@ -512,7 +514,7 @@ export async function getTaskReviewPage(
     needsRevision: isRevisionState(t.taskStatus?.name, lastTransition ?? null),
     summary,
     permissions: {
-      ...buildReviewPagePermissions(ctx, approval),
+      ...buildReviewPagePermissions(ctx, approval, t.taskStatus ? { name: t.taskStatus.name, isCompleted: t.taskStatus.isCompleted === true } : null),
       // Only on subtasks: the parent's assignee, the project manager and the Owner may integrate.
       canIntegrate: t.parentTaskId
         ? await canIntegrateSubtask(userRole, userId, organizationId, taskId)
