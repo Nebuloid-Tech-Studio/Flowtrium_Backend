@@ -1,0 +1,120 @@
+      ✓ offers Review to a co-manager who may approve (129 ms)
+      ✓ offers Review to the employee doing the work (82 ms)
+      ✓ lists only what is theirs to approve or to follow (45 ms)
+      ✓ offers nothing to someone whose Edit Approvals permission was reduced (34 ms)
+      ✓ needs both View Approvals and View Tasks (57 ms)
+      ✓ refuses filters it does not know (32 ms)
+      ✓ shows another organization none of it: records, counts or project choices (12 ms)
+      ✓ gives each card the number its list holds, for every viewer (840 ms)
+      ✓ calls the last seven calendar days in the organization timezone recent (40 ms)
+      ✓ combines search, project, status and submission dates, in the organization timezone (73 ms)
+      ✓ reaches every one of more than a hundred records, once, in a stable order (1926 ms)
+      ✓ keeps a hidden subtask out of records, search and project choices, and never names its parent (91 ms)
+      ✓ counts assigned work and past submissions as mine, and names the submitter rather than the uploader (90 ms)
+      ✓ keeps closed projects in the history and lets nothing be decided in them (203 ms)
+      ✓ refuses to save a decision in a project archived while it was being made (5 ms)
+      ✓ follows a design out of review, through resubmission and past a newer private draft (421 ms)
+      ✓ gives every timezone name the same answers, and each card the number its filter lists (669 ms)
+      ✓ tells the project page which task reviews wait on each viewer (190 ms)
+    review obligations: what each person must decide now
+      ✓ gives the Owner every review and design they may decide, and no one else the Owner-assigned one (70 ms)
+      ✓ gives a co-manager with approval rights what the manager gets, and only that (25 ms)
+      ✓ gives nothing to an assignee, a submitter or someone with no review to make (65 ms)
+      ✓ shows another organization none of these records (13 ms)
+      ✓ follows review decisions, resubmission and approval; reading does not clear an obligation (367 ms)
+      ✓ lets nobody decide when their Edit Approvals permission is restricted (23 ms)
+      ✓ marks and filters the global task list by the same obligations, and flags a parent with its waiting subtasks (217 ms)
+      ✓ keeps the parent of a waiting subtask in the Needs my review view, with the count beside it (58 ms)
+      ✓ serves a cached answer that a review decision clears at once (181 ms)
+      ✓ pages the task reviews most urgent first, with no page missing a review (946 ms)
+      ✓ is served on the approvals route, with the same total (68 ms)
+    review obligations beyond one page, subtasks, and the cache
+      ✓ counts and pages every review beyond the first hundred, with the same answer everywhere (310 ms)
+      ✓ answers the same obligation the same way for the list, the count and the decision rule (35 ms)
+      ✓ lets a subtask go to review, show on its parent, be approved, and come back after a return (539 ms)
+      ✓ serves a count a stale store still holds until a write goes through the API, and then clears it (88 ms)
+      ✓ refuses a decision by permission even while a stale count still lists it (127 ms)
+    the dashboard approval queue: the sidebar's answer, navigation, order and lifecycle
+      ✓ shows the owner and the manager the same numbers the sidebar shows (287 ms)
+      ✓ gives an employee who is only assigned work nothing to decide, and keeps the queue inside its organization (78 ms)
+      ✓ lists the most urgent items first, subtasks and designs included, and says where each one opens (21 ms)
+      ✓ removes an obligation when it is rejected or its design is approved, and restores it when resubmitted (157 ms)
+      ✓ shows nothing to review once every obligation is decided (191 ms)
+    starting work, and what each row shows for approvals
+      ✓ refuses the Owner and the Manager starting a task assigned to someone else, and changes nothing (49 ms)
+      ✓ lets the actual assignee start their own task (34 ms)
+      ✓ lets a Manager who is personally assigned start their own work (35 ms)
+      ✓ lets nobody start unassigned work (43 ms)
+      ✓ refuses a parent assignee starting a subtask that belongs to someone else, but lets the subtask assignee start it (47 ms)
+      ✓ offers Start work to the assignee only, from the server, on work waiting to start (125 ms)
+      ✓ marks no approval on work that has not been submitted, in any status, for anyone (205 ms)
+      ✓ marks a submitted task only for the viewer who may decide it, and clears the mark on send-back, resubmission and approval (439 ms)
+      ✓ shows the parent its waiting subtask, not an approval of its own, and marks the subtask itself (121 ms)
+      ✓ marks a design approval on its own, separately from the task review (94 ms)
+      ✓ shows another organization none of these rows (14 ms)
+    subtask deadlines never pass their parent, and a parent never moves before its subtasks
+      ✓ accepts a subtask due before the parent, and on the same day as the parent (28 ms)
+      ✓ refuses a subtask due after the parent, and creates nothing (11 ms)
+      ✓ refuses the same when sent straight to the API, with a 400 and the message (20 ms)
+      ✓ refuses moving an existing subtask beyond its parent, and leaves its deadline as it was (22 ms)
+      ✓ refuses a generic task edit that moves a subtask beyond its parent (21 ms)
+      ✓ refuses shortening a parent below an existing subtask, names the conflict, and does not shorten the subtask (23 ms)
+      ✓ refuses the same shortening through the API, with a 400 (33 ms)
+      ✓ allows valid parent changes: a later date, and an earlier one that still covers every subtask on its day (46 ms)
+      ✓ allows a subtask with no deadline, and a parent with no deadline (38 ms)
+      ✓ does not rewrite an older subtask that already breaks the rule, while its other fields still save (12 ms)
+      ✓ keeps the invariant when a parent shortening and a subtask extension race (26 ms)
+      ✓ refuses a change made by someone outside the organization (12 ms)
+      ✓ lets an employee who has no part in the project not create a task there, and lets the manager create one (36 ms)
+    changing an approved design, and revision subtasks for rejected designs
+      ✓ reopens an approved design for changes: the new decision is stored, the task goes back, and the earlier approval is kept in the log (164 ms)
+      ✓ reopens an approved design for review again, so it returns to the reviewer queue, and an approval then clears it again (244 ms)
+      ✓ moves an approved design to rejected, with the reason kept on the version (128 ms)
+      ✓ requires a reason, through the API and the service (121 ms)
+      ✓ refuses a stale reopen, and a reopen by the assignee (209 ms)
+      ✓ a completed task: refused without confirmation, refused to a Manager even when confirmed, and reopened with the design by the Owner (199 ms)
+      ✓ is atomic: when the design change fails after the task was reopened, the task stays completed and the design stays approved (161 ms)
+      ✓ refuses a completed project with "reopen the project first", and an archived project with "restore the project first" (235 ms)
+      ✓ refuses to change a design version that a newer version replaced (239 ms)
+      ✓ lets only one of two simultaneous reopens of the same decision succeed (121 ms)
+      ✓ reopens nothing for another organization (108 ms)
+      ✕ creates a revision subtask for a rejected design: linked, carrying the feedback, assigned with a notice (764 ms)
+      ✓ allows several revision subtasks for one design version, one per request (310 ms)
+      ✓ a retry with the same key creates nothing new, and concurrent requests with one key create one subtask (190 ms)
+      ✓ refuses a request without a valid key, and a revision for an approved design, and one from someone without decision rights (235 ms)
+      ✓ applies the subtask deadline rule to a revision subtask (127 ms)
+      ✓ a revised design is resubmitted and approved again through the existing flow (181 ms)
+      ✓ tells each viewer which decision actions they may use, from the server, and includes a completed task rule (432 ms)
+      ✓ only the task assignee may ask for a revision: the Owner, a Manager and an unrelated employee are refused, even with a valid key (135 ms)
+      ✓ an Owner assigned to their own task may ask for a revision of its design (128 ms)
+      ✓ reassignment moves the right: the former assignee is refused, even when retrying the same key; the new assignee may create (207 ms)
+      ✓ a revision request from another organization is refused and creates nothing (118 ms)
+      ✓ a design on a subtask is answered by the subtask assignee, not by the parent task assignee (145 ms)
+      ✓ task-level Approve and Request Revision are offered only when every required design is approved (180 ms)
+      ✓ a rejected design is reported as needing revision, not as awaiting review (142 ms)
+      ✓ an ordinary employee assignee (no permission override) creates a revision over HTTP and assigns it to an eligible colleague (768 ms)
+      ✓ a Super Admin who is not the task assignee cannot create a revision subtask, and creates nothing (114 ms)
+      ✓ an optional design that is not approved does not block task-level approval (172 ms)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › changing an approved design, and revision subtasks for rejected designs › creates a revision subtask for a rejected design: linked, carrying the feedback, assigned with a notice
+
+    expect(received).not.toHaveLength(expected)
+
+    Expected length: not 0
+    Received array:      []
+
+      4931 |       expect(sub!.assigneeId).toBe(ids.employee);
+      4932 |       await settle();
+    > 4933 |       expect(await noticesFor(subId, 'TASK_ASSIGNED')).not.toHaveLength(0);
+           |                                                            ^
+      4934 |       const listed = await api('manager', 'GET', revisionUrl(taskId, d));
+      4935 |       expect(listed.body.data.map((r: { subtaskId: string }) => r.subtaskId)).toEqual([subId]);
+      4936 |       expect(await designStatus(d.id)).toBe(DeliverableApprovalState.REJECTED);
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:4933:60)
+
+Test Suites: 1 failed, 1 total
+Tests:       1 failed, 222 passed, 223 total
+Snapshots:   0 total
+Time:        98.076 s
+Ran all test suites matching src/__tests__/design-workflow.db.test.ts.
