@@ -4740,7 +4740,8 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(await designStatus(d.id)).toBe(DeliverableApprovalState.CHANGES_REQUESTED);
       expect((await versionRow(d.versionId))!.approvalStatus).toBe(DeliverableApprovalState.CHANGES_REQUESTED);
       expect(await statusOf(taskId)).toBe(statusIds.Assigned);
-      const logs = await M.TaskActivityLog.findAll({ where: { taskId } });
+      const { TaskActivityLog } = await import('../models/task-activity-log.model');
+      const logs: TaskActivityLog[] = await TaskActivityLog.findAll({ where: { taskId } });
       expect(
         logs.some((l) => l.details !== null && 'reopened' in l.details && l.details.reopened === true && 'previousStatus' in l.details && l.details.previousStatus === 'APPROVED'),
       ).toBe(true);
@@ -4901,8 +4902,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         });
       const results = await Promise.allSettled([attempt('CHANGES_REQUESTED'), attempt('REJECTED')]);
       expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-      const failed = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
-      expect([REOPEN_STALE, REOPEN_NOT_APPROVED]).toContain(failed.reason.message);
+      const failures: string[] = results.flatMap((r) => (r.status === 'rejected' && r.reason instanceof Error ? [r.reason.message] : []));
+      expect(failures).toHaveLength(1);
+      expect([REOPEN_STALE, REOPEN_NOT_APPROVED]).toContain(failures[0]);
     });
 
     it('reopens nothing for another organization', async () => {
@@ -4962,7 +4964,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         });
       const results = await Promise.allSettled([make(), make()]);
       expect(results.every((r) => r.status === 'fulfilled')).toBe(true);
-      const createdFlags = results.map((r) => (r as PromiseFulfilledResult<{ created: boolean }>).value.created);
+      const createdFlags: boolean[] = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value.created] : []));
       expect(createdFlags.filter(Boolean)).toHaveLength(1);
       expect(await childrenOf(taskId)).toBe(before + 1);
     });
@@ -5005,9 +5007,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       const asEmployee: VersionView[] = await designs.listVersions(...actor('employee'), approved.taskId, approved.d.id);
       expect(asEmployee[0].canChangeDecision).toBe(false);
       // The design list carries the same flags on its latest version, so Task Details can show the actions.
-      const listed = (await list('manager', approved.taskId)) as Array<{ id: string; latestVersion: { canChangeDecision?: boolean } | null }>;
+      const listed: Array<{ id: string; latestVersion: { canChangeDecision?: boolean } | null }> = await list('manager', approved.taskId);
       expect(listed.find((row) => row.id === approved.d.id)?.latestVersion?.canChangeDecision).toBe(true);
-      const listedToEmployee = (await list('employee', approved.taskId)) as Array<{ id: string; latestVersion: { canChangeDecision?: boolean } | null }>;
+      const listedToEmployee: Array<{ id: string; latestVersion: { canChangeDecision?: boolean } | null }> = await list('employee', approved.taskId);
       expect(listedToEmployee.find((row) => row.id === approved.d.id)?.latestVersion?.canChangeDecision).toBeFalsy();
 
       const done = await decidedDesign('approve');
