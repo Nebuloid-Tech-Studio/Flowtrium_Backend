@@ -5,6 +5,7 @@ import { sendSuccess, sendError } from '../utils/response';
 import { handleTaskServiceError } from '../utils/task-service-error';
 import { sanitizeDownloadFilename } from '../utils/sanitize-filename';
 import { AuthRequest } from '../types';
+import * as designRevisionSubtaskService from '../services/design-revision-subtask.service';
 
 export async function list(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -268,6 +269,65 @@ export async function integrate(req: AuthRequest, res: Response, next: NextFunct
       req.params.versionId as string,
     );
     sendSuccess(res, result, 'Design integrated into the parent task', 201);
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+export async function reopenVersion(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const version = await taskDeliverableService.reopenVersionDecision(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+      req.params.versionId as string,
+      {
+        status: req.body.status as string,
+        reason: req.body.reason as string,
+        expectedStatus: req.body.expectedStatus as string,
+      },
+    );
+    sendSuccess(res, version, 'Design decision changed');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+export async function createRevisionSubtask(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const created = await designRevisionSubtaskService.createRevisionSubtask(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+      {
+        versionId: req.body.versionId as string,
+        title: req.body.title as string,
+        description: (req.body.description as string | null | undefined) ?? null,
+        assigneeId: (req.body.assigneeId as number | null | undefined) ?? null,
+        priority: req.body.priority as string | undefined,
+        deadline: (req.body.deadline as string | null | undefined) ?? null,
+      },
+    );
+    sendSuccess(res, created, 'Revision subtask created', 201);
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+export async function listRevisionSubtasks(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const rows = await designRevisionSubtaskService.listRevisionSubtasks(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+    );
+    sendSuccess(res, rows, 'Revision subtasks fetched successfully');
   } catch (err) {
     handleTaskServiceError(err, res, next);
   }

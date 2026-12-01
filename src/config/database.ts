@@ -28,6 +28,7 @@ import { ProjectFileFolder } from '../models/project-file-folder.model';
 import { TaskActivityLog } from '../models/task-activity-log.model';
 import { TaskDeliverable } from '../models/task-deliverable.model';
 import { TaskDeliverableVersion } from '../models/task-deliverable-version.model';
+import { DesignRevisionSubtask } from '../models/design-revision-subtask.model';
 import { DeliverableVersionAnnotation } from '../models/task-deliverable-annotation.model';
 import { OrganizationIntegration } from '../models/organization-integration.model';
 import { OrganizationChatSpace } from '../models/organization-chat-space.model';
@@ -70,7 +71,7 @@ const sequelize = new Sequelize({
   password: process.env.DB_PASSWORD || 'postgres',
   models: [WorkzenConnection, WorkzenViewerLink, WorkzenLiveSession, WorkzenOAuthState, WorkzenEmployeeMapping, WorkzenWebhookSubscription, WorkzenWebhookEvent, DeviceAgent, AttendanceSession, AttendanceBreak, ProjectCoManager, ProjectDeletionRequest, TaskIntegration, DesignFileExpiration, OrganizationRolePermission, UserPermissionOverride, User, Project, AccessRequest, OrganizationSetting, OrganizationWorkingSchedule, OrganizationNonWorkingDay, OrganizationHoliday, Role, Module, Permission, RolePermission, Department, ProjectTemplate, ProjectTemplateTask, ProjectStatus, OrganizationApprovalWorkflow,            OrganizationProjectDefault, TaskStatus, Task,
            ProjectMember, TaskMember, TaskComment, TaskAttachment, TaskActivityLog,
-           TaskDeliverable, TaskDeliverableVersion, DeliverableVersionAnnotation, OrganizationIntegration, OrganizationChatSpace, UserGoogleChatCredential, UserGoogleCalendarCredential, AdminAuditLog, OrganizationEntitlement, OrganizationUpgradeRequest, Invitation, ChatDirectConversation, ChatSpace, ChatSpaceInvite, ChatRead, Notification, ProjectMilestone, ActivityEvent, UserCapacity, UserPreference, ProjectAttachment, ProjectFileFolder],
+           TaskDeliverable, TaskDeliverableVersion, DesignRevisionSubtask, DeliverableVersionAnnotation, OrganizationIntegration, OrganizationChatSpace, UserGoogleChatCredential, UserGoogleCalendarCredential, AdminAuditLog, OrganizationEntitlement, OrganizationUpgradeRequest, Invitation, ChatDirectConversation, ChatSpace, ChatSpaceInvite, ChatRead, Notification, ProjectMilestone, ActivityEvent, UserCapacity, UserPreference, ProjectAttachment, ProjectFileFolder],
   logging: process.env.NODE_ENV === 'development' ? console.log : false,
   pool: {
     max: 10,

@@ -3,6 +3,7 @@ import { sendError } from './response';
 import { STATUS_RULE_MESSAGES } from '../services/task-status-rules';
 import { FILE_EXPIRED_MESSAGE } from '../services/design-expiry';
 import { SubtaskDeadlineError } from '../services/subtask-deadline-rules';
+import { DESIGN_REOPEN_MESSAGES, REVISION_OPEN } from '../services/design-reopen-rules';
 
 export interface BlockingDeliverableInfo {
   id: string;
@@ -91,6 +92,7 @@ const BAD_REQUEST = new Set([
   'Approve this design before integrating it into the task',
   'This design is already integrated into the task',
   ...STATUS_RULE_MESSAGES,
+  ...DESIGN_REOPEN_MESSAGES,
 ]);
 
 export function handleTaskServiceError(err: unknown, res: Response, next: NextFunction): void {
@@ -112,6 +114,10 @@ export function handleTaskServiceError(err: unknown, res: Response, next: NextFu
 
   if (message === 'Forbidden') {
     sendError(res, message, 403);
+    return;
+  }
+  if (message === REVISION_OPEN) {
+    sendError(res, message, 409);
     return;
   }
   if (message === FILE_EXPIRED_MESSAGE) {

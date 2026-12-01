@@ -470,3 +470,37 @@ export const updateSubtaskValidation = [
 
   rejectUnknownFields(SUBTASK_UPDATE_ALLOWED_FIELDS),
 ];
+
+/** Reopen an approved design: where it goes, the reason, and the status the reviewer saw. */
+export const reopenVersionValidation = [
+  body('status')
+    .isIn(['PENDING_APPROVAL', 'CHANGES_REQUESTED', 'REJECTED']).withMessage('Status must be PENDING_APPROVAL, CHANGES_REQUESTED or REJECTED'),
+  body('reason')
+    .trim()
+    .notEmpty().withMessage('Reason is required')
+    .isLength({ max: 2000 }).withMessage('Reason must be at most 2000 characters'),
+  body('expectedStatus')
+    .equals('APPROVED').withMessage('The design must still be approved to change its decision'),
+  rejectUnknownFields(['status', 'reason', 'expectedStatus']),
+];
+
+/** A revision subtask for a rejected or changes-requested design version. */
+export const createRevisionSubtaskValidation = [
+  body('versionId').isUUID().withMessage('Version is required'),
+  body('title')
+    .trim()
+    .notEmpty().withMessage('Title is required')
+    .isLength({ max: 255 }).withMessage('Title must be at most 255 characters'),
+  body('description')
+    .optional({ values: 'null' })
+    .trim()
+    .isLength({ max: 5000 }).withMessage('Description must be at most 5000 characters'),
+  body('assigneeId').optional({ values: 'null' }).isInt({ min: 1 }).withMessage('Assignee must be a user'),
+  body('priority')
+    .optional({ values: 'null' })
+    .isIn(Object.values(TaskPriority)).withMessage(`Priority must be one of: ${Object.values(TaskPriority).join(', ')}`),
+  body('deadline')
+    .optional({ values: 'null' })
+    .matches(/^\d{4}-\d{2}-\d{2}$/).withMessage('Deadline must be a date (YYYY-MM-DD)'),
+  rejectUnknownFields(['versionId', 'title', 'description', 'assigneeId', 'priority', 'deadline']),
+];

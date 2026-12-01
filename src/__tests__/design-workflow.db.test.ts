@@ -41,6 +41,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
   let files: any;
   let annotations: any;
   let exporter: any;
+  let designRevision: any;
 
   const ids = {} as Record<Who | 'otherOwner', number>;
   const tokens = {} as Record<Who | 'otherOwner', string>;
@@ -166,6 +167,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     files = await import('../services/files-assets.service');
     annotations = await import('../services/task-deliverable-annotation.service');
     exporter = await import('../services/export.service');
+    designRevision = await import('../services/design-revision-subtask.service');
 
     const roleId = async (name: string) => (await M.Role.findOne({ where: { name, isSystem: true } }))!.id;
     const roles = { owner: await roleId('Owner'), manager: await roleId('Manager'), employee: await roleId('Employee') };
@@ -4704,6 +4706,216 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       });
       expect(allowed.status).toBe(201);
       expect((await M.Task.findByPk(allowed.body.data.id))!.projectId).toBe(deadlineProject);
+    });
+  });
+  describe('changing an approved design, and revision subtasks for rejected designs', () => {
+    let seq = 0;
+    /** A fresh task with one design, decided as asked. Each test builds its own, so no test depends on another. */
+    const decidedDesign = async (decision: 'approve' | 'reject' | 'none') => {
+      seq += 1;
+      const taskId = await newTask('employee', `Design case ${seq} ${crypto.randomBytes(3).toString('hex')}`);
+      const d = await draft('employee', taskId, `Poster ${seq}`);
+      await submit('employee', taskId);
+      if (decision === 'approve') await approve('manager', taskId, d);
+      if (decision === 'reject') await designs.rejectVersion(...actor('manager'), taskId, d.id, d.versionId, 'Off brand');
+      return { taskId, d };
+    };
+    const reopenUrl = (taskId: string, d: { id: string; versionId: string }) =>
+      `/api/tasks/${taskId}/deliverables/${d.id}/versions/${d.versionId}/reopen`;
+    const revisionUrl = (taskId: string, d: { id: string }) => `/api/tasks/${taskId}/deliverables/${d.id}/revision-subtasks`;
+    const designStatus = async (id: string) => (await M.Deliverable.findByPk(id))!.approvalStatus;
+
+    it('reopens an approved design for changes: the new decision is stored, the task goes back, and the earlier approval is kept in the log', async () => {
+      const { taskId, d } = await decidedDesign('approve');
+      expect(await statusOf(taskId)).toBe(statusIds['Under Review']);
+      const res = await api('manager', 'POST', reopenUrl(taskId, d), {
+        status: 'CHANGES_REQUESTED',
+        reason: 'The logo is too small',
+        expectedStatus: 'APPROVED',
+      });
+      expect(res.status).toBe(200);
+      expect(await designStatus(d.id)).toBe(DeliverableApprovalState.CHANGES_REQUESTED);
+      expect((await versionRow(d.versionId))!.approvalStatus).toBe(DeliverableApprovalState.CHANGES_REQUESTED);
+      expect(await statusOf(taskId)).toBe(statusIds.Assigned);
+      const logs = await M.ActivityLog.findAll({ where: { taskId } });
+      expect(logs.some((l) => (l.details as any)?.reopened === true && (l.details as any)?.previousStatus === 'APPROVED')).toBe(true);
+    });
+
+    it('reopens an approved design for review again, so it returns to the reviewer queue', async () => {
+      const { taskId, d } = await decidedDesign('approve');
+      const res = await api('manager', 'POST', reopenUrl(taskId, d), {
+        status: 'PENDING_APPROVAL',
+        reason: 'Checking the colour again',
+        expectedStatus: 'APPROVED',
+      });
+      expect(res.status).toBe(200);
+      expect(await designStatus(d.id)).toBe(DeliverableApprovalState.PENDING_APPROVAL);
+      const obligations = await import('../services/approval-obligations');
+      const owner = await obligations.reviewObligations(AppRole.OWNER, ids.owner, orgA);
+      expect(owner.designApprovalItems.map((i) => i.id)).toContain(d.id);
+    });
+
+    it('moves an approved design to rejected, with the reason kept on the version', async () => {
+      const { taskId, d } = await decidedDesign('approve');
+      const res = await api('manager', 'POST', reopenUrl(taskId, d), {
+        status: 'REJECTED',
+        reason: 'Wrong brand palette',
+        expectedStatus: 'APPROVED',
+      });
+      expect(res.status).toBe(200);
+      expect((await versionRow(d.versionId))!.decisionComment).toBe('Wrong brand palette');
+      expect(await designStatus(d.id)).toBe(DeliverableApprovalState.REJECTED);
+    });
+
+    it('requires a reason, through the API and the service', async () => {
+      const { taskId, d } = await decidedDesign('approve');
+      const res = await api('manager', 'POST', reopenUrl(taskId, d), {
+        status: 'REJECTED',
+        reason: '   ',
+        expectedStatus: 'APPROVED',
+      });
+      expect(res.status).toBe(400);
+      const { REOPEN_REASON_REQUIRED } = await import('../services/design-reopen-rules');
+      await expect(
+        designs.reopenVersionDecision(...actor('manager'), taskId, d.id, d.versionId, {
+          status: 'REJECTED',
+          reason: 'no',
+          expectedStatus: 'APPROVED',
+        }),
+      ).rejects.toThrow(REOPEN_REASON_REQUIRED);
+      expect(await designStatus(d.id)).toBe(DeliverableApprovalState.APPROVED);
+    });
+
+    it('refuses a stale reopen, a reopen by the assignee, and a reopen of a design on a completed task', async () => {
+      const { REOPEN_STALE, REOPEN_TASK_COMPLETED } = await import('../services/design-reopen-rules');
+      const stale = await decidedDesign('approve');
+      await expect(
+        designs.reopenVersionDecision(...actor('manager'), stale.taskId, stale.d.id, stale.d.versionId, {
+          status: 'REJECTED',
+          reason: 'A later decision was made',
+          expectedStatus: 'REJECTED',
+        }),
+      ).rejects.toThrow(REOPEN_STALE);
+
+      const byAssignee = await decidedDesign('approve');
+      const assigneeRes = await api('employee', 'POST', reopenUrl(byAssignee.taskId, byAssignee.d), {
+        status: 'REJECTED',
+        reason: 'I want to change my own decision',
+        expectedStatus: 'APPROVED',
+      });
+      expect(assigneeRes.status).toBe(403);
+      expect(await designStatus(byAssignee.d.id)).toBe(DeliverableApprovalState.APPROVED);
+
+      const completed = await decidedDesign('approve');
+      await reviews.approveTask(...actor('manager'), completed.taskId);
+      await expect(
+        designs.reopenVersionDecision(...actor('manager'), completed.taskId, completed.d.id, completed.d.versionId, {
+          status: 'CHANGES_REQUESTED',
+          reason: 'Changing it after the task was completed',
+          expectedStatus: 'APPROVED',
+        }),
+      ).rejects.toThrow(REOPEN_TASK_COMPLETED);
+    });
+
+    it('lets only one of two simultaneous reopens of the same decision succeed', async () => {
+      const { REOPEN_NOT_APPROVED, REOPEN_STALE } = await import('../services/design-reopen-rules');
+      const { taskId, d } = await decidedDesign('approve');
+      const attempt = (status: string) =>
+        designs.reopenVersionDecision(...actor('manager'), taskId, d.id, d.versionId, {
+          status,
+          reason: `Simultaneous change ${status}`,
+          expectedStatus: 'APPROVED',
+        });
+      const results = await Promise.allSettled([attempt('CHANGES_REQUESTED'), attempt('REJECTED')]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const failed = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+      expect([REOPEN_STALE, REOPEN_NOT_APPROVED]).toContain(failed.reason.message);
+    });
+
+    it('reopens nothing for another organization', async () => {
+      const { taskId, d } = await decidedDesign('approve');
+      const res = await api('otherOwner', 'POST', reopenUrl(taskId, d), {
+        status: 'REJECTED',
+        reason: 'Trying from another company',
+        expectedStatus: 'APPROVED',
+      });
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect(await designStatus(d.id)).toBe(DeliverableApprovalState.APPROVED);
+    });
+
+    it('creates one revision subtask for a rejected design: linked, carrying the feedback, assigned with a notice', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      const res = await api('manager', 'POST', revisionUrl(taskId, d), {
+        versionId: d.versionId,
+        title: 'Revision — Poster',
+        deadline: null,
+      });
+      expect(res.status).toBe(201);
+      const subId = res.body.data.subtaskId as string;
+      const sub = await M.Task.findByPk(subId);
+      expect(sub!.parentTaskId).toBe(taskId);
+      expect(sub!.taskType).toBe('SUBTASK');
+      expect(sub!.description).toBe('Off brand');
+      expect(sub!.assigneeId).toBe(ids.employee);
+      await settle();
+      expect(await noticesFor(subId, 'TASK_ASSIGNED')).not.toHaveLength(0);
+
+      const listed = await api('manager', 'GET', revisionUrl(taskId, d));
+      expect(listed.body.data.map((r: any) => r.subtaskId)).toEqual([subId]);
+      expect(await designStatus(d.id)).toBe(DeliverableApprovalState.REJECTED);
+    });
+
+    it('refuses a second revision subtask for the same round, whether repeated or requested together', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      const body = { versionId: d.versionId, title: 'Revision once' };
+      expect((await api('manager', 'POST', revisionUrl(taskId, d), body)).status).toBe(201);
+      expect((await api('manager', 'POST', revisionUrl(taskId, d), body)).status).toBe(409);
+
+      const second = await decidedDesign('reject');
+      const make = () =>
+        designRevision.createRevisionSubtask(...actor('manager'), second.taskId, second.d.id, {
+          versionId: second.d.versionId,
+          title: 'Revision together',
+        });
+      const results = await Promise.allSettled([make(), make()]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    });
+
+    it('refuses a revision for an approved design, and a revision requested by someone without decision rights', async () => {
+      const approved = await decidedDesign('approve');
+      const refused = await api('manager', 'POST', revisionUrl(approved.taskId, approved.d), {
+        versionId: approved.d.versionId,
+        title: 'Not needed',
+      });
+      expect(refused.status).toBe(400);
+      expect(refused.body.message).toMatch(/rejected or needs changes/);
+
+      const rejected = await decidedDesign('reject');
+      const byEmployee = await api('employee', 'POST', revisionUrl(rejected.taskId, rejected.d), {
+        versionId: rejected.d.versionId,
+        title: 'Self-assigned revision',
+      });
+      expect(byEmployee.status).toBe(403);
+    });
+
+    it('applies the subtask deadline rule to a revision subtask', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      await M.Task.update({ deadline: '2026-12-10' }, { where: { id: taskId } });
+      const late = await api('manager', 'POST', revisionUrl(taskId, d), {
+        versionId: d.versionId,
+        title: 'Late revision',
+        deadline: '2026-12-12',
+      });
+      expect(late.status).toBe(400);
+      expect(late.body.message).toBe('Subtask deadline cannot be later than the parent task deadline.');
+    });
+
+    it('a revised design is resubmitted and approved again through the existing flow', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      const revised = await upload('employee', taskId, d.id, 'revised.png');
+      await submit('employee', taskId);
+      await approve('manager', taskId, { id: d.id, versionId: revised.id as string });
+      expect(await designStatus(d.id)).toBe(DeliverableApprovalState.APPROVED);
     });
   });
 });

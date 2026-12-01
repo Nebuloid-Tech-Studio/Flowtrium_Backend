@@ -30,6 +30,7 @@ import {
 import { TaskIntegration } from '../models/task-integration.model';
 import type { TaskAccessContext } from './task-authorization.service';
 import { Task } from '../models/task.model';
+import { TaskStatus } from '../models/task-status.model';
 import { TaskComment } from '../models/task-comment.model';
 import { driveIdOf, getStorageProvider, getOrganizationStorageProvider } from './storage.service';
 import { GoogleDriveStorageProvider, DriveFileStream } from './google-drive-storage.provider';
@@ -1011,6 +1012,141 @@ export async function rejectVersion(
     comment,
     TaskActivityAction.DELIVERABLE_REJECTED,
   );
+}
+
+export interface ReopenDecisionInput {
+  /** Where the approved design goes: PENDING_APPROVAL, CHANGES_REQUESTED or REJECTED. */
+  status: string;
+  reason: string;
+  /** The status the reviewer saw. A different current decision means the answer is stale. */
+  expectedStatus: string;
+}
+
+/**
+ * Changes an approved design's decision: back to Under Review, or to Needs changes or Rejected. The same authority and locks
+ * as a decision; the earlier approval is kept in the activity log and the reason is recorded with the new decision.
+ */
+export async function reopenVersionDecision(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  taskId: string,
+  deliverableId: string,
+  versionId: string,
+  input: ReopenDecisionInput,
+): Promise<Record<string, unknown>> {
+  const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
+  const isOwnerDecision = userRole === Role.OWNER;
+  if (!taskAuthorization.canApproveStage(ctx, 'manager') || (ctx.isAssignee && !isOwnerDecision)) {
+    throw new Error('Forbidden');
+  }
+  const reason = (input.reason ?? '').trim();
+  const { lockOpenProject } = await import('./project-lock');
+  const { reopenRefusal } = await import('./design-reopen-rules');
+  let designName: string | null = null;
+  let previousStatus = '';
+  const saved = await sequelize.transaction(async (tx: Transaction) => {
+    // The project first (completed or archived projects take no decisions), then task, then design: the decision lock order.
+    await lockOpenProject(organizationId, ctx.task!.projectId, tx, { decision: true });
+    const task = await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
+    if (!task) {
+      throw new Error('Task not found');
+    }
+    const deliverable = await TaskDeliverable.findOne({
+      where: { id: deliverableId, taskId, organizationId },
+      transaction: tx,
+      lock: tx.LOCK.UPDATE,
+    });
+    if (!deliverable) {
+      throw new Error('Deliverable not found');
+    }
+    const version = await TaskDeliverableVersion.findOne({
+      where: { id: versionId, deliverableId, organizationId },
+      transaction: tx,
+    });
+    if (!version) {
+      throw new Error('Version not found');
+    }
+    // Nobody reverses a decision on a design they uploaded themselves, except the Owner.
+    if (version.uploadedBy === userId && !isOwnerDecision) {
+      throw new Error('Forbidden');
+    }
+    const current = await TaskStatus.findOne({ where: { id: task.statusId, organizationId }, transaction: tx });
+    const refusal = reopenRefusal({
+      deliverableStatus: deliverable.approvalStatus,
+      versionStatus: version.approvalStatus,
+      expectedStatus: input.expectedStatus,
+      target: input.status,
+      reason,
+      isLatest: version.versionNumber === deliverable.latestVersionNumber,
+      taskCompleted: current?.isCompleted === true,
+    });
+    if (refusal) {
+      throw new Error(refusal);
+    }
+    // A decision is only made while the task is in a review round, the same rule as a first decision.
+    if (!(await isInReview(organizationId, task))) {
+      throw new Error(DESIGN_NOT_IN_REVIEW);
+    }
+
+    const target = input.status as DeliverableApprovalState;
+    const toPending = target === DeliverableApprovalState.PENDING_APPROVAL;
+    previousStatus = version.approvalStatus;
+    designName = deliverable.name;
+    await version.update(
+      {
+        approvalStatus: target,
+        decidedBy: toPending ? null : userId,
+        decisionComment: reason,
+        decidedAt: toPending ? null : new Date(),
+      },
+      { transaction: tx },
+    );
+    await deliverable.update({ approvalStatus: target, updatedBy: userId }, { transaction: tx });
+
+    const action = toPending
+      ? TaskActivityAction.DELIVERABLE_SUBMITTED
+      : target === DeliverableApprovalState.REJECTED
+        ? TaskActivityAction.DELIVERABLE_REJECTED
+        : TaskActivityAction.DELIVERABLE_CHANGES_REQUESTED;
+    await createActivityLog(
+      organizationId,
+      taskId,
+      userId,
+      action,
+      {
+        deliverableId,
+        versionId: version.id,
+        versionNumber: version.versionNumber,
+        decisionComment: reason,
+        reopened: true,
+        previousStatus,
+        newStatus: target,
+      },
+      tx,
+    );
+    if (!toPending) {
+      // A design that now needs changes or is rejected sends its task back, as a first decision does.
+      await returnTaskForRevision(organizationId, taskId, userId, tx);
+    }
+    return version;
+  });
+
+  const { invalidateReviewObligations } = await import('./approval-obligations');
+  invalidateReviewObligations(organizationId);
+  if (saved.approvalStatus !== DeliverableApprovalState.PENDING_APPROVAL) {
+    void notifyDesignDecision(
+      organizationId,
+      taskId,
+      userId,
+      saved.uploadedBy,
+      saved.approvalStatus as DeliverableApprovalState,
+      reason,
+      designName,
+    );
+  }
+  const loaded = await loadVersion(organizationId, deliverableId, saved.id);
+  return toVersionJson(loaded, taskId) as Record<string, unknown>;
 }
 
 export interface RequiredDeliverableApprovalState {
