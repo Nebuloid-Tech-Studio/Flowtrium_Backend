@@ -146,6 +146,10 @@ function toDeliverableJson(
     deliveryType: latest ? latest.deliveryType : null,
     approvalStatus: latest ? latest.approvalStatus : null,
     withdrawn: j.withdrawnAt != null,
+    // Who contributed, from the persisted submission records only: the first submitted version's submitter is the
+    // original contributor; the latest submitted version's submitter is who submitted the current design. Reassigning
+    // the task changes neither.
+    attribution: attributionOf(j.versions || []),
     latestVersionNumber: latest ? latest.versionNumber : null,
     latestVersion: withDecisionFlags(toVersionJson(latest, j.taskId), latest ? flags.get(latest.id) : undefined),
     lastSubmittedVersion: toVersionJson(submitted, j.taskId),
@@ -574,7 +578,10 @@ function decisionFlagsFor(
     !(row.uploadedBy === userId && !dc.isOwner);
   // A completed task can have its design changed only by the Owner, who reopens it with the design.
   const canChangeDecision =
-    mayActOnDecision && row.approvalStatus === DeliverableApprovalState.APPROVED && (!dc.taskDone || dc.isOwner);
+    !withdrawn &&
+    mayActOnDecision &&
+    row.approvalStatus === DeliverableApprovalState.APPROVED &&
+    (!dc.taskDone || dc.isOwner);
   // Only the person the task is assigned to may ask for revision subtasks. The reviewer's authority does not grant it.
   const canCreateRevision =
     !withdrawn &&
@@ -591,14 +598,15 @@ function decisionFlagsFor(
     open &&
     isLatest &&
     !withdrawn &&
-    row.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL &&
-    dc.inReviewRound;
+    row.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL;
   const canRemove =
     ctx.isAssignee &&
     open &&
     isLatest &&
     !withdrawn &&
-    (row.approvalStatus === DeliverableApprovalState.REJECTED ||
+    (row.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL ||
+      row.approvalStatus === DeliverableApprovalState.APPROVED ||
+      row.approvalStatus === DeliverableApprovalState.REJECTED ||
       row.approvalStatus === DeliverableApprovalState.CHANGES_REQUESTED);
   return { canDecide, canChangeDecision, canCreateRevision, canWithdraw, canRemove };
 }
@@ -624,6 +632,24 @@ async function latestDecisionFlags(
     }
   }
   return flags;
+}
+
+/** The submitters of a design's submitted versions, from the version records. Drafts carry no submission. */
+type AttributedVersion = { versionNumber: number; submittedAt: unknown; submitter?: { name?: string | null } | null };
+
+function attributionOf(versions: AttributedVersion[]): {
+  originalContributor: string | null;
+  latestSubmittedBy: string | null;
+} {
+  const submitted = versions
+    .filter((v) => v.submittedAt != null)
+    .sort((a, b) => Number(a.versionNumber) - Number(b.versionNumber));
+  const first = submitted[0] ?? null;
+  const latest = submitted[submitted.length - 1] ?? null;
+  return {
+    originalContributor: first?.submitter?.name ?? null,
+    latestSubmittedBy: latest?.submitter?.name ?? null,
+  };
 }
 
 function withDecisionFlags(
@@ -1210,6 +1236,9 @@ export async function reopenVersionDecision(
     if (!deliverable) {
       throw new Error('Deliverable not found');
     }
+    if (deliverable.withdrawnAt !== null) {
+      throw new Error(WITHDRAWN_NO_DECISION);
+    }
     const version = await TaskDeliverableVersion.findOne({
       where: { id: versionId, deliverableId, organizationId },
       transaction: tx,
@@ -1493,7 +1522,6 @@ export async function withdrawDesign(
     const plan = withdrawalPlan({
       status: version ? version.approvalStatus : null,
       alreadyWithdrawn: deliverable.withdrawnAt !== null,
-      inReview: await isInReview(organizationId, task),
       taskCompleted: status?.isCompleted === true,
     });
     if (!plan.ok) {

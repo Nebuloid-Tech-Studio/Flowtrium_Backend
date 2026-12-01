@@ -5217,13 +5217,15 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect((await reviews.getTaskReviewPage(...actor('manager'), taskId)).designGate.blockingCount).toBe(1);
     });
 
-    it('an approved design cannot be removed directly', async () => {
-      const { WITHDRAW_APPROVED } = await import('../services/design-withdrawal-rules');
+    it('an approved design can be removed by its assignee; its approval record is kept', async () => {
       const { taskId, d } = await decidedDesign('approve');
       const res = await api('employee', 'POST', withdrawUrl(taskId, d));
-      expect(res.status).toBe(400);
-      expect(res.body.message).toBe(WITHDRAW_APPROVED);
-      expect((await versionRow(d.versionId)).approvalStatus).toBe(DeliverableApprovalState.APPROVED);
+      expect(res.status).toBe(200);
+      const version = await versionRow(d.versionId);
+      expect(version.approvalStatus).toBe(DeliverableApprovalState.APPROVED);
+      expect(version.decidedAt).not.toBeNull();
+      expect((await M.Deliverable.findByPk(d.id)).withdrawnAt).not.toBeNull();
+      expect(await statusOf(taskId)).not.toBe(statusIds.Completed);
     });
 
     it('withdrawing a design from review removes it from the reviewer obligations, and a decision on it is refused', async () => {
@@ -5294,27 +5296,28 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect((await M.Deliverable.findByPk(d.id)).withdrawnAt).toBeNull();
     });
 
-    it('a concurrent approval and withdrawal cannot both succeed; the loser is refused, with no deadlock', async () => {
-      const { WITHDRAW_APPROVED, WITHDRAWN_NO_DECISION } = await import('../services/design-withdrawal-rules');
+    it('a concurrent approval and withdrawal are serialised: each order is consistent, the approval record is never lost, and no deadlock', async () => {
+      const { WITHDRAWN_NO_DECISION } = await import('../services/design-withdrawal-rules');
       const { taskId, d } = await decidedDesign('none');
       const outcomes = await Promise.allSettled([
         approve('manager', taskId, d),
         designs.withdrawDesign(...actor('employee'), taskId, d.id),
       ]);
-      expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
       const refused = outcomes.flatMap((o) => (o.status === 'rejected' ? [o.reason] : []));
-      expect(refused).toHaveLength(1);
-      const reason = refused[0] instanceof Error ? refused[0].message : '';
-      expect(reason).not.toMatch(/deadlock/i);
+      for (const reason of refused) {
+        expect(reason instanceof Error ? reason.message : '').not.toMatch(/deadlock/i);
+      }
       const version = await versionRow(d.versionId);
       const deliverable = await M.Deliverable.findByPk(d.id);
       if (version.approvalStatus === DeliverableApprovalState.APPROVED) {
-        // The approval stood: the withdrawal was refused, and the design is not withdrawn.
-        expect(reason).toBe(WITHDRAW_APPROVED);
-        expect(deliverable.withdrawnAt).toBeNull();
+        // Approval first: the removal stood afterwards, and the approval record is kept.
+        expect(outcomes.every((o) => o.status === 'fulfilled')).toBe(true);
+        expect(version.decidedAt).not.toBeNull();
+        expect(deliverable.withdrawnAt).not.toBeNull();
       } else {
-        // The withdrawal stood: the decision was refused, and the design is withdrawn and still pending.
-        expect(reason).toBe(WITHDRAWN_NO_DECISION);
+        // Removal first: the decision was refused, the design is withdrawn and still pending.
+        expect(refused).toHaveLength(1);
+        expect(refused[0] instanceof Error ? refused[0].message : '').toBe(WITHDRAWN_NO_DECISION);
         expect(version.approvalStatus).toBe(DeliverableApprovalState.PENDING_APPROVAL);
         expect(deliverable.withdrawnAt).not.toBeNull();
       }
@@ -5352,6 +5355,17 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       const stale = await reviews.getTaskReviewPage(...actor('manager'), pendingTask);
       expect(stale.designGate.blockingDesigns.map((b: { reason: string }) => b.reason)).toEqual(['PENDING_OUTSIDE_REVIEW']);
       expect(stale.designGate.awaitingMyReviewCount).toBe(0);
+    });
+
+    it('attribution names the original contributor and the latest submitter, and survives reassignment and removal', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      await M.Task.update({ assigneeId: ids.colleague }, { where: { id: taskId } });
+      expect((await api('colleague', 'POST', withdrawUrl(taskId, d))).status).toBe(200);
+      const listed: Array<{ id: string; attribution: { originalContributor: string | null; latestSubmittedBy: string | null } }> =
+        await list('manager', taskId);
+      const row = listed.find((x) => x.id === d.id);
+      expect(row?.attribution.originalContributor).toBe('employee Test');
+      expect(row?.attribution.latestSubmittedBy).toBe('employee Test');
     });
   });
 
