@@ -15,6 +15,14 @@ export const WITHDRAW_NOT_SUBMITTED = 'This design was never submitted. Use Remo
 export const WITHDRAWN_NO_DECISION = 'This design was removed from the submission, so it cannot be decided.';
 export const WITHDRAWN_NO_REVISION = 'A removed design cannot get a revision subtask.';
 
+export const RETURN_SUBTASK_COMPLETED =
+  'A completed subtask cannot be returned. Its completion stays on record; it must be reopened first.';
+export const RETURN_ALREADY = 'This design was already returned to its contributor for this round of review.';
+export const RETURN_NO_CONTRIBUTOR = 'No contributor is on record for this design, so the subtask cannot be returned.';
+export const RETURN_CONTRIBUTOR_INACTIVE =
+  'The original contributor is no longer an active member of this organization, so the subtask cannot be returned to them.';
+export const RETURN_NOT_REVISABLE = 'Only a rejected or changes-requested design can be returned to its contributor.';
+
 export const DESIGN_WITHDRAW_MESSAGES: readonly string[] = [
   WITHDRAW_PROJECT_CLOSED,
   WITHDRAW_TASK_COMPLETED,
@@ -22,6 +30,11 @@ export const DESIGN_WITHDRAW_MESSAGES: readonly string[] = [
   WITHDRAW_NOT_SUBMITTED,
   WITHDRAWN_NO_DECISION,
   WITHDRAWN_NO_REVISION,
+  RETURN_SUBTASK_COMPLETED,
+  RETURN_ALREADY,
+  RETURN_NO_CONTRIBUTOR,
+  RETURN_CONTRIBUTOR_INACTIVE,
+  RETURN_NOT_REVISABLE,
 ];
 
 /** The kind is recorded in the activity log. The approval record itself is never changed by a removal. */

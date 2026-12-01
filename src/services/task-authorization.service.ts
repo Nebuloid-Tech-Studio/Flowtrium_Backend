@@ -66,6 +66,8 @@ export interface TaskAccessContext {
   projectArchived?: boolean;
   /** Set when this person is a co-manager of the project: each permission is granted separately. */
   coManager?: CoManagerPermissions | null;
+  /** This person is the assignee of the parent task of this subtask. Set by resolve(); false in list contexts. */
+  parentAssignee?: boolean;
 }
 
 export interface TaskPermissions {
@@ -119,10 +121,14 @@ export class TaskAuthorizationService {
       : null;
 
     const state = project ? await projectStateOf(organizationId, project) : null;
+    const parent = task?.parentTaskId
+      ? await Task.findOne({ where: { id: task.parentTaskId, organizationId }, attributes: ['assigneeId'] })
+      : null;
+    const parentAssignee = !!parent && parent.assigneeId === userId;
 
     return this.contextFrom(
       { userRole, userId, organizationId },
-      { task, project, projectMember, isTaskMember, assignerIsOwner, coManager, state },
+      { task, project, projectMember, isTaskMember, assignerIsOwner, coManager, state, parentAssignee },
     );
   }
 
@@ -181,6 +187,7 @@ export class TaskAuthorizationService {
       assignerIsOwner: boolean;
       coManager: CoManagerPermissions | null;
       state: { completed: boolean; archived: boolean } | null;
+      parentAssignee?: boolean;
     },
   ): TaskAccessContext {
     const { userRole, userId, organizationId } = viewer;
@@ -196,6 +203,7 @@ export class TaskAuthorizationService {
 
     return {
       coManager,
+      parentAssignee: facts.parentAssignee === true,
       userRole,
       userId,
       organizationId,
@@ -302,6 +310,20 @@ export class TaskAuthorizationService {
     return { projectIds: Array.from(projectIds), ownerIds };
   }
 
+  /**
+   * The parent task's assignee may revise a subtask design that was rejected or sent back: upload a corrected version,
+   * submit it, return the subtask to its contributor, or remove the design. Nothing else on the subtask is theirs.
+   */
+  public mayReviseSubtaskDesign(ctx: TaskAccessContext, status: string | null): boolean {
+    return (
+      !!ctx.task?.parentTaskId &&
+      ctx.parentAssignee === true &&
+      !ctx.projectCompleted &&
+      !ctx.projectArchived &&
+      (status === 'REJECTED' || status === 'CHANGES_REQUESTED')
+    );
+  }
+
   public canViewTask(ctx: TaskAccessContext): boolean {
     if (ctx.task?.parentTaskId) {
       return (
@@ -310,6 +332,7 @@ export class TaskAuthorizationService {
         !!ctx.coManager ||
         ctx.isAssignee ||
         ctx.isTaskMember ||
+        ctx.parentAssignee === true ||
         ctx.assignedById === ctx.userId ||
         // Nobody is assigned, so nobody assigned it: whoever created it may still open it.
         (ctx.task.assigneeId === null && ctx.task.createdBy === ctx.userId)

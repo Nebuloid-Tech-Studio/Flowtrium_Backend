@@ -5367,6 +5367,91 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(row?.attribution.originalContributor).toBe('employee Test');
       expect(row?.attribution.latestSubmittedBy).toBe('employee Test');
     });
+
+    /** A subtask under a parent assigned to the employee, with one design of the colleague's, decided as asked. */
+    const subtaskUnderParent = async (decision: 'reject' | 'approve') => {
+      const parentId = await newTask('employee', 'Parent of a subtask design');
+      const subId: string = (
+        await M.Task.create({
+          organizationId: orgA,
+          projectId,
+          title: 'Subtask under the parent',
+          statusId: statusIds.Assigned,
+          assigneeId: ids.colleague,
+          assignedBy: ids.manager,
+          createdBy: ids.manager,
+          parentTaskId: parentId,
+          taskType: TaskType.SUBTASK,
+          priority: 'MEDIUM',
+          progress: 0,
+        })
+      ).id;
+      const d = await draft('colleague', subId, `Subtask design ${crypto.randomBytes(2).toString('hex')}`);
+      await submit('colleague', subId);
+      if (decision === 'reject') {
+        await designs.rejectVersion(...actor('manager'), subId, d.id, d.versionId, 'Needs more contrast');
+      } else {
+        await approve('manager', subId, d);
+      }
+      return { parentId, subId, d };
+    };
+
+    it('the parent assignee uploads and submits a corrected version: attributed to them, the contributor keeps the earlier submission', async () => {
+      const { subId, d } = await subtaskUnderParent('reject');
+      const fixed = await upload('employee', subId, d.id, 'fixed.png');
+      await reviews.submitForReview(...actor('employee'), subId);
+      const corrected = await M.Version.findByPk(fixed.id);
+      expect(corrected.uploadedBy).toBe(ids.employee);
+      expect(corrected.submittedBy).toBe(ids.employee);
+      const earlier = await versionRow(d.versionId);
+      expect(earlier.submittedBy).toBe(ids.colleague);
+      expect(earlier.approvalStatus).toBe(DeliverableApprovalState.REJECTED);
+      const listed: Array<{ id: string; attribution: { originalContributor: string | null; latestSubmittedBy: string | null } }> =
+        await list('manager', subId);
+      const row = listed.find((x) => x.id === d.id);
+      expect(row?.attribution.originalContributor).toBe('colleague Test');
+      expect(row?.attribution.latestSubmittedBy).toBe('employee Test');
+    });
+
+    it('the parent assignee cannot submit drafts that are not all theirs', async () => {
+      const { subId, d } = await subtaskUnderParent('reject');
+      await upload('employee', subId, d.id, 'mine.png');
+      await draft('colleague', subId, 'Colleague draft');
+      await expect(reviews.submitForReview(...actor('employee'), subId)).rejects.toThrow('Forbidden');
+    });
+
+    it('the parent assignee returns the subtask to its contributor: reopened, feedback carried, contributor notified, history kept', async () => {
+      const { RETURN_ALREADY } = await import('../services/design-withdrawal-rules');
+      const { TaskComment } = await import('../models/task-comment.model');
+      const { subId, d } = await subtaskUnderParent('reject');
+      const result = await designs.returnDesignToContributor(...actor('employee'), subId, d.id);
+      expect(result.contributorId).toBe(ids.colleague);
+      expect((await M.Task.findByPk(subId)).assigneeId).toBe(ids.colleague);
+      expect(await statusOf(subId)).toBe(statusIds.Assigned);
+      expect(await M.Version.count({ where: { deliverableId: d.id } })).toBe(1);
+      expect((await versionRow(d.versionId)).decisionComment).toBe('Needs more contrast');
+      expect(await TaskComment.count({ where: { taskId: subId } })).toBeGreaterThan(0);
+      await settle();
+      expect(await noticesFor(subId, 'TASK_ASSIGNED')).not.toHaveLength(0);
+      await expect(designs.returnDesignToContributor(...actor('employee'), subId, d.id)).rejects.toThrow(RETURN_ALREADY);
+    });
+
+    it('the parent assignee removes a rejected subtask design, and its history is kept', async () => {
+      const { subId, d } = await subtaskUnderParent('reject');
+      expect((await api('employee', 'POST', withdrawUrl(subId, d))).status).toBe(200);
+      expect((await versionRow(d.versionId)).decisionComment).toBe('Needs more contrast');
+      expect(await M.Version.count({ where: { deliverableId: d.id } })).toBe(1);
+    });
+
+    it('only the parent assignee may revise a subtask design; the contributor, Manager and Owner are refused, and an approved design is not revisable', async () => {
+      const rejected = await subtaskUnderParent('reject');
+      await expect(designs.returnDesignToContributor(...actor('colleague'), rejected.subId, rejected.d.id)).rejects.toThrow('Forbidden');
+      await expect(designs.returnDesignToContributor(...actor('manager'), rejected.subId, rejected.d.id)).rejects.toThrow('Forbidden');
+      expect((await api('owner', 'POST', withdrawUrl(rejected.subId, rejected.d))).status).toBe(403);
+      const approved = await subtaskUnderParent('approve');
+      await expect(upload('employee', approved.subId, approved.d.id, 'nope.png')).rejects.toThrow('Forbidden');
+      expect((await api('employee', 'POST', withdrawUrl(approved.subId, approved.d))).status).toBe(403);
+    });
   });
 
 });

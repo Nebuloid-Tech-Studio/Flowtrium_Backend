@@ -10,7 +10,16 @@ import { BlockingDeliverableInfo } from '../utils/task-service-error';
 import { TaskAuthorizationService } from './task-authorization.service';
 import { createActivityLog, findTaskStatusByName, getAssignedStatus, getUnderReviewStatus } from './task-activity.service';
 import { canDecideDesignVersion } from './design-decision-rights';
-import { WITHDRAWN_NO_DECISION, WITHDRAW_PROJECT_CLOSED, withdrawalPlan } from './design-withdrawal-rules';
+import {
+  RETURN_ALREADY,
+  RETURN_CONTRIBUTOR_INACTIVE,
+  RETURN_NOT_REVISABLE,
+  RETURN_NO_CONTRIBUTOR,
+  RETURN_SUBTASK_COMPLETED,
+  WITHDRAWN_NO_DECISION,
+  WITHDRAW_PROJECT_CLOSED,
+  withdrawalPlan,
+} from './design-withdrawal-rules';
 import { PROJECT_ARCHIVED_DECISIONS, PROJECT_ARCHIVED_LOCKED, PROJECT_COMPLETED_LOCKED } from './task-status-rules';
 import {
   DraftAccess,
@@ -34,6 +43,7 @@ import type { TaskAccessContext } from './task-authorization.service';
 import { Task } from '../models/task.model';
 import { TaskStatus } from '../models/task-status.model';
 import { TaskComment } from '../models/task-comment.model';
+import { TaskActivityLog } from '../models/task-activity-log.model';
 import { driveIdOf, getStorageProvider, getOrganizationStorageProvider } from './storage.service';
 import { GoogleDriveStorageProvider, DriveFileStream } from './google-drive-storage.provider';
 
@@ -514,6 +524,8 @@ type DecisionFlags = {
   canCreateRevision: boolean;
   canWithdraw: boolean;
   canRemove: boolean;
+  canRevise: boolean;
+  canReturn: boolean;
 };
 type AccessContext = Awaited<ReturnType<TaskAuthorizationService['resolve']>>;
 
@@ -599,16 +611,21 @@ function decisionFlagsFor(
     isLatest &&
     !withdrawn &&
     row.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL;
+  // The parent task's assignee revises a rejected or sent-back subtask design: upload, submit, return, remove.
+  const mayRevise = taskAuthorization.mayReviseSubtaskDesign(ctx, row.approvalStatus);
+  const canRevise = mayRevise && isLatest && !withdrawn;
+  const canReturn = canRevise;
   const canRemove =
-    ctx.isAssignee &&
-    open &&
-    isLatest &&
-    !withdrawn &&
-    (row.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL ||
-      row.approvalStatus === DeliverableApprovalState.APPROVED ||
-      row.approvalStatus === DeliverableApprovalState.REJECTED ||
-      row.approvalStatus === DeliverableApprovalState.CHANGES_REQUESTED);
-  return { canDecide, canChangeDecision, canCreateRevision, canWithdraw, canRemove };
+    (ctx.isAssignee &&
+      open &&
+      isLatest &&
+      !withdrawn &&
+      (row.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL ||
+        row.approvalStatus === DeliverableApprovalState.APPROVED ||
+        row.approvalStatus === DeliverableApprovalState.REJECTED ||
+        row.approvalStatus === DeliverableApprovalState.CHANGES_REQUESTED)) ||
+    canRevise;
+  return { canDecide, canChangeDecision, canCreateRevision, canWithdraw, canRemove, canRevise, canReturn };
 }
 
 /** The flags of each design's latest version, keyed by version id, for the design list and the design detail. */
@@ -780,7 +797,11 @@ export async function createVersion(
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
   if (!taskAuthorization.canUpload(ctx)) {
-    throw new Error('Forbidden');
+    // The parent task's assignee may upload a corrected version of a rejected subtask design, and only that.
+    const { record } = await loadVisibleDeliverable(ctx, taskId, deliverableId);
+    if (!taskAuthorization.mayReviseSubtaskDesign(ctx, record.approvalStatus)) {
+      throw new Error('Forbidden');
+    }
   }
 
   if (input.deliveryType !== undefined && input.deliveryType !== null && !isAttachmentType(input.deliveryType)) {
@@ -1480,13 +1501,16 @@ export async function withdrawDesign(
   deliverableId: string,
 ): Promise<Record<string, unknown>> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
-  if (!taskAuthorization.canViewTask(ctx) || !ctx.isAssignee) {
+  if (!taskAuthorization.canViewTask(ctx) || (!ctx.isAssignee && !ctx.parentAssignee)) {
     throw new Error('Forbidden');
   }
   if (ctx.projectCompleted || ctx.projectArchived) {
     throw new Error(WITHDRAW_PROJECT_CLOSED);
   }
-  await loadVisibleDeliverable(ctx, taskId, deliverableId);
+  const { record: visible } = await loadVisibleDeliverable(ctx, taskId, deliverableId);
+  if (!ctx.isAssignee && !taskAuthorization.mayReviseSubtaskDesign(ctx, visible.approvalStatus)) {
+    throw new Error('Forbidden');
+  }
 
   const { lockOpenProject } = await import('./project-lock');
   await sequelize.transaction(async (tx: Transaction) => {
@@ -1519,6 +1543,10 @@ export async function withdrawDesign(
       where: { organizationId, deliverableId, versionNumber: deliverable.latestVersionNumber },
       transaction: tx,
     });
+    // Read under the lock: the parent assignee may remove only a design that is still rejected or sent back.
+    if (!ctx.isAssignee && !taskAuthorization.mayReviseSubtaskDesign(ctx, version ? version.approvalStatus : null)) {
+      throw new Error('Forbidden');
+    }
     const plan = withdrawalPlan({
       status: version ? version.approvalStatus : null,
       alreadyWithdrawn: deliverable.withdrawnAt !== null,
@@ -1553,6 +1581,168 @@ export async function withdrawDesign(
   invalidateReviewObligations(organizationId);
   const { record, access } = await loadVisibleDeliverable(ctx, taskId, deliverableId);
   return toDeliverableJson(record, access, await latestDecisionFlags(ctx, userRole, userId, organizationId, [record]));
+}
+
+/**
+ * The parent task's assignee may submit a subtask whose rejected design they revised, and only when every draft on it was
+ * uploaded by them: the drafts of the original contributor are not theirs to submit.
+ */
+export async function mayParentResubmit(
+  ctx: AccessContext,
+  organizationId: string,
+  userId: number,
+  taskId: string,
+): Promise<boolean> {
+  if (!ctx.parentAssignee) return false;
+  const deliverables = await TaskDeliverable.findAll({
+    where: { organizationId, taskId },
+    attributes: ['id', 'approvalStatus'],
+  });
+  if (!deliverables.some((d) => taskAuthorization.mayReviseSubtaskDesign(ctx, d.approvalStatus))) return false;
+  const drafts = await TaskDeliverableVersion.findAll({
+    where: {
+      organizationId,
+      deliverableId: { [Op.in]: deliverables.map((d) => d.id) },
+      approvalStatus: DeliverableApprovalState.DRAFT,
+    },
+    attributes: ['uploadedBy'],
+  });
+  return drafts.length > 0 && drafts.every((v) => v.uploadedBy === userId);
+}
+
+/**
+ * The parent task's assignee returns a rejected or sent-back subtask design to its original contributor, with the
+ * reviewer's feedback. The subtask is reopened (assigned, status Assigned) and the contributor is notified. Nothing is
+ * deleted: the submissions, decisions and completion history stay, and the contributor keeps the credit for them. A
+ * completed subtask is not returned; a second return for the same round is refused. No subtask is created.
+ */
+export async function returnDesignToContributor(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  subtaskId: string,
+  deliverableId: string,
+): Promise<Record<string, unknown>> {
+  const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId: subtaskId });
+  if (!taskAuthorization.canViewTask(ctx) || !ctx.parentAssignee) {
+    throw new Error('Forbidden');
+  }
+  if (ctx.projectCompleted || ctx.projectArchived) {
+    throw new Error(WITHDRAW_PROJECT_CLOSED);
+  }
+  const { record } = await loadVisibleDeliverable(ctx, subtaskId, deliverableId);
+  if (!taskAuthorization.mayReviseSubtaskDesign(ctx, record.approvalStatus)) {
+    throw new Error(record.approvalStatus ? RETURN_NOT_REVISABLE : 'Forbidden');
+  }
+
+  const { lockOpenProject } = await import('./project-lock');
+  const { PROJECT_COMPLETED_LOCKED, PROJECT_ARCHIVED_LOCKED, PROJECT_ARCHIVED_DECISIONS } = await import('./task-status-rules');
+  const { notifySubtaskAssigned } = await import('./task-notifications.service');
+  const contributorId = await sequelize.transaction(async (tx: Transaction) => {
+    try {
+      await lockOpenProject(organizationId, ctx.task!.projectId, tx, { decision: true });
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.message === PROJECT_COMPLETED_LOCKED ||
+          err.message === PROJECT_ARCHIVED_LOCKED ||
+          err.message === PROJECT_ARCHIVED_DECISIONS)
+      ) {
+        throw new Error(WITHDRAW_PROJECT_CLOSED);
+      }
+      throw err;
+    }
+    const subtask = await Task.findOne({ where: { id: subtaskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
+    if (!subtask) {
+      throw new Error('Task not found');
+    }
+    const status = await TaskStatus.findByPk(subtask.statusId, { attributes: ['isCompleted'], transaction: tx });
+    if (status?.isCompleted === true) {
+      throw new Error(RETURN_SUBTASK_COMPLETED);
+    }
+    const deliverable = await TaskDeliverable.findOne({
+      where: { id: deliverableId, taskId: subtaskId, organizationId },
+      transaction: tx,
+      lock: tx.LOCK.UPDATE,
+    });
+    if (!deliverable) {
+      throw new Error('Deliverable not found');
+    }
+    const versions = await TaskDeliverableVersion.findAll({
+      where: { organizationId, deliverableId },
+      order: [['versionNumber', 'ASC']],
+      transaction: tx,
+    });
+    const latest = versions.find((v) => v.versionNumber === deliverable.latestVersionNumber) ?? null;
+    if (!latest || !taskAuthorization.mayReviseSubtaskDesign(ctx, latest.approvalStatus)) {
+      throw new Error(RETURN_NOT_REVISABLE);
+    }
+    // The contributor is the person who first submitted this design, from the submission record.
+    const first = versions.find((v) => v.submittedAt !== null && v.submittedBy !== null) ?? null;
+    if (!first || first.submittedBy === null) {
+      throw new Error(RETURN_NO_CONTRIBUTOR);
+    }
+    const contributor = await User.findOne({
+      where: { id: first.submittedBy, organizationId, status: 'ACTIVE' },
+      attributes: ['id'],
+      transaction: tx,
+    });
+    if (!contributor) {
+      throw new Error(RETURN_CONTRIBUTOR_INACTIVE);
+    }
+    // One return per round: refused when a return already came after the reviewer's decision.
+    const logs = await TaskActivityLog.findAll({
+      where: { organizationId, taskId: subtaskId },
+      order: [['createdAt', 'DESC']],
+      transaction: tx,
+    });
+    const alreadyReturned = logs.some(
+      (l) =>
+        l.details !== null &&
+        'type' in l.details &&
+        l.details.type === 'SUBTASK_RETURNED' &&
+        'deliverableId' in l.details &&
+        l.details.deliverableId === deliverableId &&
+        latest.decidedAt !== null &&
+        l.createdAt >= latest.decidedAt,
+    );
+    if (alreadyReturned) {
+      throw new Error(RETURN_ALREADY);
+    }
+
+    const assigned = await getAssignedStatus(organizationId);
+    const fromAssigneeId = subtask.assigneeId;
+    await subtask.update({ assigneeId: first.submittedBy, statusId: assigned.id, updatedBy: userId }, { transaction: tx });
+    await TaskComment.create(
+      {
+        organizationId,
+        taskId: subtaskId,
+        userId,
+        comment: `Returned for revision (version ${latest.versionNumber}). Reviewer feedback: ${latest.decisionComment || 'none given'}`,
+      },
+      { transaction: tx },
+    );
+    await createActivityLog(
+      organizationId,
+      subtaskId,
+      userId,
+      TaskActivityAction.UPDATED,
+      {
+        type: 'SUBTASK_RETURNED',
+        deliverableId,
+        versionNumber: latest.versionNumber,
+        contributorId: first.submittedBy,
+        fromAssigneeId,
+      },
+      tx,
+    );
+    return first.submittedBy;
+  });
+
+  const { invalidateReviewObligations } = await import('./approval-obligations');
+  invalidateReviewObligations(organizationId);
+  void notifySubtaskAssigned(organizationId, subtaskId, contributorId, userId);
+  return { subtaskId, deliverableId, contributorId };
 }
 
 export interface RequiredDesignGate {

@@ -101,6 +101,7 @@ router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/reop
 router.get('/tasks/:taskId/deliverables/:deliverableId/revision-subtasks', [...taskIdParam, ...deliverableIdParam], validate, taskDeliverableController.listRevisionSubtasks);
 router.post('/tasks/:taskId/deliverables/:deliverableId/revision-subtasks', requirePermissionOverride('CREATE_TASKS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...createRevisionSubtaskValidation], validate, taskDeliverableController.createRevisionSubtask);
 router.post('/tasks/:taskId/deliverables/:deliverableId/withdraw', requirePermissionOverride('EDIT_TASKS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam], validate, taskDeliverableController.withdraw);
+router.post('/tasks/:taskId/deliverables/:deliverableId/return-to-contributor', requirePermissionOverride('EDIT_TASKS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam], validate, taskDeliverableController.returnToContributor);
 
 router.get('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/annotations', [...taskIdParam, ...deliverableIdParam, ...versionIdParam], validate, taskDeliverableAnnotationController.list);
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/annotations', requirePermissionOverride('CREATE_FILES', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...createAnnotationValidation], validate, taskDeliverableAnnotationController.create);

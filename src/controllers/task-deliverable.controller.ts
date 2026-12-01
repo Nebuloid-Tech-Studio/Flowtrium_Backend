@@ -353,3 +353,19 @@ export async function withdraw(req: AuthRequest, res: Response, next: NextFuncti
     handleTaskServiceError(err, res, next);
   }
 }
+
+/** The parent task's assignee returns a rejected subtask design to its original contributor, with the reviewer's feedback. */
+export async function returnToContributor(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const result = await taskDeliverableService.returnDesignToContributor(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+      req.params.deliverableId as string,
+    );
+    sendSuccess(res, result, 'Subtask returned to its contributor');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}

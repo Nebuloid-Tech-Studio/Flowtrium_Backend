@@ -22,7 +22,7 @@ import {
   getAssignedStatus,
   getCompletedStatus,
 } from './task-activity.service';
-import { getRequiredDeliverableApprovalState, requiredDesignGateFor } from './task-deliverable.service';
+import { getRequiredDeliverableApprovalState, mayParentResubmit, requiredDesignGateFor } from './task-deliverable.service';
 import { publishDrafts } from './design-submission.service';
 import { syncPendingDesigns } from './design-drive-sync.service';
 import { isRevisionState } from './task-revision-state';
@@ -609,7 +609,8 @@ export async function submitForReview(
 ): Promise<Record<string, unknown>> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
-  if (!taskAuthorization.canSubmitReview(ctx)) {
+  // The parent task's assignee may submit a subtask whose rejected design they revised, and only their own drafts.
+  if (!taskAuthorization.canSubmitReview(ctx) && !(await mayParentResubmit(ctx, organizationId, userId, taskId))) {
     throw new Error('Forbidden');
   }
 
