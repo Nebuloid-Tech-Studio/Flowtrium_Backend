@@ -1,0 +1,120 @@
+      ✓ pages by family and never splits one (14 ms)
+      ✓ shows all of an ongoing parent in Ongoing, and its completed work in Completed too (23 ms)
+      ✓ finds a completed subtask from Ongoing without counting it or its parent as ongoing (33 ms)
+      ✓ keeps Tasks as parents only (7 ms)
+    a parent task does not open every subtask of it
+      ✓ lists on the parent page only what each person may open, with matching counts (59 ms)
+      ✓ refuses the other ways of reading or changing a closed subtask (148 ms)
+      ✓ keeps it out of search, the calendar, activity logs and the dashboard (135 ms)
+      ✓ keeps its files and their counts out of Files and Assets (29 ms)
+      ✓ leaves a subtask open to whoever created it while nobody is assigned to it (82 ms)
+      ✓ hides a subtask's title in the description of a design copied from it (233 ms)
+    the task list tabs
+      ✓ counts every matching task, keeps completed ones out of overdue, and filters returned work (159 ms)
+    with Google Drive connected
+      ✓ sends nothing to Drive while a design is a draft (661 ms)
+      ✓ keeps the submission and the file when Drive fails, then copies it once on retry (705 ms)
+      ✓ reuses an upload whose answer was lost instead of copying it again (668 ms)
+      ✓ copies a file once when two retries run together (670 ms)
+      ✓ keeps a revised version out of Drive until it is resubmitted (1978 ms)
+      ✓ trashes only Drive files Flowtrium can prove it uploaded, and retries a failure (1541 ms)
+      ✓ deletes the private file of a replaced or removed draft, and of a deleted task (81 ms)
+    the design approvals list
+      ✓ offers Review to the Owner, their own work included (100 ms)
+      ✓ offers Review to an Admin (93 ms)
+      ✓ offers Review to the project manager, never their own work or upload, nor what the Owner assigned (87 ms)
+      ✓ offers Review to whoever assigned the task (55 ms)
+      ✓ offers Review to a co-manager who may approve (89 ms)
+      ✓ offers Review to the employee doing the work (91 ms)
+      ✓ lists only what is theirs to approve or to follow (42 ms)
+      ✓ offers nothing to someone whose Edit Approvals permission was reduced (28 ms)
+      ✓ needs both View Approvals and View Tasks (46 ms)
+      ✓ refuses filters it does not know (25 ms)
+      ✓ shows another organization none of it: records, counts or project choices (10 ms)
+      ✓ gives each card the number its list holds, for every viewer (597 ms)
+      ✓ calls the last seven calendar days in the organization timezone recent (39 ms)
+      ✓ combines search, project, status and submission dates, in the organization timezone (187 ms)
+      ✓ reaches every one of more than a hundred records, once, in a stable order (2091 ms)
+      ✓ keeps a hidden subtask out of records, search and project choices, and never names its parent (71 ms)
+      ✓ counts assigned work and past submissions as mine, and names the submitter rather than the uploader (80 ms)
+      ✓ keeps closed projects in the history and lets nothing be decided in them (253 ms)
+      ✓ refuses to save a decision in a project archived while it was being made (4 ms)
+      ✓ follows a design out of review, through resubmission and past a newer private draft (531 ms)
+      ✓ gives every timezone name the same answers, and each card the number its filter lists (545 ms)
+      ✓ tells the project page which task reviews wait on each viewer (146 ms)
+    review obligations: what each person must decide now
+      ✓ gives the Owner every review and design they may decide, and no one else the Owner-assigned one (55 ms)
+      ✓ gives a co-manager with approval rights what the manager gets, and only that (22 ms)
+      ✓ gives nothing to an assignee, a submitter or someone with no review to make (56 ms)
+      ✓ shows another organization none of these records (15 ms)
+      ✓ follows review decisions, resubmission and approval; reading does not clear an obligation (289 ms)
+      ✓ lets nobody decide when their Edit Approvals permission is restricted (15 ms)
+      ✓ marks and filters the global task list by the same obligations, and flags a parent with its waiting subtasks (137 ms)
+      ✓ keeps the parent of a waiting subtask in the Needs my review view, with the count beside it (47 ms)
+      ✓ serves a cached answer that a review decision clears at once (138 ms)
+      ✓ pages the task reviews most urgent first, with no page missing a review (886 ms)
+      ✓ is served on the approvals route, with the same total (47 ms)
+    review obligations beyond one page, subtasks, and the cache
+      ✓ counts and pages every review beyond the first hundred, with the same answer everywhere (256 ms)
+      ✓ answers the same obligation the same way for the list, the count and the decision rule (31 ms)
+      ✓ lets a subtask go to review, show on its parent, be approved, and come back after a return (431 ms)
+      ✓ serves a count a stale store still holds until a write goes through the API, and then clears it (135 ms)
+      ✓ refuses a decision by permission even while a stale count still lists it (114 ms)
+    the dashboard approval queue: the sidebar's answer, navigation, order and lifecycle
+      ✓ shows the owner and the manager the same numbers the sidebar shows (229 ms)
+      ✓ gives an employee who is only assigned work nothing to decide, and keeps the queue inside its organization (67 ms)
+      ✓ lists the most urgent items first, subtasks and designs included, and says where each one opens (18 ms)
+      ✓ removes an obligation when it is rejected or its design is approved, and restores it when resubmitted (158 ms)
+      ✓ shows nothing to review once every obligation is decided (446 ms)
+    starting work, and what each row shows for approvals
+      ✓ refuses the Owner and the Manager starting a task assigned to someone else, and changes nothing (37 ms)
+      ✓ lets the actual assignee start their own task (19 ms)
+      ✓ lets a Manager who is personally assigned start their own work (26 ms)
+      ✓ lets nobody start unassigned work (36 ms)
+      ✓ refuses a parent assignee starting a subtask that belongs to someone else, but lets the subtask assignee start it (39 ms)
+      ✕ offers Start work to the assignee only, from the server, on work waiting to start (47 ms)
+      ✓ marks no approval on work that has not been submitted, in any status, for anyone (172 ms)
+      ✓ marks a submitted task only for the viewer who may decide it, and clears the mark on send-back, resubmission and approval (349 ms)
+      ✓ shows the parent its waiting subtask, not an approval of its own, and marks the subtask itself (94 ms)
+      ✓ marks a design approval on its own, separately from the task review (175 ms)
+      ✓ shows another organization none of these rows (11 ms)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › project summary cards › follows role permissions
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 1
+    Received: 0
+
+      1557 |       expect((await summaryOf('colleague')).pendingApprovals).toBe(colleagueBefore);
+      1558 |       await submit('employee', parentId);
+    > 1559 |       expect((await summaryOf('colleague')).pendingApprovals).toBe(colleagueBefore + 1);
+           |                                                               ^
+      1560 |     });
+      1561 |
+      1562 |     it('changes with project, task and approval actions', async () => {
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:1559:63)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › starting work, and what each row shows for approvals › offers Start work to the assignee only, from the server, on work waiting to start
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: true
+    Received: false
+
+      4448 |       expect(await startable('owner', made.assigned)).toBe(false);
+      4449 |       expect(await startable('manager', made.assigned)).toBe(false);
+    > 4450 |       expect(await startable('manager', made.ownByManager)).toBe(true);
+           |                                                             ^
+      4451 |       expect(await startable('employee', made.toStart)).toBe(false);
+      4452 |       expect(await startable('employee', made.unassigned)).toBe(false);
+      4453 |     });
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:4450:61)
+
+Test Suites: 1 failed, 1 total
+Tests:       2 failed, 180 passed, 182 total
+Snapshots:   0 total
+Time:        88.562 s
+Ran all test suites matching src/__tests__/design-workflow.db.test.ts.

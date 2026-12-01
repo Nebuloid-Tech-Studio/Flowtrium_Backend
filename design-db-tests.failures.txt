@@ -1,0 +1,9 @@
+482:FAIL src/__tests__/design-workflow.db.test.ts (88.361 s)
+572:      ✕ follows role permissions (370 ms)
+689:      ✕ offers Start work to the assignee only, from the server, on work waiting to start (47 ms)
+698:    expect(received).toBe(expected) // Object.is equality
+700:    Expected: 1
+701:    Received: 0
+715:    expect(received).toBe(expected) // Object.is equality
+717:    Expected: true
+718:    Received: false
