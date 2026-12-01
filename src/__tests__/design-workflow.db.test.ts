@@ -4929,8 +4929,10 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(sub!.taskType).toBe('SUBTASK');
       expect(sub!.description).toBe('Off brand');
       expect(sub!.assigneeId).toBe(ids.employee);
+      // The designer is the assignee and the actor here: nobody is notified of their own assignment, so no notice is sent.
+      // The notice for a delegated revision is asserted in the HTTP test below.
       await settle();
-      expect(await noticesFor(subId, 'TASK_ASSIGNED')).not.toHaveLength(0);
+      expect(await noticesFor(subId, 'TASK_ASSIGNED')).toHaveLength(0);
       const listed = await api('manager', 'GET', revisionUrl(taskId, d));
       expect(listed.body.data.map((r: { subtaskId: string }) => r.subtaskId)).toEqual([subId]);
       expect(await designStatus(d.id)).toBe(DeliverableApprovalState.REJECTED);
