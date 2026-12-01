@@ -1,0 +1,9 @@
+482:FAIL src/__tests__/design-workflow.db.test.ts (100.368 s)
+612:      ✕ shows a project member only the subtasks they could open, and counts only those (132 ms)
+621:      ✕ refuses the other ways of reading or changing a closed subtask (23 ms)
+624:      ✕ leaves a subtask open to whoever created it while nobody is assigned to it (111 ms)
+761:    Received promise resolved instead of rejected
+777:    expect(received).toBe(expected) // Object.is equality
+779:    Expected: 403
+780:    Received: 200
+796:    Received promise resolved instead of rejected
