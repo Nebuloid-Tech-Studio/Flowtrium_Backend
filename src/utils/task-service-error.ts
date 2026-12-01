@@ -18,8 +18,11 @@ export class DeliverableApprovalGateError extends Error {
   public readonly code = REQUIRED_DELIVERABLES_NOT_APPROVED;
   public readonly blockingDeliverables: BlockingDeliverableInfo[];
 
-  constructor(blockingDeliverables: BlockingDeliverableInfo[]) {
-    super('Task cannot be approved until all required deliverables are approved.');
+  constructor(
+    blockingDeliverables: BlockingDeliverableInfo[],
+    message = 'Task cannot be approved until all required deliverables are approved.',
+  ) {
+    super(message);
     this.name = 'DeliverableApprovalGateError';
     this.blockingDeliverables = blockingDeliverables;
   }

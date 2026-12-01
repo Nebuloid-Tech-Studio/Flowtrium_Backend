@@ -562,8 +562,12 @@ function decisionFlagsFor(
   // A completed task can have its design changed only by the Owner, who reopens it with the design.
   const canChangeDecision =
     mayActOnDecision && row.approvalStatus === DeliverableApprovalState.APPROVED && (!dc.taskDone || dc.isOwner);
+  // Only the person the task is assigned to may ask for revision subtasks. The reviewer's authority does not grant it.
   const canCreateRevision =
-    mayActOnDecision &&
+    ctx.isAssignee &&
+    !ctx.projectCompleted &&
+    !ctx.projectArchived &&
+    row.versionNumber === deliverable.latestVersionNumber &&
     (row.approvalStatus === DeliverableApprovalState.REJECTED ||
       row.approvalStatus === DeliverableApprovalState.CHANGES_REQUESTED);
   return { canDecide, canChangeDecision, canCreateRevision };
@@ -1397,6 +1401,61 @@ export async function getRequiredDeliverableApprovalState(
     requiredCount: counted.length,
     approvedCount,
     blockingDeliverables,
+  };
+}
+
+export interface RequiredDesignGate {
+  requiredCount: number;
+  approvedCount: number;
+  /** Required designs without an approved latest version. */
+  blockingCount: number;
+  /** Blocking designs whose latest version is awaiting a decision that this viewer may make. */
+  awaitingMyReviewCount: number;
+  /** Blocking designs whose latest version was rejected or needs changes. */
+  revisionRequiredCount: number;
+  /** True when every required design is approved: the only state in which task-level review actions are offered. */
+  satisfied: boolean;
+}
+
+/** The gate summary for a task, as this viewer sees it. The approve and reject routes enforce the same gate. */
+export async function requiredDesignGateFor(
+  ctx: AccessContext,
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  taskId: string,
+): Promise<RequiredDesignGate> {
+  const state = await getRequiredDeliverableApprovalState(organizationId, taskId);
+  let awaitingMyReviewCount = 0;
+  let revisionRequiredCount = 0;
+  const blockingIds = state.blockingDeliverables.map((b) => b.id);
+  if (blockingIds.length > 0) {
+    const deliverables = await TaskDeliverable.findAll({ where: { organizationId, id: { [Op.in]: blockingIds } } });
+    const flags = await latestDecisionFlags(ctx, userRole, userId, organizationId, deliverables);
+    const versions = await TaskDeliverableVersion.findAll({
+      where: { organizationId, deliverableId: { [Op.in]: blockingIds } },
+    });
+    for (const version of versions) {
+      const deliverable = deliverables.find((d) => d.id === version.deliverableId);
+      if (!deliverable || version.versionNumber !== deliverable.latestVersionNumber) continue;
+      if (version.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL && flags.get(version.id)?.canDecide) {
+        awaitingMyReviewCount += 1;
+      }
+      if (
+        version.approvalStatus === DeliverableApprovalState.REJECTED ||
+        version.approvalStatus === DeliverableApprovalState.CHANGES_REQUESTED
+      ) {
+        revisionRequiredCount += 1;
+      }
+    }
+  }
+  return {
+    requiredCount: state.requiredCount,
+    approvedCount: state.approvedCount,
+    blockingCount: state.blockingDeliverables.length,
+    awaitingMyReviewCount,
+    revisionRequiredCount,
+    satisfied: state.canApprove,
   };
 }
 

@@ -4917,7 +4917,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
 
     it('creates a revision subtask for a rejected design: linked, carrying the feedback, assigned with a notice', async () => {
       const { taskId, d } = await decidedDesign('reject');
-      const res = await api('manager', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Revision — Poster' });
+      const res = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Revision — Poster' });
       expect(res.status).toBe(201);
       const subId = res.body.data.subtaskId as string;
       const sub = await M.Task.findByPk(subId);
@@ -4934,8 +4934,8 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
 
     it('allows several revision subtasks for one design version, one per request', async () => {
       const { taskId, d } = await decidedDesign('reject');
-      const first = await api('manager', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Revision for logo' });
-      const second = await api('manager', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Revision for colour' });
+      const first = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Revision for logo' });
+      const second = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Revision for colour' });
       expect(first.status).toBe(201);
       expect(second.status).toBe(201);
       expect(first.body.data.subtaskId).not.toBe(second.body.data.subtaskId);
@@ -4948,8 +4948,8 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       const { taskId, d } = await decidedDesign('reject');
       const key = requestKey();
       const body = { versionId: d.versionId, idempotencyKey: key, title: 'Retried revision' };
-      const created = await api('manager', 'POST', revisionUrl(taskId, d), body);
-      const retried = await api('manager', 'POST', revisionUrl(taskId, d), body);
+      const created = await api('employee', 'POST', revisionUrl(taskId, d), body);
+      const retried = await api('employee', 'POST', revisionUrl(taskId, d), body);
       expect(created.status).toBe(201);
       expect(retried.status).toBe(200);
       expect(retried.body.data.subtaskId).toBe(created.body.data.subtaskId);
@@ -4958,7 +4958,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       const concurrentKey = requestKey();
       const before = await childrenOf(taskId);
       const make = () =>
-        designRevision.createRevisionSubtask(...actor('manager'), taskId, d.id, {
+        designRevision.createRevisionSubtask(...actor('employee'), taskId, d.id, {
           versionId: d.versionId,
           idempotencyKey: concurrentKey,
           title: 'Raced revision',
@@ -4972,22 +4972,22 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
 
     it('refuses a request without a valid key, and a revision for an approved design, and one from someone without decision rights', async () => {
       const rejected = await decidedDesign('reject');
-      const noKey = await api('manager', 'POST', revisionUrl(rejected.taskId, rejected.d), { versionId: rejected.d.versionId, title: 'No key' });
+      const noKey = await api('employee', 'POST', revisionUrl(rejected.taskId, rejected.d), { versionId: rejected.d.versionId, title: 'No key' });
       expect(noKey.status).toBe(422);
 
       const approved = await decidedDesign('approve');
-      const notRejected = await api('manager', 'POST', revisionUrl(approved.taskId, approved.d), { versionId: approved.d.versionId, idempotencyKey: requestKey(), title: 'Not needed' });
+      const notRejected = await api('employee', 'POST', revisionUrl(approved.taskId, approved.d), { versionId: approved.d.versionId, idempotencyKey: requestKey(), title: 'Not needed' });
       expect(notRejected.status).toBe(400);
       expect(notRejected.body.message).toMatch(/rejected or needs changes/);
 
-      const byEmployee = await api('employee', 'POST', revisionUrl(rejected.taskId, rejected.d), { versionId: rejected.d.versionId, idempotencyKey: requestKey(), title: 'Self-assigned revision' });
-      expect(byEmployee.status).toBe(403);
+      const byUnrelated = await api('colleague', 'POST', revisionUrl(rejected.taskId, rejected.d), { versionId: rejected.d.versionId, idempotencyKey: requestKey(), title: 'Unrelated revision' });
+      expect(byUnrelated.status).toBe(403);
     });
 
     it('applies the subtask deadline rule to a revision subtask', async () => {
       const { taskId, d } = await decidedDesign('reject');
       await M.Task.update({ deadline: '2026-12-10' }, { where: { id: taskId } });
-      const late = await api('manager', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Late revision', deadline: '2026-12-12' });
+      const late = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Late revision', deadline: '2026-12-12' });
       expect(late.status).toBe(400);
       expect(late.body.message).toBe('Subtask deadline cannot be later than the parent task deadline.');
     });
@@ -5022,8 +5022,105 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
 
       const rejected = await decidedDesign('reject');
       const rejectedVersions: VersionView[] = await designs.listVersions(...actor('manager'), rejected.taskId, rejected.d.id);
-      expect(rejectedVersions[0].canCreateRevision).toBe(true);
+      expect(rejectedVersions[0].canCreateRevision).toBe(false);
+      const assigneeVersions: VersionView[] = await designs.listVersions(...actor('employee'), rejected.taskId, rejected.d.id);
+      expect(assigneeVersions[0].canCreateRevision).toBe(true);
       expect(rejectedVersions[0].canChangeDecision).toBe(false);
+    });
+
+    it('only the task assignee may ask for a revision: the Owner, a Manager and an unrelated employee are refused, even with a valid key', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      for (const who of ['owner', 'manager', 'colleague'] as const) {
+        const res = await api(who, 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Not theirs to delegate' });
+        expect(res.status).toBe(403);
+      }
+      expect(await childrenOf(taskId)).toBe(0);
+    });
+
+    it('an Owner assigned to their own task may ask for a revision of its design', async () => {
+      const taskId = await newTask('owner', 'Owner keeps the task');
+      const d = await draft('owner', taskId, 'Owner poster');
+      await submit('owner', taskId);
+      await designs.rejectVersion(...actor('manager'), taskId, d.id, d.versionId, 'Off brand');
+      const res = await api('owner', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Owner revision' });
+      expect(res.status).toBe(201);
+    });
+
+    it('reassignment moves the right: the former assignee is refused, even when retrying the same key; the new assignee may create', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      const key = requestKey();
+      const body = { versionId: d.versionId, idempotencyKey: key, title: 'Before reassignment' };
+      expect((await api('employee', 'POST', revisionUrl(taskId, d), body)).status).toBe(201);
+      await M.Task.update({ assigneeId: ids.colleague }, { where: { id: taskId } });
+      expect((await api('employee', 'POST', revisionUrl(taskId, d), body)).status).toBe(403);
+      const afterwards = await api('colleague', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'After reassignment' });
+      expect(afterwards.status).toBe(201);
+      expect(await childrenOf(taskId)).toBe(2);
+    });
+
+    it('a revision request from another organization is refused and creates nothing', async () => {
+      const { taskId, d } = await decidedDesign('reject');
+      const res = await api('otherOwner', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Cross organization' });
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect(await childrenOf(taskId)).toBe(0);
+    });
+
+    it('a design on a subtask is answered by the subtask assignee, not by the parent task assignee', async () => {
+      const parentId = await newTask('employee', 'Parent of a subtask design');
+      const subId: string = (
+        await M.Task.create({
+          organizationId: orgA,
+          projectId,
+          title: 'Subtask with a design',
+          statusId: statusIds.Assigned,
+          assigneeId: ids.colleague,
+          assignedBy: ids.manager,
+          createdBy: ids.manager,
+          parentTaskId: parentId,
+          taskType: TaskType.SUBTASK,
+          priority: 'MEDIUM',
+          progress: 0,
+        })
+      ).id;
+      const d = await draft('colleague', subId, 'Subtask poster');
+      await submit('colleague', subId);
+      await designs.rejectVersion(...actor('manager'), subId, d.id, d.versionId, 'Needs more contrast');
+      const byParent = await api('employee', 'POST', revisionUrl(subId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Parent answers' });
+      expect(byParent.status).toBe(403);
+      const bySubtaskAssignee = await api('colleague', 'POST', revisionUrl(subId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Assignee answers' });
+      expect(bySubtaskAssignee.status).toBe(201);
+    });
+
+    it('task-level Approve and Request Revision are offered only when every required design is approved', async () => {
+      const { taskId, d } = await decidedDesign('none');
+      const pending = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(pending.designGate.blockingCount).toBe(1);
+      expect(pending.designGate.awaitingMyReviewCount).toBe(1);
+      expect(pending.permissions.canApprove).toBe(false);
+      expect(pending.permissions.canReject).toBe(false);
+      await expect(reviews.approveTask(...actor('manager'), taskId)).rejects.toThrow(
+        'Task cannot be approved until all required deliverables are approved.',
+      );
+      await expect(reviews.rejectTask(...actor('manager'), taskId, 'Please revise')).rejects.toThrow(
+        'Designs must be approved before the task can be approved or sent back for changes.',
+      );
+
+      const assignee = await reviews.getTaskReviewPage(...actor('employee'), taskId);
+      expect(assignee.designGate.awaitingMyReviewCount).toBe(0);
+      expect(assignee.permissions.canApprove).toBe(false);
+
+      await approve('manager', taskId, d);
+      const cleared = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(cleared.designGate.satisfied).toBe(true);
+      expect(cleared.permissions.canApprove).toBe(true);
+    });
+
+    it('a rejected design is reported as needing revision, not as awaiting review', async () => {
+      const { taskId } = await decidedDesign('reject');
+      const page = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(page.designGate.revisionRequiredCount).toBe(1);
+      expect(page.designGate.awaitingMyReviewCount).toBe(0);
+      expect(page.permissions.canApprove).toBe(false);
     });
   });
 

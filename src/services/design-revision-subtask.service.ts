@@ -50,13 +50,13 @@ export interface RevisionSubtaskResult {
   created: boolean;
 }
 
-/** Who may ask for a revision: the same people who may decide the design (assigner, project manager, Owner). */
-function assertMayAnswerDesign(
-  ctx: Awaited<ReturnType<TaskAuthorizationService['resolve']>>,
-  userRole: Role,
-): void {
-  const isOwner = userRole === Role.OWNER;
-  if (!taskAuthorization.canApproveStage(ctx, 'manager') || (ctx.isAssignee && !isOwner)) {
+/**
+ * Only the person the task is assigned to may ask for a revision subtask, whatever their role. The reviewer gives the
+ * feedback and decides the design; the assignee decides whether to revise it personally or to delegate the revision.
+ * An Owner, Manager, Admin or Super Admin who is not the assignee is refused here.
+ */
+function assertMayAnswerDesign(ctx: Awaited<ReturnType<TaskAuthorizationService['resolve']>>): void {
+  if (!ctx.isAssignee) {
     throw new Error('Forbidden');
   }
 }
@@ -74,7 +74,7 @@ export async function createRevisionSubtask(
   if (!taskAuthorization.canViewTask(ctx)) throw new Error('Forbidden');
   if (ctx.projectCompleted) throw new Error(REOPEN_PROJECT_COMPLETED);
   if (ctx.projectArchived) throw new Error(REOPEN_PROJECT_ARCHIVED);
-  assertMayAnswerDesign(ctx, userRole);
+  assertMayAnswerDesign(ctx);
   if (!isIdempotencyKey(input.idempotencyKey)) {
     throw new Error(REVISION_KEY_INVALID);
   }

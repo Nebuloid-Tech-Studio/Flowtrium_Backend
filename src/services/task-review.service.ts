@@ -22,7 +22,7 @@ import {
   getAssignedStatus,
   getCompletedStatus,
 } from './task-activity.service';
-import { getRequiredDeliverableApprovalState } from './task-deliverable.service';
+import { getRequiredDeliverableApprovalState, requiredDesignGateFor } from './task-deliverable.service';
 import { publishDrafts } from './design-submission.service';
 import { syncPendingDesigns } from './design-drive-sync.service';
 import { isRevisionState } from './task-revision-state';
@@ -152,6 +152,9 @@ export interface TaskReviewPermissions extends TaskPermissions {
 }
 
 type ApprovalStage = 'manager' | 'owner';
+
+/** Refusal for a task-level send-back while required designs are not approved (the same gate as approval). */
+const DESIGNS_BLOCK_TASK_REVIEW = 'Designs must be approved before the task can be approved or sent back for changes.';
 
 /**
  * Oldest first. The review timeline and approval state look for "the last approval after the
@@ -312,6 +315,8 @@ export function computeApproval(
   task: Record<string, any>,
   logs: ReviewLog[],
   ctx: TaskAccessContext,
+  /** Every required design is approved. Task-level Approve and Request Revision wait for it at every stage. */
+  designsSatisfied: boolean,
 ): ApprovalInfo {
   const stages = buildApprovalStages(workflow);
   const completed = isTaskCompleted(task);
@@ -323,7 +328,7 @@ export function computeApproval(
   let canApprove = false;
   let canReject = false;
   if (pendingStage && inReview) {
-    canApprove = taskAuthorization.canApproveStage(ctx, pendingStage) && !isOwnWork(ctx);
+    canApprove = taskAuthorization.canApproveStage(ctx, pendingStage) && !isOwnWork(ctx) && designsSatisfied;
     canReject = canApprove;
   }
   // The Owner outranks every other approver and may send a finished task back for changes.
@@ -433,7 +438,8 @@ export async function getTaskReviewPage(
     user: c.user || null,
   }));
 
-  const approval = computeApproval(workflow, t, logs, ctx);
+  const designGate = await requiredDesignGateFor(ctx, userRole, userId, organizationId, taskId);
+  const approval = computeApproval(workflow, t, logs, ctx, designGate.satisfied);
   const reviewTimeline = buildReviewTimeline(t, logs);
   const activityTimeline: Array<Record<string, unknown>> = logs
     .filter((log) => mayReadHistoryEntry(scope, t.projectId, log.details, subtasksById))
@@ -512,6 +518,7 @@ export async function getTaskReviewPage(
     members,
     status: t.taskStatus || null,
     needsRevision: isRevisionState(t.taskStatus?.name, lastTransition ?? null),
+    designGate,
     summary,
     permissions: {
       ...buildReviewPagePermissions(ctx, approval, t.taskStatus ? { name: t.taskStatus.name, isCompleted: t.taskStatus.isCompleted === true } : null),
@@ -716,11 +723,9 @@ export async function approveTask(
   const oldStatusId = task.statusId;
   const oldStatusName = t.taskStatus?.name || null;
 
-  // Deliverable gate: a task can only receive FINAL approval once every
-  // required deliverable has an APPROVED latest version. Checked eagerly here
-  // (no transaction needed) and re-checked with row locks inside the approval
-  // transaction to close the stale-state race.
-  if (finalApproval) {
+  // Deliverable gate: a task can be approved at any stage only once every required deliverable has an APPROVED latest
+  // version. Checked eagerly here and re-checked with row locks inside the approval transaction.
+  {
     const gate = await getRequiredDeliverableApprovalState(organizationId, taskId);
     if (!gate.canApprove) {
       throw new DeliverableApprovalGateError(gate.blockingDeliverables);
@@ -733,14 +738,14 @@ export async function approveTask(
     if (locked.statusId !== oldStatusId) {
       throw new Error(TASK_CHANGED_DURING_DECISION);
     }
+    const gate = await getRequiredDeliverableApprovalState(organizationId, taskId, {
+      transaction: tx,
+      lock: true,
+    });
+    if (!gate.canApprove) {
+      throw new DeliverableApprovalGateError(gate.blockingDeliverables);
+    }
     if (finalApproval) {
-      const gate = await getRequiredDeliverableApprovalState(organizationId, taskId, {
-        transaction: tx,
-        lock: true,
-      });
-      if (!gate.canApprove) {
-        throw new DeliverableApprovalGateError(gate.blockingDeliverables);
-      }
       const completed = await getCompletedStatus(organizationId);
       await task.update(
         { statusId: completed.id, progress: 100, updatedBy: userId },
@@ -863,6 +868,10 @@ export async function rejectTask(
     if (!taskAuthorization.canApproveStage(ctx, pendingStage) || isOwnWork(ctx)) {
       throw new Error('Forbidden');
     }
+    const gate = await getRequiredDeliverableApprovalState(organizationId, taskId);
+    if (!gate.canApprove) {
+      throw new DeliverableApprovalGateError(gate.blockingDeliverables, DESIGNS_BLOCK_TASK_REVIEW);
+    }
   }
 
   const oldStatusId = task.statusId;
@@ -873,6 +882,12 @@ export async function rejectTask(
     const locked = await lockTask(organizationId, taskId, tx);
     if (locked.statusId !== oldStatusId) {
       throw new Error(TASK_CHANGED_DURING_DECISION);
+    }
+    if (!reopened) {
+      const gate = await getRequiredDeliverableApprovalState(organizationId, taskId, { transaction: tx, lock: true });
+      if (!gate.canApprove) {
+        throw new DeliverableApprovalGateError(gate.blockingDeliverables, DESIGNS_BLOCK_TASK_REVIEW);
+      }
     }
     await sendTaskBackInTransaction(tx, {
       organizationId,

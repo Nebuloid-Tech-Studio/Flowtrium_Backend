@@ -99,7 +99,8 @@ router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/requ
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/reject', requirePermissionOverride('EDIT_APPROVALS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...rejectVersionValidation], validate, taskDeliverableController.reject);
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/reopen', requirePermissionOverride('EDIT_APPROVALS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...reopenVersionValidation], validate, taskDeliverableController.reopenVersion);
 router.get('/tasks/:taskId/deliverables/:deliverableId/revision-subtasks', [...taskIdParam, ...deliverableIdParam], validate, taskDeliverableController.listRevisionSubtasks);
-router.post('/tasks/:taskId/deliverables/:deliverableId/revision-subtasks', requirePermissionOverride('CREATE_TASKS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...createRevisionSubtaskValidation], validate, taskDeliverableController.createRevisionSubtask);
+// Authority is the task's assignee, decided in the service (not a general creation permission).
+router.post('/tasks/:taskId/deliverables/:deliverableId/revision-subtasks', [...taskIdParam, ...deliverableIdParam, ...createRevisionSubtaskValidation], validate, taskDeliverableController.createRevisionSubtask);
 
 router.get('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/annotations', [...taskIdParam, ...deliverableIdParam, ...versionIdParam], validate, taskDeliverableAnnotationController.list);
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/annotations', requirePermissionOverride('CREATE_FILES', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...createAnnotationValidation], validate, taskDeliverableAnnotationController.create);
