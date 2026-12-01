@@ -1,0 +1,27 @@
+482:FAIL src/__tests__/design-workflow.db.test.ts (98.11 s)
+656:      ✕ follows a design out of review, through resubmission and past a newer private draft (161 ms)
+721:      ✕ creates a revision subtask for a rejected design: linked, carrying the feedback, assigned with a notice (150 ms)
+722:      ✕ allows several revision subtasks for one design version, one per request (171 ms)
+723:      ✕ a retry with the same key creates nothing new, and concurrent requests with one key create one subtask (209 ms)
+725:      ✕ applies the subtask deadline rule to a revision subtask (139 ms)
+730:      ✕ reassignment moves the right: the former assignee is refused, even when retrying the same key; the new assignee may create (141 ms)
+732:      ✕ a design on a subtask is answered by the subtask assignee, not by the parent task assignee (154 ms)
+738:    DeliverableApprovalGateError: Designs must be approved before the task can be approved or sent back for changes.
+753:    expect(received).toBe(expected) // Object.is equality
+755:    Expected: 201
+756:    Received: 404
+770:    expect(received).toBe(expected) // Object.is equality
+772:    Expected: 201
+773:    Received: 404
+787:    expect(received).toBe(expected) // Object.is equality
+789:    Expected: 201
+790:    Received: 404
+804:    expect(received).toBe(expected) // Object.is equality
+806:    Expected: 400
+807:    Received: 404
+821:    expect(received).toBe(expected) // Object.is equality
+823:    Expected: 201
+824:    Received: 404
+838:    expect(received).toBe(expected) // Object.is equality
+840:    Expected: 201
+841:    Received: 400
