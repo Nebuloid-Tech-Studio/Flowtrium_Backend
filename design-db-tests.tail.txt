@@ -1,0 +1,120 @@
+    Expected: 201
+    Received: 404
+
+      4923 |       const { taskId, d } = await decidedDesign('reject');
+      4924 |       const res = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Revision — Poster' });
+    > 4925 |       expect(res.status).toBe(201);
+           |                          ^
+      4926 |       const subId = res.body.data.subtaskId as string;
+      4927 |       const sub = await M.Task.findByPk(subId);
+      4928 |       expect(sub!.parentTaskId).toBe(taskId);
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:4925:26)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › changing an approved design, and revision subtasks for rejected designs › allows several revision subtasks for one design version, one per request
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 201
+    Received: 404
+
+      4941 |       const first = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Revision for logo' });
+      4942 |       const second = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Revision for colour' });
+    > 4943 |       expect(first.status).toBe(201);
+           |                            ^
+      4944 |       expect(second.status).toBe(201);
+      4945 |       expect(first.body.data.subtaskId).not.toBe(second.body.data.subtaskId);
+      4946 |       expect(await childrenOf(taskId)).toBe(2);
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:4943:28)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › changing an approved design, and revision subtasks for rejected designs › a retry with the same key creates nothing new, and concurrent requests with one key create one subtask
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 201
+    Received: 404
+
+      4955 |       const created = await api('employee', 'POST', revisionUrl(taskId, d), body);
+      4956 |       const retried = await api('employee', 'POST', revisionUrl(taskId, d), body);
+    > 4957 |       expect(created.status).toBe(201);
+           |                              ^
+      4958 |       expect(retried.status).toBe(200);
+      4959 |       expect(retried.body.data.subtaskId).toBe(created.body.data.subtaskId);
+      4960 |       expect(await childrenOf(taskId)).toBe(1);
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:4957:30)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › changing an approved design, and revision subtasks for rejected designs › applies the subtask deadline rule to a revision subtask
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 400
+    Received: 404
+
+      4993 |       await M.Task.update({ deadline: '2026-12-10' }, { where: { id: taskId } });
+      4994 |       const late = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Late revision', deadline: '2026-12-12' });
+    > 4995 |       expect(late.status).toBe(400);
+           |                           ^
+      4996 |       expect(late.body.message).toBe('Subtask deadline cannot be later than the parent task deadline.');
+      4997 |     });
+      4998 |
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:4995:27)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › changing an approved design, and revision subtasks for rejected designs › reassignment moves the right: the former assignee is refused, even when retrying the same key; the new assignee may create
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 201
+    Received: 404
+
+      5055 |       const key = requestKey();
+      5056 |       const body = { versionId: d.versionId, idempotencyKey: key, title: 'Before reassignment' };
+    > 5057 |       expect((await api('employee', 'POST', revisionUrl(taskId, d), body)).status).toBe(201);
+           |                                                                                    ^
+      5058 |       await M.Task.update({ assigneeId: ids.colleague }, { where: { id: taskId } });
+      5059 |       expect((await api('employee', 'POST', revisionUrl(taskId, d), body)).status).toBe(403);
+      5060 |       const afterwards = await api('colleague', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'After reassignment' });
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:5057:84)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › changing an approved design, and revision subtasks for rejected designs › a design on a subtask is answered by the subtask assignee, not by the parent task assignee
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 201
+    Received: 400
+
+      5093 |       expect(byParent.status).toBe(403);
+      5094 |       const bySubtaskAssignee = await api('colleague', 'POST', revisionUrl(subId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Assignee answers' });
+    > 5095 |       expect(bySubtaskAssignee.status).toBe(201);
+           |                                        ^
+      5096 |     });
+      5097 |
+      5098 |     it('task-level Approve and Request Revision are offered only when every required design is approved', async () => {
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:5095:40)
+
+  ● private design drafts, explicit submission and review rounds (PostgreSQL) › changing an approved design, and revision subtasks for rejected designs › an ordinary employee assignee without CREATE_TASKS creates a revision over HTTP and assigns it to an eligible colleague
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 403
+    Received: 422
+
+      5132 |       // The general subtask route refuses this employee: they do not hold CREATE_TASKS.
+      5133 |       const generic = await api('employee', 'POST', `/api/tasks/${taskId}/subtasks`, { title: 'Generic subtask' });
+    > 5134 |       expect(generic.status).toBe(403);
+           |                              ^
+      5135 |       // The revision route, with the assignee rule as its only authority, accepts the same person.
+      5136 |       const res = await api('employee', 'POST', revisionUrl(taskId, d), {
+      5137 |         versionId: d.versionId,
+
+      at Object.<anonymous> (src/__tests__/design-workflow.db.test.ts:5134:30)
+
+Test Suites: 1 failed, 1 total
+Tests:       8 failed, 215 passed, 223 total
+Snapshots:   0 total
+Time:        97.529 s
+Ran all test suites matching src/__tests__/design-workflow.db.test.ts.
