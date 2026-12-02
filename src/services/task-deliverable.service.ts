@@ -1501,7 +1501,8 @@ export async function withdrawDesign(
   deliverableId: string,
 ): Promise<Record<string, unknown>> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
-  if (!taskAuthorization.canViewTask(ctx) || (!ctx.isAssignee && !ctx.parentAssignee)) {
+  // The parent task's assignee is not thereby a viewer of the subtask: only the design-level revision rule applies.
+  if (!ctx.isAssignee && !ctx.parentAssignee) {
     throw new Error('Forbidden');
   }
   if (ctx.projectCompleted || ctx.projectArchived) {
@@ -1624,7 +1625,8 @@ export async function returnDesignToContributor(
   deliverableId: string,
 ): Promise<Record<string, unknown>> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId: subtaskId });
-  if (!taskAuthorization.canViewTask(ctx) || !ctx.parentAssignee) {
+  // The parent task's assignee is not a viewer of the subtask: only the design-level revision rule applies.
+  if (!ctx.parentAssignee) {
     throw new Error('Forbidden');
   }
   if (ctx.projectCompleted || ctx.projectArchived) {
