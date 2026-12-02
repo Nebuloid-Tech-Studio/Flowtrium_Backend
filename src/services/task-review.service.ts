@@ -22,7 +22,7 @@ import {
   getAssignedStatus,
   getCompletedStatus,
 } from './task-activity.service';
-import { getRequiredDeliverableApprovalState, parentRevisionScope, requiredDesignGateFor } from './task-deliverable.service';
+import { getRequiredDeliverableApprovalState, parentRevisionScope, requiredDesignGateFor, unsubmittedScope } from './task-deliverable.service';
 import { publishDrafts } from './design-submission.service';
 import { syncPendingDesigns } from './design-drive-sync.service';
 import { isRevisionState } from './task-revision-state';
@@ -629,14 +629,19 @@ export async function submitForReview(
     if (current?.isCompleted) {
       throw new Error('Cannot submit a completed task for review');
     }
-    if (task.statusId === target.id) {
-      throw new Error('Task is already under review');
-    }
-
+    const underReview = task.statusId === target.id;
     const oldStatusId = task.statusId;
-    // The parent task's assignee publishes only their own corrected designs, decided against the designs as they are now.
     let scope: string[] | undefined;
-    if (!taskAuthorization.canSubmitReview(ctx)) {
+    if (underReview) {
+      // Already in review, the assignee may submit only the required designs that were never submitted: the blocker the
+      // review waits for. The review round continues; its status does not change.
+      const own = ctx.isAssignee ? await unsubmittedScope(organizationId, taskId, userId, tx) : [];
+      if (own.length === 0) {
+        throw new Error('Task is already under review');
+      }
+      scope = own;
+    } else if (!taskAuthorization.canSubmitReview(ctx)) {
+      // The parent task's assignee publishes only their own corrected designs, decided against the designs as they are now.
       scope = await parentRevisionScope(ctx, organizationId, userId, taskId, tx);
       if (scope.length === 0) {
         throw new Error('Forbidden');
@@ -644,14 +649,16 @@ export async function submitForReview(
     }
     const published = await publishDrafts(organizationId, task, userId, tx, scope);
     designCount = published.length;
-    await task.update({ statusId: target.id, updatedBy: userId }, { transaction: tx });
+    if (!underReview) {
+      await task.update({ statusId: target.id, updatedBy: userId }, { transaction: tx });
+    }
     await createActivityLog(
       organizationId,
       task.id,
       userId,
       TaskActivityAction.STATUS_CHANGED,
       {
-        transition: 'SUBMITTED_FOR_REVIEW',
+        transition: underReview ? 'DESIGN_SUBMITTED_IN_REVIEW' : 'SUBMITTED_FOR_REVIEW',
         stage: null,
         fromStatusId: oldStatusId,
         toStatusId: target.id,

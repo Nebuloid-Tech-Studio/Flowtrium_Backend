@@ -135,10 +135,17 @@ function accessFor(ctx: TaskAccessContext, integratedBy: number | null): DraftAc
  * author, the latest submitted version for reviewers. While it is a draft, `lastSubmittedVersion` carries what was
  * submitted before, with the reviewer's feedback.
  */
+const NO_UNSUBMITTED_ACTIONS: UnsubmittedActions = {
+  canDeleteEmpty: false,
+  canUploadUnsubmitted: false,
+  canSubmitUnsubmitted: false,
+};
+
 function toDeliverableJson(
   deliverable: TaskDeliverable,
   access: DraftAccess,
   flags: Map<string, DecisionFlags> = new Map(),
+  actions: UnsubmittedActions = NO_UNSUBMITTED_ACTIONS,
 ): Record<string, unknown> {
   const j = deliverable.toJSON() as any;
   const versions: any[] = (j.versions || [])
@@ -155,6 +162,7 @@ function toDeliverableJson(
     deliveryType: latest ? latest.deliveryType : null,
     approvalStatus: latest ? latest.approvalStatus : null,
     withdrawn: j.withdrawnAt != null,
+    ...actions,
     // Who contributed, from the persisted submission records only: the first submitted version's submitter is the
     // original contributor; the latest submitted version's submitter is who submitted the current design. Reassigning
     // the task changes neither.
@@ -242,14 +250,36 @@ async function isInReview(organizationId: string, task: { statusId: string } | n
  * Locks the task row for a draft change. A submission takes the same lock, so an upload either lands before it (and is
  * published with it) or sees the task under review and is refused.
  */
-async function lockTaskForDrafting(organizationId: string, taskId: string, tx: Transaction): Promise<void> {
+/**
+ * Locks the task for a draft change. Outside a review any draft change may proceed. During a review only one change is
+ * allowed: the task's assignee uploading a required design that was never submitted (recovery). That is decided here,
+ * under the locks, from the locked task's assignee and the locked design, so it cannot be granted from stale data.
+ * Task first, then the design: the same order as every other change.
+ */
+async function lockTaskForDrafting(
+  organizationId: string,
+  taskId: string,
+  tx: Transaction,
+  recovery?: { userId: number; deliverableId: string },
+): Promise<void> {
   const task = await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
   if (!task) {
     throw new Error('Task not found');
   }
-  if (await isInReview(organizationId, task)) {
-    throw new Error(DESIGNS_LOCKED_IN_REVIEW);
+  if (!(await isInReview(organizationId, task))) {
+    return;
   }
+  if (recovery && task.assigneeId === recovery.userId) {
+    const design = await TaskDeliverable.findOne({
+      where: { id: recovery.deliverableId, taskId, organizationId },
+      transaction: tx,
+      lock: tx.LOCK.UPDATE,
+    });
+    if (design && isUnsubmittedRequired(design)) {
+      return;
+    }
+  }
+  throw new Error(DESIGNS_LOCKED_IN_REVIEW);
 }
 
 /** Loaded when needed, so that the design service does not pull in the visibility rules on its own. */
@@ -289,7 +319,7 @@ export async function listDeliverables(
   const designs = rows
     .map((row) => ({ row, access: accessFor(ctx, integrators.get(row.id) ?? null) }))
     .filter(({ row, access }) => canSeeDeliverable(row, (row as any).versions ?? [], access))
-    .map(({ row, access }) => toDeliverableJson(row, access, flags));
+    .map(({ row, access }) => toDeliverableJson(row, access, flags, unsubmittedActionsFor(ctx, row, userId)));
   await markExpiredFiles(organizationId, designs.flatMap(versionsShownIn));
   await hideClosedSources(userRole, userId, organizationId, designs);
   return designs;
@@ -309,7 +339,7 @@ export async function getDeliverable(
   }
 
   const { record, access } = await loadVisibleDeliverable(ctx, taskId, deliverableId);
-  const design = toDeliverableJson(record, access, await latestDecisionFlags(ctx, userRole, userId, organizationId, [record]));
+  const design = toDeliverableJson(record, access, await latestDecisionFlags(ctx, userRole, userId, organizationId, [record]), unsubmittedActionsFor(ctx, record, userId));
   await markExpiredFiles(organizationId, versionsShownIn(design));
   await hideClosedSources(userRole, userId, organizationId, [design]);
   return design;
@@ -475,7 +505,9 @@ export async function deleteDeliverable(
 ): Promise<void> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
-  if (!taskAuthorization.canEditTask(ctx)) {
+  const canEdit = taskAuthorization.canEditTask(ctx);
+  // Only the assignee may remove a design, and only one with no versions at all: an empty design is never a decision.
+  if (!canEdit && !ctx.isAssignee) {
     throw new Error('Forbidden');
   }
 
@@ -497,8 +529,17 @@ export async function deleteDeliverable(
   if (record.approvalStatus !== null && record.approvalStatus !== DeliverableApprovalState.DRAFT) {
     throw new Error('Cannot delete a deliverable that has entered the approval workflow');
   }
+  if (!canEdit && (record.versions ?? []).length > 0) {
+    throw new Error('Forbidden');
+  }
 
   return sequelize.transaction(async (tx: Transaction) => {
+    // Under the lock, the design is still empty (a draft uploaded meanwhile is not removed silently).
+    await TaskDeliverable.findOne({ where: { id: deliverableId, taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
+    const versionCount = await TaskDeliverableVersion.count({ where: { organizationId, deliverableId }, transaction: tx });
+    if (!canEdit && versionCount > 0) {
+      throw new Error('Forbidden');
+    }
     if (record.latestVersionNumber !== null) {
       await createActivityLog(
         organizationId,
@@ -648,6 +689,59 @@ async function latestDecisionFlags(
     }
   }
   return flags;
+}
+
+/** A required design that has never been submitted, not withdrawn: the blocker a review waits for. */
+export function isUnsubmittedRequired(d: { requiresApproval: boolean; latestVersionNumber: number | null; withdrawnAt: Date | null }): boolean {
+  return d.requiresApproval && d.latestVersionNumber === null && d.withdrawnAt === null;
+}
+
+/** The required designs of this task that were never submitted and carry a draft of this person's own. */
+export async function unsubmittedScope(
+  organizationId: string,
+  taskId: string,
+  userId: number,
+  tx: Transaction,
+): Promise<string[]> {
+  const deliverables = await TaskDeliverable.findAll({
+    where: { organizationId, taskId },
+    attributes: ['id', 'requiresApproval', 'latestVersionNumber', 'withdrawnAt'],
+    transaction: tx,
+    lock: tx.LOCK.UPDATE,
+  });
+  const candidates = deliverables.filter((d) => isUnsubmittedRequired(d)).map((d) => d.id);
+  if (candidates.length === 0) return [];
+  const mine = await TaskDeliverableVersion.findAll({
+    where: {
+      organizationId,
+      deliverableId: { [Op.in]: candidates },
+      approvalStatus: DeliverableApprovalState.DRAFT,
+      uploadedBy: userId,
+    },
+    attributes: ['deliverableId'],
+    transaction: tx,
+  });
+  const withMine = new Set(mine.map((v) => v.deliverableId));
+  return candidates.filter((id) => withMine.has(id));
+}
+
+/** Actions the assignee may take on a design that has no submitted version. Server-decided; the card only shows them. */
+export interface UnsubmittedActions {
+  canDeleteEmpty: boolean;
+  canUploadUnsubmitted: boolean;
+  canSubmitUnsubmitted: boolean;
+}
+
+export function unsubmittedActionsFor(ctx: AccessContext, row: TaskDeliverable, userId: number): UnsubmittedActions {
+  const open = !ctx.projectCompleted && !ctx.projectArchived;
+  const versions = row.versions ?? [];
+  const unsubmitted = ctx.isAssignee && open && isUnsubmittedRequired(row);
+  return {
+    canDeleteEmpty: ctx.isAssignee && open && versions.length === 0,
+    canUploadUnsubmitted: unsubmitted,
+    canSubmitUnsubmitted:
+      unsubmitted && versions.some((v) => v.approvalStatus === DeliverableApprovalState.DRAFT && v.uploadedBy === userId),
+  };
 }
 
 /** The submitters of a design's submitted versions, from the version records. Drafts carry no submission. */
@@ -808,8 +902,10 @@ export async function createVersion(
   }
 
   // Checked before the file is stored; checked again under the task lock when the version is saved.
-  const { access } = await loadVisibleDeliverable(ctx, taskId, deliverableId);
-  if (await isInReview(organizationId, ctx.task)) {
+  const { access, record: target } = await loadVisibleDeliverable(ctx, taskId, deliverableId);
+  // During a review the assignee may still upload a required design that was never submitted: that is the blocker the
+  // review waits for. Its draft is submitted in the review (submitForReview), not here.
+  if ((await isInReview(organizationId, ctx.task)) && !(ctx.isAssignee && isUnsubmittedRequired(target))) {
     throw new Error(DESIGNS_LOCKED_IN_REVIEW);
   }
 
@@ -847,7 +943,7 @@ export async function createVersion(
 
   try {
     const saved = await sequelize.transaction(async (tx: Transaction) => {
-      await lockTaskForDrafting(organizationId, taskId, tx);
+      await lockTaskForDrafting(organizationId, taskId, tx, { userId, deliverableId });
       // Row lock on the deliverable serializes concurrent uploads so each new
       // version gets a unique version number.
       const deliverable = await TaskDeliverable.findOne({
@@ -1471,7 +1567,7 @@ export async function getRequiredDeliverableApprovalState(
       blockingDeliverables.push({
         id: deliverable.id,
         // An approver must not learn the name of a draft they cannot open.
-        name: neverSubmitted.has(deliverable.id) ? 'An unsubmitted design' : deliverable.name,
+        name: deliverable.name,
         approvalStatus: latest ? latest.approvalStatus : null,
         latestVersionNumber: latest ? latest.versionNumber : deliverable.latestVersionNumber,
       });

@@ -3958,6 +3958,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         });
         bulk.push(row.id);
       }
+      // The fixture writes directly, bypassing the write paths that clear the review cache. Clear it as those paths do.
+      const { invalidateReviewObligations } = await import('../services/approval-obligations');
+      invalidateReviewObligations(orgA);
       // Rows written directly do not pass through the API, so earlier answers are cleared here.
       (await import('../services/approval-obligations')).invalidateReviewObligations(orgA);
     });
@@ -5485,6 +5488,106 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       const approved = await subtaskUnderParent('approve');
       await expect(upload('employee', approved.subId, approved.d.id, 'nope.png')).rejects.toThrow('Forbidden');
       expect((await api('employee', 'POST', withdrawUrl(approved.subId, approved.d))).status).toBe(403);
+    });
+
+    it('production shape: a removed approved design leaves the obligations; an empty required design is named and resolved in review; the task is then approved', async () => {
+      const { WITHDRAWN_NO_DECISION } = await import('../services/design-withdrawal-rules');
+      const taskId = await newTask('employee', 'Production shaped task');
+      const a = await draft('employee', taskId, 'Frame A');
+      const b = await draft('employee', taskId, 'Frame B');
+      const c = await draft('employee', taskId, 'Frame C');
+      const empty = await designs.createDeliverable(...actor('employee'), taskId, { name: 'Empty design', requiresApproval: true });
+      await submit('employee', taskId);
+      for (const x of [a, b, c]) await approve('manager', taskId, x);
+      let page = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(page.designGate.blockingDesigns).toEqual([{ name: 'Empty design', reason: 'NOT_SUBMITTED' }]);
+      expect(page.permissions.canApprove).toBe(false);
+
+      // Frame B is removed from the active submission: its approval record stays, and it is no longer an active item.
+      expect((await api('employee', 'POST', `/api/tasks/${taskId}/deliverables/${b.id}/withdraw`)).status).toBe(200);
+      const listed: Array<{ id: string; withdrawn: boolean; latestVersion: { approvalStatus: string; canDecide?: boolean } | null }> =
+        await list('manager', taskId);
+      const frameB = listed.find((x) => x.id === b.id);
+      expect(frameB?.withdrawn).toBe(true);
+      expect(frameB?.latestVersion?.approvalStatus).toBe(DeliverableApprovalState.APPROVED);
+      expect(frameB?.latestVersion?.canDecide).toBe(false);
+      expect((await versionRow(b.versionId)).decidedAt).not.toBeNull();
+      await expect(approve('manager', taskId, b)).rejects.toThrow(WITHDRAWN_NO_DECISION);
+
+      // The empty design is still named, and still blocks; nobody else can resolve it.
+      page = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(page.designGate.blockingDesigns).toEqual([{ name: 'Empty design', reason: 'NOT_SUBMITTED' }]);
+      await expect(reviews.approveTask(...actor('manager'), taskId)).rejects.toThrow('required deliverables');
+      // A design the viewer cannot see is concealed with the same answer as an unknown one, and nothing is written.
+      const versionsBefore = await M.Version.count({ where: { deliverableId: empty.id } });
+      await expect(upload('colleague', taskId, empty.id, 'nope.png')).rejects.toThrow('Deliverable not found');
+      expect(await M.Version.count({ where: { deliverableId: empty.id } })).toBe(versionsBefore);
+
+      // The assignee resolves it while the task is under review: upload, then submit in review.
+      const fixed = await upload('employee', taskId, empty.id, 'empty-now-designed.png');
+      await reviews.submitForReview(...actor('employee'), taskId);
+      expect(await statusOf(taskId)).toBe(statusIds['Under Review']);
+      expect((await M.Version.findByPk(fixed.id)).approvalStatus).toBe(DeliverableApprovalState.PENDING_APPROVAL);
+      page = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(page.designGate.blockingDesigns).toEqual([{ name: 'Empty design', reason: 'AWAITING_MY_DECISION' }]);
+
+      await approve('manager', taskId, { id: empty.id, versionId: fixed.id });
+      page = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(page.designGate.satisfied).toBe(true);
+      expect(page.permissions.canApprove).toBe(true);
+      await reviews.approveTask(...actor('manager'), taskId);
+      expect(await statusOf(taskId)).toBe(statusIds.Completed);
+      // History intact: Frame B's approval and Frame A's approval are still on record.
+      expect((await versionRow(b.versionId)).approvalStatus).toBe(DeliverableApprovalState.APPROVED);
+      expect((await versionRow(a.versionId)).approvalStatus).toBe(DeliverableApprovalState.APPROVED);
+    });
+
+    it('during a review the assignee may upload only the design that was never submitted, not a submitted one', async () => {
+      const taskId = await newTask('employee', 'Recovery scope task');
+      const submitted = await draft('employee', taskId, 'Submitted frame');
+      const blocker = await designs.createDeliverable(...actor('employee'), taskId, { name: 'Blocking design', requiresApproval: true });
+      await submit('employee', taskId);
+      expect(await statusOf(taskId)).toBe(statusIds['Under Review']);
+      // Recovery applies to the never-submitted design only.
+      await expect(upload('employee', taskId, submitted.id, 'changed.png')).rejects.toThrow('This task is under review');
+      expect(await M.Version.count({ where: { deliverableId: submitted.id } })).toBe(1);
+      const recovered = await upload('employee', taskId, blocker.id, 'recovered.png');
+      expect(recovered.id).toBeTruthy();
+    });
+
+    it('the assignee removes an empty required design during review; no one else can; another organization is refused', async () => {
+      const taskId = await newTask('employee', 'Empty removal task');
+      const solo = await draft('employee', taskId, 'Solo frame');
+      const unneeded = await designs.createDeliverable(...actor('employee'), taskId, { name: 'Not needed', requiresApproval: true });
+      await submit('employee', taskId);
+      await approve('manager', taskId, solo);
+      expect((await api('colleague', 'DELETE', `/api/tasks/${taskId}/deliverables/${unneeded.id}`)).status).toBe(403);
+      expect((await api('otherOwner', 'DELETE', `/api/tasks/${taskId}/deliverables/${unneeded.id}`)).status).toBeGreaterThanOrEqual(400);
+      expect((await api('employee', 'DELETE', `/api/tasks/${taskId}/deliverables/${unneeded.id}`)).status).toBe(200);
+      const page = await reviews.getTaskReviewPage(...actor('manager'), taskId);
+      expect(page.designGate.blockingCount).toBe(0);
+      expect(page.permissions.canApprove).toBe(true);
+      expect(await M.Deliverable.findByPk(unneeded.id)).toBeNull();
+      expect((await versionRow(solo.versionId)).approvalStatus).toBe(DeliverableApprovalState.APPROVED);
+    });
+
+    it('a submitted design cannot be hard-deleted by its assignee, but logical removal of the same design still works; a non-assignee cannot submit into a review', async () => {
+      const taskId = await newTask('employee', 'Submitted design removal task');
+      const pending = await draft('employee', taskId, 'Pending frame');
+      // Legitimate fixture: the colleague becomes the assignee, creates their own draft, and is then reassigned back.
+      await M.Task.update({ assigneeId: ids.colleague }, { where: { id: taskId } });
+      const colleagueDraft = await draft('colleague', taskId, 'Colleague frame');
+      await M.Task.update({ assigneeId: ids.employee }, { where: { id: taskId } });
+      await submit('employee', taskId);
+      expect(await statusOf(taskId)).toBe(statusIds['Under Review']);
+      // Hard deletion of a submitted design is refused by the existing rule.
+      expect((await api('employee', 'DELETE', `/api/tasks/${taskId}/deliverables/${pending.id}`)).status).toBe(400);
+      // Logical removal of the same submitted design remains available to its assignee.
+      expect((await api('employee', 'POST', `/api/tasks/${taskId}/deliverables/${pending.id}/withdraw`)).status).toBe(200);
+      expect((await M.Deliverable.findByPk(pending.id)).withdrawnAt).not.toBeNull();
+      // The former assignee's unsubmitted draft cannot be submitted into the review by them: the unauthorized call is reached.
+      await expect(reviews.submitForReview(...actor('colleague'), taskId)).rejects.toThrow('Forbidden');
+      expect((await M.Version.findByPk(colleagueDraft.versionId)).approvalStatus).toBe(DeliverableApprovalState.DRAFT);
     });
   });
 
