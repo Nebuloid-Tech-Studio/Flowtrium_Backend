@@ -48,10 +48,14 @@ jobs:
           cache: npm
       - run: npm ci
 
-      - name: Typecheck
+      - id: typecheck
+        name: Typecheck
+        if: always()
         run: npm run typecheck
 
-      - name: Design workflow integration tests (complete suite, PostgreSQL)
+      - id: design
+        name: Design workflow integration tests (complete suite, PostgreSQL)
+        if: always()
         env:
           DESIGN_WORKFLOW_DB_TESTS: '1'
         run: |
@@ -71,3 +75,9 @@ jobs:
             echo "No results file was produced." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           tail -n 120 "$RUNNER_TEMP/design.log" | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-300 || true
+          echo "typecheck: ${{ steps.typecheck.outcome }}"
+          echo "design workflow suite: ${{ steps.design.outcome }}"
+          if [ "${{ steps.typecheck.outcome }}" != "success" ] || [ "${{ steps.design.outcome }}" != "success" ]; then
+            echo "One or more checks failed."
+            exit 1
+          fi

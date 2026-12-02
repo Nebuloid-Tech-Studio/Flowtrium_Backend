@@ -5515,7 +5515,10 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       page = await reviews.getTaskReviewPage(...actor('manager'), taskId);
       expect(page.designGate.blockingDesigns).toEqual([{ name: 'Empty design', reason: 'NOT_SUBMITTED' }]);
       await expect(reviews.approveTask(...actor('manager'), taskId)).rejects.toThrow('required deliverables');
-      await expect(upload('colleague', taskId, empty.id, 'nope.png')).rejects.toThrow('Forbidden');
+      // A design the viewer cannot see is concealed with the same answer as an unknown one, and nothing is written.
+      const versionsBefore = await M.Version.count({ where: { deliverableId: empty.id } });
+      await expect(upload('colleague', taskId, empty.id, 'nope.png')).rejects.toThrow('Deliverable not found');
+      expect(await M.Version.count({ where: { deliverableId: empty.id } })).toBe(versionsBefore);
 
       // The assignee resolves it while the task is under review: upload, then submit in review.
       const fixed = await upload('employee', taskId, empty.id, 'empty-now-designed.png');
@@ -5552,12 +5555,21 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect((await versionRow(solo.versionId)).approvalStatus).toBe(DeliverableApprovalState.APPROVED);
     });
 
-    it('a submitted design cannot be removed by its assignee, and a colleague cannot submit their draft into a review', async () => {
+    it('a submitted design cannot be hard-deleted by its assignee, but logical removal of the same design still works; a non-assignee cannot submit into a review', async () => {
       const taskId = await newTask('employee', 'Submitted design removal task');
       const pending = await draft('employee', taskId, 'Pending frame');
-      await submit('employee', taskId);
-      expect((await api('employee', 'DELETE', `/api/tasks/${taskId}/deliverables/${pending.id}`)).status).toBe(400);
+      // Legitimate fixture: the colleague becomes the assignee, creates their own draft, and is then reassigned back.
+      await M.Task.update({ assigneeId: ids.colleague }, { where: { id: taskId } });
       const colleagueDraft = await draft('colleague', taskId, 'Colleague frame');
+      await M.Task.update({ assigneeId: ids.employee }, { where: { id: taskId } });
+      await submit('employee', taskId);
+      expect(await statusOf(taskId)).toBe(statusIds['Under Review']);
+      // Hard deletion of a submitted design is refused by the existing rule.
+      expect((await api('employee', 'DELETE', `/api/tasks/${taskId}/deliverables/${pending.id}`)).status).toBe(400);
+      // Logical removal of the same submitted design remains available to its assignee.
+      expect((await api('employee', 'POST', `/api/tasks/${taskId}/deliverables/${pending.id}/withdraw`)).status).toBe(200);
+      expect((await M.Deliverable.findByPk(pending.id)).withdrawnAt).not.toBeNull();
+      // The former assignee's unsubmitted draft cannot be submitted into the review by them: the unauthorized call is reached.
       await expect(reviews.submitForReview(...actor('colleague'), taskId)).rejects.toThrow('Forbidden');
       expect((await M.Version.findByPk(colleagueDraft.versionId)).approvalStatus).toBe(DeliverableApprovalState.DRAFT);
     });
