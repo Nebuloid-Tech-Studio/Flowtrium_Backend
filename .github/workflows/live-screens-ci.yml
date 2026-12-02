@@ -254,10 +254,40 @@ jobs:
           JWT_ACCESS_SECRET: ci-test-access-secret-not-a-real-secret
           JWT_REFRESH_SECRET: ci-test-refresh-secret-not-a-real-secret
         run: |
-          npx jest --ci --maxWorkers=2 \
+          # The exit status is kept: a failing suite fails this step. The job is informational (continue-on-error), so it
+          # does not gate the run. The JSON results give the exact counts reported below.
+          npx jest --ci --maxWorkers=2 --json --outputFile="$RUNNER_TEMP/google.json" \
             src/__tests__/google-chat.test.ts \
             src/__tests__/google-calendar.test.ts \
-            src/__tests__/google-drive-phase3b.test.ts > "$RUNNER_TEMP/google.log" 2>&1 || true
+            src/__tests__/google-drive-phase3b.test.ts > "$RUNNER_TEMP/google.log" 2>&1
+      - name: Report the Google suite counts
+        if: always()
+        run: |
+          out="$RUNNER_TEMP/results"; mkdir -p "$out"
+          json="$RUNNER_TEMP/google.json"
+          label="${{ matrix.label }} (${{ matrix.ref }})"
+          if [ -s "$json" ]; then
+            read -r t p f k < <(jq -r '[.numTotalTests,.numPassedTests,.numFailedTests,.numPendingTests] | @tsv' "$json")
+            read -r st sp sf sk < <(jq -r '[.numTotalTestSuites,.numPassedTestSuites,.numFailedTestSuites,.numPendingTestSuites] | @tsv' "$json")
+            failing=$(jq -r '.testResults[].assertionResults[] | select(.status == "failed") | .fullName' "$json" | head -40)
+            cp "$json" "$out/google-results.json"
+          else
+            t=0; p=0; f=0; k=0; st=0; sp=0; sf=0; sk=0
+            failing="No results file was produced: the suites did not run to completion."
+          fi
+          cp "$RUNNER_TEMP/google.log" "$out/google.log" || true
+          {
+            echo "## Google suites: $label"
+            echo
+            echo "| Scope | Total | Passed | Failed | Skipped |"
+            echo "|---|---|---|---|---|"
+            echo "| Tests | $t | $p | $f | $k |"
+            echo "| Suites | $st | $sp | $sf | $sk |"
+            echo
+            if [ -n "$failing" ]; then echo "Failing tests:"; echo '```'; echo "$failing"; echo '```'; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Google suites $label: tests total=$t passed=$p failed=$f skipped=$k; suites total=$st passed=$sp failed=$sf skipped=$sk"
+          if [ -n "$failing" ]; then echo "Failing tests:"; echo "$failing"; fi
       - name: Publish results
         if: always()
         env:
@@ -274,3 +304,11 @@ jobs:
           git init -q . && git config user.name "ci-results" && git config user.email "ci-results@users.noreply.github.com"
           git add -A && git commit -q -m "google comparison ${{ matrix.label }}"
           git push -q "https://x-access-token:${GH_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/ci-results/${GITHUB_SHA::7}-google-${{ matrix.label }}-${GITHUB_RUN_ATTEMPT}" || echo "could not publish"
+      - name: Upload the Google suite results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: google-suites-${{ matrix.label }}
+          path: ${{ runner.temp }}/results/
+          retention-days: 14
+          if-no-files-found: warn
