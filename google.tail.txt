@@ -1,0 +1,150 @@
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-design.png","name":"design.png"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"photo.jpg","mimeType":"image/jpeg","fileSize":100,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-photo.jpg","name":"photo.jpg"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"design.png","mimeType":"image/png","fileSize":200,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-design.png","name":"design.png"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"test.txt","mimeType":"text/plain","fileSize":100,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-test.txt","name":"test.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"root-flowtrium","fileName":"legacy.txt","mimeType":"text/plain","fileSize":50,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-legacy.txt","name":"legacy.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"test.txt","mimeType":"text/plain","fileSize":10,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-test.txt","name":"test.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"test.txt","mimeType":"text/plain","fileSize":10,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-test.txt","name":"test.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [AttachmentDownload] request received: {"taskId":"t-1","attachmentId":"a-1","isPreview":false,"userId":1,"orgId":"org-1"}
+
+      at download (src/controllers/task-attachment.controller.ts:83:13)
+
+    console.log
+      [AttachmentDownload] streaming drive file: {"mimeType":"image/png","fileName":"test.png","disposition":"attachment"}
+
+      at download (src/controllers/task-attachment.controller.ts:101:15)
+
+    console.log
+      [AttachmentDownload] request received: {"taskId":"t-1","attachmentId":"a-1","isPreview":true,"userId":1,"orgId":"org-1"}
+
+      at download (src/controllers/task-attachment.controller.ts:83:13)
+
+    console.log
+      [AttachmentDownload] streaming drive file: {"mimeType":"image/png","fileName":"test.png","disposition":"inline"}
+
+      at download (src/controllers/task-attachment.controller.ts:101:15)
+
+    console.log
+      [AttachmentDownload] request received: {"taskId":"t-1","attachmentId":"a-1","isPreview":true,"userId":1,"orgId":"org-1"}
+
+      at download (src/controllers/task-attachment.controller.ts:83:13)
+
+    console.log
+      [AttachmentDownload] streaming drive file: {"mimeType":"image/webp","fileName":"photo.webp","disposition":"inline"}
+
+      at download (src/controllers/task-attachment.controller.ts:101:15)
+
+  ● Phase 3E - Drive folder hierarchy › Phase 3E - Download preview support › deliverable version download sets Content-Disposition inline with ?preview
+
+    TypeError:
+
+      59 | import { WorkzenWebhookEvent } from '../models/workzen-webhook-event.model';
+      60 |
+    > 61 | const sequelize = new Sequelize({
+         |                   ^
+      62 |   dialect: 'postgres',
+      63 |   host: process.env.DB_HOST || 'localhost',
+      64 |   port: Number(process.env.DB_PORT) || 5432,
+
+      at Reflect.getMetadata (node_modules/reflect-metadata/Reflect.js:367:23)
+      at getModelName (node_modules/sequelize-typescript/dist/model/shared/model-service.js:21:20)
+      at node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:62:64
+          at Array.map (<anonymous>)
+      at Sequelize.defineModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:61:23)
+      at Sequelize.addModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:37:36)
+      at new Sequelize (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:20:22)
+      at Object.<anonymous> (src/config/database.ts:61:19)
+      at Object.<anonymous> (src/services/task-integration.service.ts:2:1)
+      at Object.<anonymous> (src/controllers/task-deliverable.controller.ts:3:1)
+      at src/__tests__/google-drive-phase3b.test.ts:1809:35
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:1809:35)
+
+  ● Phase 3E - Drive folder hierarchy › Phase 3E - Download preview support › deliverable version download sets Content-Disposition attachment without ?preview
+
+    TypeError:
+
+      59 | import { WorkzenWebhookEvent } from '../models/workzen-webhook-event.model';
+      60 |
+    > 61 | const sequelize = new Sequelize({
+         |                   ^
+      62 |   dialect: 'postgres',
+      63 |   host: process.env.DB_HOST || 'localhost',
+      64 |   port: Number(process.env.DB_PORT) || 5432,
+
+      at Reflect.getMetadata (node_modules/reflect-metadata/Reflect.js:367:23)
+      at getModelName (node_modules/sequelize-typescript/dist/model/shared/model-service.js:21:20)
+      at node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:62:64
+          at Array.map (<anonymous>)
+      at Sequelize.defineModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:61:23)
+      at Sequelize.addModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:37:36)
+      at new Sequelize (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:20:22)
+      at Object.<anonymous> (src/config/database.ts:61:19)
+      at Object.<anonymous> (src/services/task-integration.service.ts:2:1)
+      at Object.<anonymous> (src/controllers/task-deliverable.controller.ts:3:1)
+      at src/__tests__/google-drive-phase3b.test.ts:1831:35
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:1831:35)
+
+A worker process has failed to exit gracefully and has been force exited. This is likely caused by tests leaking due to improper teardown. Try running with --detectOpenHandles to find leaks. Active timers can also cause this, ensure that .unref() was called on them.
+Test Suites: 3 failed, 3 total
+Tests:       4 failed, 233 passed, 237 total
+Snapshots:   0 total
+Time:        485.883 s
+Ran all test suites matching src/__tests__/google-chat.test.ts|src/__tests__/google-calendar.test.ts|src/__tests__/google-drive-phase3b.test.ts.
