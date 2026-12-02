@@ -3958,6 +3958,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         });
         bulk.push(row.id);
       }
+      // The fixture writes directly, bypassing the write paths that clear the review cache. Clear it as those paths do.
+      const { invalidateReviewObligations } = await import('../services/approval-obligations');
+      invalidateReviewObligations(orgA);
       // Rows written directly do not pass through the API, so earlier answers are cleared here.
       (await import('../services/approval-obligations')).invalidateReviewObligations(orgA);
     });
@@ -5537,6 +5540,19 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       // History intact: Frame B's approval and Frame A's approval are still on record.
       expect((await versionRow(b.versionId)).approvalStatus).toBe(DeliverableApprovalState.APPROVED);
       expect((await versionRow(a.versionId)).approvalStatus).toBe(DeliverableApprovalState.APPROVED);
+    });
+
+    it('during a review the assignee may upload only the design that was never submitted, not a submitted one', async () => {
+      const taskId = await newTask('employee', 'Recovery scope task');
+      const submitted = await draft('employee', taskId, 'Submitted frame');
+      const blocker = await designs.createDeliverable(...actor('employee'), taskId, { name: 'Blocking design', requiresApproval: true });
+      await submit('employee', taskId);
+      expect(await statusOf(taskId)).toBe(statusIds['Under Review']);
+      // Recovery applies to the never-submitted design only.
+      await expect(upload('employee', taskId, submitted.id, 'changed.png')).rejects.toThrow('This task is under review');
+      expect(await M.Version.count({ where: { deliverableId: submitted.id } })).toBe(1);
+      const recovered = await upload('employee', taskId, blocker.id, 'recovered.png');
+      expect(recovered.id).toBeTruthy();
     });
 
     it('the assignee removes an empty required design during review; no one else can; another organization is refused', async () => {

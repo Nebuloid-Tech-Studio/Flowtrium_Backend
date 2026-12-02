@@ -250,14 +250,36 @@ async function isInReview(organizationId: string, task: { statusId: string } | n
  * Locks the task row for a draft change. A submission takes the same lock, so an upload either lands before it (and is
  * published with it) or sees the task under review and is refused.
  */
-async function lockTaskForDrafting(organizationId: string, taskId: string, tx: Transaction): Promise<void> {
+/**
+ * Locks the task for a draft change. Outside a review any draft change may proceed. During a review only one change is
+ * allowed: the task's assignee uploading a required design that was never submitted (recovery). That is decided here,
+ * under the locks, from the locked task's assignee and the locked design, so it cannot be granted from stale data.
+ * Task first, then the design: the same order as every other change.
+ */
+async function lockTaskForDrafting(
+  organizationId: string,
+  taskId: string,
+  tx: Transaction,
+  recovery?: { userId: number; deliverableId: string },
+): Promise<void> {
   const task = await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
   if (!task) {
     throw new Error('Task not found');
   }
-  if (await isInReview(organizationId, task)) {
-    throw new Error(DESIGNS_LOCKED_IN_REVIEW);
+  if (!(await isInReview(organizationId, task))) {
+    return;
   }
+  if (recovery && task.assigneeId === recovery.userId) {
+    const design = await TaskDeliverable.findOne({
+      where: { id: recovery.deliverableId, taskId, organizationId },
+      transaction: tx,
+      lock: tx.LOCK.UPDATE,
+    });
+    if (design && isUnsubmittedRequired(design)) {
+      return;
+    }
+  }
+  throw new Error(DESIGNS_LOCKED_IN_REVIEW);
 }
 
 /** Loaded when needed, so that the design service does not pull in the visibility rules on its own. */
@@ -921,7 +943,7 @@ export async function createVersion(
 
   try {
     const saved = await sequelize.transaction(async (tx: Transaction) => {
-      await lockTaskForDrafting(organizationId, taskId, tx);
+      await lockTaskForDrafting(organizationId, taskId, tx, { userId, deliverableId });
       // Row lock on the deliverable serializes concurrent uploads so each new
       // version gets a unique version number.
       const deliverable = await TaskDeliverable.findOne({
