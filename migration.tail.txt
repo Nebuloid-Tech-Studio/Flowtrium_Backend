@@ -1,0 +1,39 @@
+CREATE DATABASE
+BEGIN
+CREATE TABLE
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE TABLE
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+COMMIT
+BEGIN
+psql:migrations/add-workzen-live-screens.sql:39: NOTICE:  relation "workzen_viewer_links" already exists, skipping
+CREATE TABLE
+psql:migrations/add-workzen-live-screens.sql:44: NOTICE:  relation "workzen_viewer_links_open_unique" already exists, skipping
+CREATE INDEX
+psql:migrations/add-workzen-live-screens.sql:47: NOTICE:  relation "workzen_viewer_links_org_status_index" already exists, skipping
+CREATE INDEX
+psql:migrations/add-workzen-live-screens.sql:50: NOTICE:  relation "workzen_viewer_links_revoke_due_index" already exists, skipping
+CREATE INDEX
+psql:migrations/add-workzen-live-screens.sql:71: NOTICE:  relation "workzen_live_sessions" already exists, skipping
+CREATE TABLE
+psql:migrations/add-workzen-live-screens.sql:74: NOTICE:  relation "workzen_live_sessions_remote_unique" already exists, skipping
+CREATE INDEX
+psql:migrations/add-workzen-live-screens.sql:77: NOTICE:  relation "workzen_live_sessions_org_status_index" already exists, skipping
+CREATE INDEX
+psql:migrations/add-workzen-live-screens.sql:80: NOTICE:  relation "workzen_live_sessions_link_status_index" already exists, skipping
+CREATE INDEX
+psql:migrations/add-workzen-live-screens.sql:83: NOTICE:  relation "workzen_live_sessions_stop_due_index" already exists, skipping
+CREATE INDEX
+COMMIT
+ok: both tables exist
+ok: one open link per owner and connection
+ok: one local row per WorkZen session
+ok: status checks validated
+INSERT 0 1
+INSERT 0 1
+ok: a second open link is refused
