@@ -1,0 +1,73 @@
+name: Focused validation (temporary)
+
+# Temporary, narrow validation of the parent-assignee authorization and submission workflow. It runs only on the
+# validate/* branches, never on the release branch, and it deploys nothing. It reuses the PostgreSQL service and the
+# test commands of live-screens-ci.yml; it does not run the full suite.
+on:
+  push:
+    branches:
+      - validate/**
+
+permissions:
+  contents: read
+
+jobs:
+  focused:
+    name: Focused validation (typecheck and design workflow on PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    defaults:
+      run:
+        shell: bash
+    env:
+      PGPASSWORD: postgres
+      DB_HOST: localhost
+      DB_PORT: '5432'
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Design workflow integration tests (complete suite, PostgreSQL)
+        env:
+          DESIGN_WORKFLOW_DB_TESTS: '1'
+        run: |
+          npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNNER_TEMP/design.json" \
+            src/__tests__/design-workflow.db.test.ts > "$RUNNER_TEMP/design.log" 2>&1
+
+      - name: Report counts
+        if: always()
+        run: |
+          f="$RUNNER_TEMP/design.json"
+          if [ -s "$f" ]; then
+            node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+              const out=[`tests total=${r.numTotalTests} passed=${r.numPassedTests} failed=${r.numFailedTests} skipped=${r.numPendingTests}`];
+              for (const t of r.testResults) for (const a of t.assertionResults) if (a.status==="failed") out.push("FAILED: "+a.fullName);
+              console.log(out.join("\n"));' "$f" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No results file was produced." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          tail -n 120 "$RUNNER_TEMP/design.log" | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-300 || true
