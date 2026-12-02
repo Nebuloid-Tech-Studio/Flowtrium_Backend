@@ -1,0 +1,5 @@
+482:FAIL src/__tests__/design-workflow.db.test.ts (101.667 s)
+753:      ✕ the parent assignee reads an eligible subtask design and lists it, but the subtask itself stays closed; a subtask of another parent task is refused (602 ms)
+762:    expect(received).toContain(expected) // indexOf
+764:    Expected value: "7776fb23-5975-4ec0-8914-958fc8266a65"
+765:    Received array: ["d2253187-c9c5-4a0f-8080-88a9410734d1"]
