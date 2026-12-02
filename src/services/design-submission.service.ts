@@ -46,6 +46,8 @@ export async function publishDrafts(
   task: Task,
   submitterId: number,
   tx: Transaction,
+  /** When given, only these designs are published; every other draft on the task is left exactly as it is. */
+  scope?: string[],
 ): Promise<PublishedDesign[]> {
   const deliverables = await TaskDeliverable.findAll({
     where: { organizationId, taskId: task.id },
@@ -66,6 +68,7 @@ export async function publishDrafts(
 
   const planned: Array<{ deliverable: TaskDeliverable; version: TaskDeliverableVersion }> = [];
   for (const deliverable of deliverables) {
+    if (scope && !scope.includes(deliverable.id)) continue;
     const own = drafts.filter((v) => v.deliverableId === deliverable.id);
     const integratedBy = integrators.get(deliverable.id) ?? null;
     const mine = workingDraft(own, deliverable.latestVersionNumber, {

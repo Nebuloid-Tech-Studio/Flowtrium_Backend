@@ -15,7 +15,6 @@ import {
   RETURN_CONTRIBUTOR_INACTIVE,
   RETURN_NOT_REVISABLE,
   RETURN_NO_CONTRIBUTOR,
-  RETURN_SUBTASK_COMPLETED,
   WITHDRAWN_NO_DECISION,
   WITHDRAW_PROJECT_CLOSED,
   withdrawalPlan,
@@ -306,7 +305,7 @@ export async function getDeliverable(
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
   if (!taskAuthorization.canViewTask(ctx)) {
-    throw new Error('Forbidden');
+    return designForRevisionReader(ctx, userRole, userId, organizationId, taskId, deliverableId);
   }
 
   const { record, access } = await loadVisibleDeliverable(ctx, taskId, deliverableId);
@@ -1585,30 +1584,97 @@ export async function withdrawDesign(
 }
 
 /**
- * The parent task's assignee may submit a subtask whose rejected design they revised, and only when every draft on it was
- * uploaded by them: the drafts of the original contributor are not theirs to submit.
+ * The designs of a subtask that the parent task's assignee may submit now: revisable designs carrying a draft they
+ * uploaded. Nothing else on the subtask is in the scope, so other people's drafts are never published by this action.
  */
-export async function mayParentResubmit(
+export async function parentRevisionScope(
   ctx: AccessContext,
   organizationId: string,
   userId: number,
   taskId: string,
-): Promise<boolean> {
-  if (!ctx.parentAssignee) return false;
+): Promise<string[]> {
+  if (!ctx.parentAssignee) return [];
   const deliverables = await TaskDeliverable.findAll({
-    where: { organizationId, taskId },
+    where: { organizationId, taskId, withdrawnAt: null },
     attributes: ['id', 'approvalStatus'],
   });
-  if (!deliverables.some((d) => taskAuthorization.mayReviseSubtaskDesign(ctx, d.approvalStatus))) return false;
-  const drafts = await TaskDeliverableVersion.findAll({
+  const revisable = deliverables.filter((d) => taskAuthorization.mayReviseSubtaskDesign(ctx, d.approvalStatus));
+  if (revisable.length === 0) return [];
+  const mine = await TaskDeliverableVersion.findAll({
     where: {
       organizationId,
-      deliverableId: { [Op.in]: deliverables.map((d) => d.id) },
+      deliverableId: { [Op.in]: revisable.map((d) => d.id) },
       approvalStatus: DeliverableApprovalState.DRAFT,
+      uploadedBy: userId,
     },
-    attributes: ['uploadedBy'],
+    attributes: ['deliverableId'],
   });
-  return drafts.length > 0 && drafts.every((v) => v.uploadedBy === userId);
+  const withMine = new Set(mine.map((v) => v.deliverableId));
+  return revisable.filter((d) => withMine.has(d.id)).map((d) => d.id);
+}
+
+/** A rejected or sent-back design of a subtask, as the parent task's assignee reads it (the subtask itself stays closed). */
+async function designForRevisionReader(
+  ctx: AccessContext,
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  taskId: string,
+  deliverableId: string,
+): Promise<Record<string, unknown>> {
+  const { record, access } = await loadVisibleDeliverable(ctx, taskId, deliverableId);
+  if (!taskAuthorization.mayReviseSubtaskDesign(ctx, record.approvalStatus) || record.withdrawnAt !== null) {
+    throw new Error('Forbidden');
+  }
+  const design = toDeliverableJson(record, access, await latestDecisionFlags(ctx, userRole, userId, organizationId, [record]));
+  await markExpiredFiles(organizationId, versionsShownIn(design));
+  return design;
+}
+
+export interface SubtaskRevisionItem {
+  subtaskId: string;
+  subtaskTitle: string;
+  design: Record<string, unknown>;
+}
+
+/**
+ * The eligible subtask designs under a task, for its assignee's Task Details page: the rejected or sent-back designs of
+ * the subtasks whose parent this task is. Only the parent task's own assignee gets any; everyone else gets none.
+ */
+export async function listParentSubtaskRevisions(
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  parentTaskId: string,
+): Promise<SubtaskRevisionItem[]> {
+  const parentCtx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId: parentTaskId });
+  if (!parentCtx.isAssignee) return [];
+  const subtasks = await Task.findAll({
+    where: { organizationId, parentTaskId },
+    attributes: ['id', 'title'],
+    order: [['createdAt', 'ASC']],
+  });
+  const items: SubtaskRevisionItem[] = [];
+  for (const subtask of subtasks) {
+    const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId: subtask.id });
+    if (!ctx.parentAssignee) continue;
+    const rows = await TaskDeliverable.findAll({
+      where: { organizationId, taskId: subtask.id, withdrawnAt: null },
+      include: DELIVERABLE_INCLUDE,
+      order: [
+        ['sortOrder', 'ASC'],
+        ['createdAt', 'ASC'],
+      ],
+    });
+    const integrators = await integratorsFor(organizationId, subtask.id);
+    for (const row of rows) {
+      if (!taskAuthorization.mayReviseSubtaskDesign(ctx, row.approvalStatus)) continue;
+      const access = accessFor(ctx, integrators.get(row.id) ?? null);
+      const flags = await latestDecisionFlags(ctx, userRole, userId, organizationId, [row]);
+      items.push({ subtaskId: subtask.id, subtaskTitle: subtask.title, design: toDeliverableJson(row, access, flags) });
+    }
+  }
+  return items;
 }
 
 /**
@@ -1659,9 +1725,8 @@ export async function returnDesignToContributor(
       throw new Error('Task not found');
     }
     const status = await TaskStatus.findByPk(subtask.statusId, { attributes: ['isCompleted'], transaction: tx });
-    if (status?.isCompleted === true) {
-      throw new Error(RETURN_SUBTASK_COMPLETED);
-    }
+    // A completed subtask is reopened by this transition; the completion events stay in the activity history.
+    const reopened = status?.isCompleted === true;
     const deliverable = await TaskDeliverable.findOne({
       where: { id: deliverableId, taskId: subtaskId, organizationId },
       transaction: tx,
@@ -1735,6 +1800,7 @@ export async function returnDesignToContributor(
         versionNumber: latest.versionNumber,
         contributorId: first.submittedBy,
         fromAssigneeId,
+        reopened,
       },
       tx,
     );

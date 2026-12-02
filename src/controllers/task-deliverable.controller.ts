@@ -369,3 +369,18 @@ export async function returnToContributor(req: AuthRequest, res: Response, next:
     handleTaskServiceError(err, res, next);
   }
 }
+
+/** The eligible subtask designs under this task, for its assignee: the rejected or sent-back designs of its subtasks. */
+export async function listSubtaskRevisions(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const rows = await taskDeliverableService.listParentSubtaskRevisions(
+      req.user!.role,
+      req.user!.userId,
+      req.user!.orgId,
+      req.params.taskId as string,
+    );
+    sendSuccess(res, rows, 'Subtask designs to revise fetched successfully');
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}

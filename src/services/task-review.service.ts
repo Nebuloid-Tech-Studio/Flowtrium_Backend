@@ -22,7 +22,7 @@ import {
   getAssignedStatus,
   getCompletedStatus,
 } from './task-activity.service';
-import { getRequiredDeliverableApprovalState, mayParentResubmit, requiredDesignGateFor } from './task-deliverable.service';
+import { getRequiredDeliverableApprovalState, parentRevisionScope, requiredDesignGateFor } from './task-deliverable.service';
 import { publishDrafts } from './design-submission.service';
 import { syncPendingDesigns } from './design-drive-sync.service';
 import { isRevisionState } from './task-revision-state';
@@ -609,8 +609,11 @@ export async function submitForReview(
 ): Promise<Record<string, unknown>> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
-  // The parent task's assignee may submit a subtask whose rejected design they revised, and only their own drafts.
-  if (!taskAuthorization.canSubmitReview(ctx) && !(await mayParentResubmit(ctx, organizationId, userId, taskId))) {
+  // The parent task's assignee submits only their own corrected designs: the scope is theirs, nothing else is published.
+  const parentScope = taskAuthorization.canSubmitReview(ctx)
+    ? null
+    : await parentRevisionScope(ctx, organizationId, userId, taskId);
+  if (!taskAuthorization.canSubmitReview(ctx) && (!parentScope || parentScope.length === 0)) {
     throw new Error('Forbidden');
   }
 
@@ -634,7 +637,7 @@ export async function submitForReview(
     }
 
     const oldStatusId = task.statusId;
-    const published = await publishDrafts(organizationId, task, userId, tx);
+    const published = await publishDrafts(organizationId, task, userId, tx, parentScope ?? undefined);
     designCount = published.length;
     await task.update({ statusId: target.id, updatedBy: userId }, { transaction: tx });
     await createActivityLog(
@@ -660,6 +663,10 @@ export async function submitForReview(
   void notifyReviewRequested(organizationId, taskId, userId, { designs: designCount, resubmitted });
   // The designs are submitted now, so Google Drive may have its copies. A failure is retried and changes nothing here.
   void syncPendingDesigns(organizationId);
+  // A viewer of the task gets its review page; the parent assignee gets the outcome, since they may not open the subtask.
+  if (!taskAuthorization.canViewTask(ctx)) {
+    return { taskId, submitted: true, designs: designCount };
+  }
   return getTaskReviewPage(userRole, userId, organizationId, taskId);
 }
 

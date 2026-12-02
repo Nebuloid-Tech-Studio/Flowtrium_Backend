@@ -5369,8 +5369,8 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     });
 
     /** A subtask under a parent assigned to the employee, with one design of the colleague's, decided as asked. */
-    const subtaskUnderParent = async (decision: 'reject' | 'approve') => {
-      const parentId = await newTask('employee', 'Parent of a subtask design');
+    const subtaskUnderParent = async (decision: 'reject' | 'approve', parentAssignee: Who = 'employee') => {
+      const parentId = await newTask(parentAssignee, 'Parent of a subtask design');
       const subId: string = (
         await M.Task.create({
           organizationId: orgA,
@@ -5413,11 +5413,46 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(row?.attribution.latestSubmittedBy).toBe('employee Test');
     });
 
-    it('the parent assignee cannot submit drafts that are not all theirs', async () => {
+    it('the parent assignee submits only the corrected design: an unrelated draft of the contributor is not published', async () => {
       const { subId, d } = await subtaskUnderParent('reject');
-      await upload('employee', subId, d.id, 'mine.png');
-      await draft('colleague', subId, 'Colleague draft');
-      await expect(reviews.submitForReview(...actor('employee'), subId)).rejects.toThrow('Forbidden');
+      const fixed = await upload('employee', subId, d.id, 'fixed-only.png');
+      const other = await draft('colleague', subId, 'Unrelated colleague draft');
+      await reviews.submitForReview(...actor('employee'), subId);
+      expect((await M.Version.findByPk(fixed.id)).approvalStatus).toBe(DeliverableApprovalState.PENDING_APPROVAL);
+      expect((await M.Version.findByPk(other.versionId)).approvalStatus).toBe(DeliverableApprovalState.DRAFT);
+    });
+
+    it('the parent assignee reads an eligible subtask design and lists it, but the subtask itself stays closed; another parent's subtask is refused', async () => {
+      const { subId, d } = await subtaskUnderParent('reject');
+      const { parentId } = await subtaskUnderParent('reject');
+      const other = await subtaskUnderParent('reject', 'recipient');
+      const read = await api('employee', 'GET', `/api/tasks/${subId}/deliverables/${d.id}`);
+      expect(read.status).toBe(200);
+      expect(read.body.data.attribution.originalContributor).toBe('colleague Test');
+      expect((await api('employee', 'GET', `/api/tasks/${subId}/deliverables`)).status).toBe(403);
+      expect((await api('employee', 'GET', `/api/tasks/${subId}`)).status).toBeGreaterThanOrEqual(400);
+      const listed = await api('employee', 'GET', `/api/tasks/${parentId}/subtask-revisions`);
+      expect(listed.body.data.map((r: { design: { id: string } }) => r.design.id)).toContain(d.id);
+      const elsewhere = await api('employee', 'GET', `/api/tasks/${other.subId}/deliverables/${other.d.id}`);
+      expect(elsewhere.status).toBe(403);
+      expect((await api('colleague', 'GET', `/api/tasks/${parentId}/subtask-revisions`)).body.data).toEqual([]);
+    });
+
+    it('a design read is refused across organizations', async () => {
+      const { subId, d } = await subtaskUnderParent('reject');
+      const res = await api('otherOwner', 'GET', `/api/tasks/${subId}/deliverables/${d.id}`);
+      expect(res.status).toBeGreaterThanOrEqual(400);
+    });
+
+    it('the parent assignee returns a completed subtask through a controlled reopening, and the return is logged as a reopening', async () => {
+      const { TaskActivityLog } = await import('../models/task-activity-log.model');
+      const { subId, d } = await subtaskUnderParent('reject');
+      await M.Task.update({ statusId: statusIds.Completed }, { where: { id: subId } });
+      const result = await designs.returnDesignToContributor(...actor('employee'), subId, d.id);
+      expect(result.contributorId).toBe(ids.colleague);
+      expect(await statusOf(subId)).toBe(statusIds.Assigned);
+      const logs = await TaskActivityLog.findAll({ where: { taskId: subId } });
+      expect(logs.some((l) => l.details !== null && 'type' in l.details && l.details.type === 'SUBTASK_RETURNED' && 'reopened' in l.details && l.details.reopened === true)).toBe(true);
     });
 
     it('the parent assignee returns the subtask to its contributor: reopened, feedback carried, contributor notified, history kept', async () => {
