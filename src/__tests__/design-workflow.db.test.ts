@@ -5422,7 +5422,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect((await M.Version.findByPk(other.versionId)).approvalStatus).toBe(DeliverableApprovalState.DRAFT);
     });
 
-    it('the parent assignee reads an eligible subtask design and lists it, but the subtask itself stays closed; another parent's subtask is refused', async () => {
+    it('the parent assignee reads an eligible subtask design and lists it, but the subtask itself stays closed; a subtask of another parent task is refused', async () => {
       const { subId, d } = await subtaskUnderParent('reject');
       const { parentId } = await subtaskUnderParent('reject');
       const other = await subtaskUnderParent('reject', 'recipient');

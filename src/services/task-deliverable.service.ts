@@ -1749,8 +1749,9 @@ export async function returnDesignToContributor(
     if (!first || first.submittedBy === null) {
       throw new Error(RETURN_NO_CONTRIBUTOR);
     }
+    const originalContributorId: number = first.submittedBy;
     const contributor = await User.findOne({
-      where: { id: first.submittedBy, organizationId, status: 'ACTIVE' },
+      where: { id: originalContributorId, organizationId, status: 'ACTIVE' },
       attributes: ['id'],
       transaction: tx,
     });
@@ -1779,7 +1780,7 @@ export async function returnDesignToContributor(
 
     const assigned = await getAssignedStatus(organizationId);
     const fromAssigneeId = subtask.assigneeId;
-    await subtask.update({ assigneeId: first.submittedBy, statusId: assigned.id, updatedBy: userId }, { transaction: tx });
+    await subtask.update({ assigneeId: originalContributorId, statusId: assigned.id, updatedBy: userId }, { transaction: tx });
     await TaskComment.create(
       {
         organizationId,
@@ -1798,13 +1799,13 @@ export async function returnDesignToContributor(
         type: 'SUBTASK_RETURNED',
         deliverableId,
         versionNumber: latest.versionNumber,
-        contributorId: first.submittedBy,
+        contributorId: originalContributorId,
         fromAssigneeId,
         reopened,
       },
       tx,
     );
-    return first.submittedBy;
+    return originalContributorId;
   });
 
   const { invalidateReviewObligations } = await import('./approval-obligations');
