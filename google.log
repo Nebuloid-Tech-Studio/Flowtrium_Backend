@@ -1,0 +1,700 @@
+FAIL src/__tests__/google-drive-phase3b.test.ts (265.778 s)
+  ● Console
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-1","fileName":"test.txt","mimeType":"text/plain","fileSize":4,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"drive-123","name":"test.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:download] starting file download: {"organizationId":"org-1","fileId":"file-123"}
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:126:13)
+
+    console.error
+      [GoogleDrive:download] getAuthenticatedDriveClient failed: Integration disconnected
+
+    [0m [90m 134 |[39m     } [36mcatch[39m (err) {
+     [90m 135 |[39m       [36mconst[39m message [33m=[39m err [36minstanceof[39m [33mError[39m [33m?[39m err[33m.[39mmessage [33m:[39m [32m''[39m[33m;[39m
+    [31m[1m>[22m[39m[90m 136 |[39m       console[33m.[39merror([32m'[GoogleDrive:download] getAuthenticatedDriveClient failed:'[39m[33m,[39m message)[33m;[39m
+     [90m     |[39m               [31m[1m^[22m[39m
+     [90m 137 |[39m       [36mif[39m (message[33m.[39mincludes([32m'disconnected'[39m) [33m||[39m message[33m.[39mincludes([32m'has an error'[39m)) {
+     [90m 138 |[39m         [36mthrow[39m err[33m;[39m
+     [90m 139 |[39m       }[0m
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:136:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:406:5)
+
+    console.log
+      [GoogleDrive:download] starting file download: {"organizationId":"org-1","fileId":"file-123"}
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:126:13)
+
+    console.error
+      [GoogleDrive:download] getAuthenticatedDriveClient failed: Network timeout
+
+    [0m [90m 134 |[39m     } [36mcatch[39m (err) {
+     [90m 135 |[39m       [36mconst[39m message [33m=[39m err [36minstanceof[39m [33mError[39m [33m?[39m err[33m.[39mmessage [33m:[39m [32m''[39m[33m;[39m
+    [31m[1m>[22m[39m[90m 136 |[39m       console[33m.[39merror([32m'[GoogleDrive:download] getAuthenticatedDriveClient failed:'[39m[33m,[39m message)[33m;[39m
+     [90m     |[39m               [31m[1m^[22m[39m
+     [90m 137 |[39m       [36mif[39m (message[33m.[39mincludes([32m'disconnected'[39m) [33m||[39m message[33m.[39mincludes([32m'has an error'[39m)) {
+     [90m 138 |[39m         [36mthrow[39m err[33m;[39m
+     [90m 139 |[39m       }[0m
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:136:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:416:5)
+
+    console.log
+      [GoogleDrive:download] starting file download: {"organizationId":"org-1","fileId":"file-123"}
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:126:13)
+
+    console.error
+      [GoogleDrive:download] metadata fetch failed: {"fileId":"file-123","status":404,"message":"Not Found"}
+
+    [0m [90m 154 |[39m     } [36mcatch[39m (err) {
+     [90m 155 |[39m       [36mconst[39m status [33m=[39m extractDriveErrorStatus(err)[33m;[39m
+    [31m[1m>[22m[39m[90m 156 |[39m       console[33m.[39merror([32m'[GoogleDrive:download] metadata fetch failed:'[39m[33m,[39m [33mJSON[39m[33m.[39mstringify({
+     [90m     |[39m               [31m[1m^[22m[39m
+     [90m 157 |[39m         fileId[33m,[39m
+     [90m 158 |[39m         status[33m,[39m
+     [90m 159 |[39m         message[33m:[39m (err [36mas[39m [33mError[39m)[33m.[39mmessage[33m,[39m[0m
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:156:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:434:5)
+
+    console.log
+      [GoogleDrive:download] starting file download: {"organizationId":"org-1","fileId":"file-123"}
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:126:13)
+
+    console.error
+      [GoogleDrive:download] metadata fetch failed: {"fileId":"file-123","status":403,"message":"Forbidden"}
+
+    [0m [90m 154 |[39m     } [36mcatch[39m (err) {
+     [90m 155 |[39m       [36mconst[39m status [33m=[39m extractDriveErrorStatus(err)[33m;[39m
+    [31m[1m>[22m[39m[90m 156 |[39m       console[33m.[39merror([32m'[GoogleDrive:download] metadata fetch failed:'[39m[33m,[39m [33mJSON[39m[33m.[39mstringify({
+     [90m     |[39m               [31m[1m^[22m[39m
+     [90m 157 |[39m         fileId[33m,[39m
+     [90m 158 |[39m         status[33m,[39m
+     [90m 159 |[39m         message[33m:[39m (err [36mas[39m [33mError[39m)[33m.[39mmessage[33m,[39m[0m
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:156:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:452:5)
+
+    console.log
+      [GoogleDrive:download] starting file download: {"organizationId":"org-1","fileId":"file-123"}
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:126:13)
+
+    console.log
+      [GoogleDrive:download] file metadata: {"fileId":"file-123","mimeType":"text/plain","name":"file.txt"}
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:149:15)
+
+    console.error
+      [GoogleDrive:download] media download failed: {"fileId":"file-123","status":404,"message":"Not Found"}
+
+    [0m [90m 176 |[39m     } [36mcatch[39m (err) {
+     [90m 177 |[39m       [36mconst[39m status [33m=[39m extractDriveErrorStatus(err)[33m;[39m
+    [31m[1m>[22m[39m[90m 178 |[39m       console[33m.[39merror([32m'[GoogleDrive:download] media download failed:'[39m[33m,[39m [33mJSON[39m[33m.[39mstringify({
+     [90m     |[39m               [31m[1m^[22m[39m
+     [90m 179 |[39m         fileId[33m,[39m
+     [90m 180 |[39m         status[33m,[39m
+     [90m 181 |[39m         message[33m:[39m (err [36mas[39m [33mError[39m)[33m.[39mmessage[33m,[39m[0m
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:178:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:470:5)
+
+    console.log
+      [GoogleDrive:download] starting file download: {"organizationId":"org-1","fileId":"file-123"}
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:126:13)
+
+    console.log
+      [GoogleDrive:download] file metadata: {"fileId":"file-123","mimeType":"text/plain","name":"file.txt"}
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:149:15)
+
+    console.error
+      [GoogleDrive:download] media download failed: {"fileId":"file-123","message":"ECONNRESET"}
+
+    [0m [90m 176 |[39m     } [36mcatch[39m (err) {
+     [90m 177 |[39m       [36mconst[39m status [33m=[39m extractDriveErrorStatus(err)[33m;[39m
+    [31m[1m>[22m[39m[90m 178 |[39m       console[33m.[39merror([32m'[GoogleDrive:download] media download failed:'[39m[33m,[39m [33mJSON[39m[33m.[39mstringify({
+     [90m     |[39m               [31m[1m^[22m[39m
+     [90m 179 |[39m         fileId[33m,[39m
+     [90m 180 |[39m         status[33m,[39m
+     [90m 181 |[39m         message[33m:[39m (err [36mas[39m [33mError[39m)[33m.[39mmessage[33m,[39m[0m
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:178:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:488:5)
+
+    console.log
+      [GoogleDrive:download] starting file download: {"organizationId":"org-1","fileId":"file-123"}
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:126:13)
+
+    console.error
+      [GoogleDrive:download] metadata fetch failed: {"fileId":"file-123","status":404,"message":"Not Found"}
+
+    [0m [90m 154 |[39m     } [36mcatch[39m (err) {
+     [90m 155 |[39m       [36mconst[39m status [33m=[39m extractDriveErrorStatus(err)[33m;[39m
+    [31m[1m>[22m[39m[90m 156 |[39m       console[33m.[39merror([32m'[GoogleDrive:download] metadata fetch failed:'[39m[33m,[39m [33mJSON[39m[33m.[39mstringify({
+     [90m     |[39m               [31m[1m^[22m[39m
+     [90m 157 |[39m         fileId[33m,[39m
+     [90m 158 |[39m         status[33m,[39m
+     [90m 159 |[39m         message[33m:[39m (err [36mas[39m [33mError[39m)[33m.[39mmessage[33m,[39m[0m
+
+      at GoogleDriveStorageProvider.getFileStream (src/services/google-drive-storage.provider.ts:156:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:508:5)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-1","fileName":"doc.pdf","mimeType":"application/pdf","fileSize":100,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"drive-file-id-456","name":"doc.pdf"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.error
+      [GoogleDrive:file_upload] getAuthenticatedDriveClient failed: {"organizationId":"org-1","message":"Network timeout"}
+
+    [0m [90m 28 |[39m     } [36mcatch[39m (err) {
+     [90m 29 |[39m       [36mconst[39m message [33m=[39m err [36minstanceof[39m [33mError[39m [33m?[39m err[33m.[39mmessage [33m:[39m [32m''[39m[33m;[39m
+    [31m[1m>[22m[39m[90m 30 |[39m       console[33m.[39merror([32m'[GoogleDrive:file_upload] getAuthenticatedDriveClient failed:'[39m[33m,[39m [33mJSON[39m[33m.[39mstringify({
+     [90m    |[39m               [31m[1m^[22m[39m
+     [90m 31 |[39m         organizationId[33m:[39m [36mthis[39m[33m.[39morgId[33m,[39m
+     [90m 32 |[39m         message[33m,[39m
+     [90m 33 |[39m       }))[33m;[39m[0m
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:30:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:689:5)
+
+    console.error
+      [GoogleDrive:file_upload] getAuthenticatedDriveClient failed: {"organizationId":"org-1","message":"Integration disconnected"}
+
+    [0m [90m 28 |[39m     } [36mcatch[39m (err) {
+     [90m 29 |[39m       [36mconst[39m message [33m=[39m err [36minstanceof[39m [33mError[39m [33m?[39m err[33m.[39mmessage [33m:[39m [32m''[39m[33m;[39m
+    [31m[1m>[22m[39m[90m 30 |[39m       console[33m.[39merror([32m'[GoogleDrive:file_upload] getAuthenticatedDriveClient failed:'[39m[33m,[39m [33mJSON[39m[33m.[39mstringify({
+     [90m    |[39m               [31m[1m^[22m[39m
+     [90m 31 |[39m         organizationId[33m:[39m [36mthis[39m[33m.[39morgId[33m,[39m
+     [90m 32 |[39m         message[33m,[39m
+     [90m 33 |[39m       }))[33m;[39m[0m
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:30:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:706:5)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-1","fileName":"test.txt","mimeType":"text/plain","fileSize":4,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.error
+      [GoogleDrive] file_upload failed: {
+        "organizationId": "org-1",
+        "parentFolderId": "folder-1",
+        "fileName": "test.txt",
+        "mimeType": "text/plain",
+        "fileSize": 4,
+        "name": "Error",
+        "message": "Forbidden",
+        "httpStatus": 403
+      }
+
+    [0m [90m 89 |[39m     } [36mcatch[39m (err) {
+     [90m 90 |[39m       [36mconst[39m details [33m=[39m extractGaxiosDetails(err)[33m;[39m
+    [31m[1m>[22m[39m[90m 91 |[39m       console[33m.[39merror([32m'[GoogleDrive] file_upload failed:'[39m[33m,[39m [33mJSON[39m[33m.[39mstringify({
+     [90m    |[39m               [31m[1m^[22m[39m
+     [90m 92 |[39m         organizationId[33m:[39m [36mthis[39m[33m.[39morgId[33m,[39m
+     [90m 93 |[39m         parentFolderId[33m,[39m
+     [90m 94 |[39m         fileName[33m:[39m file[33m.[39moriginalName[33m,[39m[0m
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:91:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:730:5)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-1","fileName":"test.txt","mimeType":"text/plain","fileSize":4,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.error
+      [GoogleDrive] file_upload failed: {
+        "organizationId": "org-1",
+        "parentFolderId": "folder-1",
+        "fileName": "test.txt",
+        "mimeType": "text/plain",
+        "fileSize": 4,
+        "name": "Error",
+        "message": "Not Found",
+        "httpStatus": 404
+      }
+
+    [0m [90m 89 |[39m     } [36mcatch[39m (err) {
+     [90m 90 |[39m       [36mconst[39m details [33m=[39m extractGaxiosDetails(err)[33m;[39m
+    [31m[1m>[22m[39m[90m 91 |[39m       console[33m.[39merror([32m'[GoogleDrive] file_upload failed:'[39m[33m,[39m [33mJSON[39m[33m.[39mstringify({
+     [90m    |[39m               [31m[1m^[22m[39m
+     [90m 92 |[39m         organizationId[33m:[39m [36mthis[39m[33m.[39morgId[33m,[39m
+     [90m 93 |[39m         parentFolderId[33m,[39m
+     [90m 94 |[39m         fileName[33m:[39m file[33m.[39moriginalName[33m,[39m[0m
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:91:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:754:5)
+
+    console.error
+      [GoogleDrive:file_upload] folder resolution failed: {"organizationId":"org-1","message":"Network error"}
+
+    [0m [90m 52 |[39m     } [36mcatch[39m (err) {
+     [90m 53 |[39m       [36mconst[39m message [33m=[39m err [36minstanceof[39m [33mError[39m [33m?[39m err[33m.[39mmessage [33m:[39m [32m''[39m[33m;[39m
+    [31m[1m>[22m[39m[90m 54 |[39m       console[33m.[39merror([32m'[GoogleDrive:file_upload] folder resolution failed:'[39m[33m,[39m [33mJSON[39m[33m.[39mstringify({
+     [90m    |[39m               [31m[1m^[22m[39m
+     [90m 55 |[39m         organizationId[33m:[39m [36mthis[39m[33m.[39morgId[33m,[39m
+     [90m 56 |[39m         message[33m,[39m
+     [90m 57 |[39m       }))[33m;[39m[0m
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:54:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:773:5)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"root-folder-id-abc","fileName":"report.pdf","mimeType":"application/pdf","fileSize":1024,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"drive-file-789","name":"report.pdf"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"root-folder-id-abc","fileName":"report.pdf","mimeType":"application/pdf","fileSize":1024,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-1","name":"report.pdf"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"root-folder-id-abc","fileName":"report.pdf","mimeType":"application/pdf","fileSize":1024,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-1","name":"report.pdf"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"root-folder-id-abc","fileName":"report.pdf","mimeType":"application/pdf","fileSize":1024,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-1","name":"report.pdf"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-999","parentFolderId":"root-folder-id-abc","fileName":"report.pdf","mimeType":"application/pdf","fileSize":1024,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-1","name":"report.pdf"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"root-folder-id-abc","fileName":"report.pdf","mimeType":"application/pdf","fileSize":1024,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.error
+      [GoogleDrive] file_upload failed: {
+        "organizationId": "org-1",
+        "parentFolderId": "root-folder-id-abc",
+        "fileName": "report.pdf",
+        "mimeType": "application/pdf",
+        "fileSize": 1024,
+        "name": "Error",
+        "message": "Forbidden",
+        "httpStatus": 403
+      }
+
+    [0m [90m 89 |[39m     } [36mcatch[39m (err) {
+     [90m 90 |[39m       [36mconst[39m details [33m=[39m extractGaxiosDetails(err)[33m;[39m
+    [31m[1m>[22m[39m[90m 91 |[39m       console[33m.[39merror([32m'[GoogleDrive] file_upload failed:'[39m[33m,[39m [33mJSON[39m[33m.[39mstringify({
+     [90m    |[39m               [31m[1m^[22m[39m
+     [90m 92 |[39m         organizationId[33m:[39m [36mthis[39m[33m.[39morgId[33m,[39m
+     [90m 93 |[39m         parentFolderId[33m,[39m
+     [90m 94 |[39m         fileName[33m:[39m file[33m.[39moriginalName[33m,[39m[0m
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:91:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:910:5)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"root-folder-id-abc","fileName":"report.pdf","mimeType":"application/pdf","fileSize":1024,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.error
+      [GoogleDrive] file_upload failed: {
+        "organizationId": "org-1",
+        "parentFolderId": "root-folder-id-abc",
+        "fileName": "report.pdf",
+        "mimeType": "application/pdf",
+        "fileSize": 1024,
+        "name": "Error",
+        "message": "Not Found",
+        "httpStatus": 404
+      }
+
+    [0m [90m 89 |[39m     } [36mcatch[39m (err) {
+     [90m 90 |[39m       [36mconst[39m details [33m=[39m extractGaxiosDetails(err)[33m;[39m
+    [31m[1m>[22m[39m[90m 91 |[39m       console[33m.[39merror([32m'[GoogleDrive] file_upload failed:'[39m[33m,[39m [33mJSON[39m[33m.[39mstringify({
+     [90m    |[39m               [31m[1m^[22m[39m
+     [90m 92 |[39m         organizationId[33m:[39m [36mthis[39m[33m.[39morgId[33m,[39m
+     [90m 93 |[39m         parentFolderId[33m,[39m
+     [90m 94 |[39m         fileName[33m:[39m file[33m.[39moriginalName[33m,[39m[0m
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:91:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:924:5)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"root-folder-id-abc","fileName":"report.pdf","mimeType":"application/pdf","fileSize":1024,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.error
+      [GoogleDrive] file_upload failed: {
+        "organizationId": "org-1",
+        "parentFolderId": "root-folder-id-abc",
+        "fileName": "report.pdf",
+        "mimeType": "application/pdf",
+        "fileSize": 1024,
+        "name": "Error",
+        "message": "quota exceeded",
+        "httpStatus": 429
+      }
+
+    [0m [90m 89 |[39m     } [36mcatch[39m (err) {
+     [90m 90 |[39m       [36mconst[39m details [33m=[39m extractGaxiosDetails(err)[33m;[39m
+    [31m[1m>[22m[39m[90m 91 |[39m       console[33m.[39merror([32m'[GoogleDrive] file_upload failed:'[39m[33m,[39m [33mJSON[39m[33m.[39mstringify({
+     [90m    |[39m               [31m[1m^[22m[39m
+     [90m 92 |[39m         organizationId[33m:[39m [36mthis[39m[33m.[39morgId[33m,[39m
+     [90m 93 |[39m         parentFolderId[33m,[39m
+     [90m 94 |[39m         fileName[33m:[39m file[33m.[39moriginalName[33m,[39m[0m
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:91:15)
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:937:5)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"root-folder-id-abc","fileName":"report.pdf","mimeType":"application/pdf","fileSize":1024,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"root-folder-id-abc","fileName":"report.pdf","mimeType":"application/pdf","fileSize":1024,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"name":"report.pdf"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.error
+      [GoogleDrive] drive_user_info failed: {
+        "name": "Error",
+        "message": "Invalid field selection",
+        "httpStatus": 400
+      }
+
+    [0m [90m 49 |[39m [36mexport[39m [36mfunction[39m logGoogleApiError(operation[33m:[39m string[33m,[39m err[33m:[39m unknown)[33m:[39m [36mvoid[39m {
+     [90m 50 |[39m   [36mconst[39m details [33m=[39m extractGaxiosDetails(err)[33m;[39m
+    [31m[1m>[22m[39m[90m 51 |[39m   console[33m.[39merror([32m`[GoogleDrive] ${operation} failed:`[39m[33m,[39m [33mJSON[39m[33m.[39mstringify(details[33m,[39m [36mnull[39m[33m,[39m [35m2[39m))[33m;[39m
+     [90m    |[39m           [31m[1m^[22m[39m
+     [90m 52 |[39m }
+     [90m 53 |[39m
+     [90m 54 |[39m [36mfunction[39m getOAuth2Client()[33m:[39m [33mOAuth2Client[39m {[0m
+
+      at logGoogleApiError (src/services/google-drive.service.ts:51:11)
+      at fetchDriveUserInfo (src/services/google-drive.service.ts:145:5)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"photo.jpg","mimeType":"image/jpeg","fileSize":1024,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-photo.jpg","name":"photo.jpg"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"design.png","mimeType":"image/png","fileSize":2048,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-design.png","name":"design.png"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"photo.jpg","mimeType":"image/jpeg","fileSize":100,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-photo.jpg","name":"photo.jpg"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"design.png","mimeType":"image/png","fileSize":200,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-design.png","name":"design.png"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"test.txt","mimeType":"text/plain","fileSize":100,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-test.txt","name":"test.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"root-flowtrium","fileName":"legacy.txt","mimeType":"text/plain","fileSize":50,"hasTaskContext":false}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-legacy.txt","name":"legacy.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"test.txt","mimeType":"text/plain","fileSize":10,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-test.txt","name":"test.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [GoogleDrive:file_upload] creating file in folder: {"organizationId":"org-1","parentFolderId":"folder-3","fileName":"test.txt","mimeType":"text/plain","fileSize":10,"hasTaskContext":true}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:66:15)
+
+    console.log
+      [GoogleDrive:file_upload] success: {"driveFileId":"file-test.txt","name":"test.txt"}
+
+      at GoogleDriveStorageProvider.saveAndReturnKey (src/services/google-drive-storage.provider.ts:85:15)
+
+    console.log
+      [AttachmentDownload] request received: {"taskId":"t-1","attachmentId":"a-1","isPreview":false,"userId":1,"orgId":"org-1"}
+
+      at download (src/controllers/task-attachment.controller.ts:83:13)
+
+    console.log
+      [AttachmentDownload] streaming drive file: {"mimeType":"image/png","fileName":"test.png","disposition":"attachment"}
+
+      at download (src/controllers/task-attachment.controller.ts:101:15)
+
+    console.log
+      [AttachmentDownload] request received: {"taskId":"t-1","attachmentId":"a-1","isPreview":true,"userId":1,"orgId":"org-1"}
+
+      at download (src/controllers/task-attachment.controller.ts:83:13)
+
+    console.log
+      [AttachmentDownload] streaming drive file: {"mimeType":"image/png","fileName":"test.png","disposition":"inline"}
+
+      at download (src/controllers/task-attachment.controller.ts:101:15)
+
+    console.log
+      [AttachmentDownload] request received: {"taskId":"t-1","attachmentId":"a-1","isPreview":true,"userId":1,"orgId":"org-1"}
+
+      at download (src/controllers/task-attachment.controller.ts:83:13)
+
+    console.log
+      [AttachmentDownload] streaming drive file: {"mimeType":"image/webp","fileName":"photo.webp","disposition":"inline"}
+
+      at download (src/controllers/task-attachment.controller.ts:101:15)
+
+  ● Phase 3E - Drive folder hierarchy › Phase 3E - Download preview support › deliverable version download sets Content-Disposition inline with ?preview
+
+    TypeError:
+
+    [0m [90m 59 |[39m [36mimport[39m { [33mWorkzenWebhookEvent[39m } [36mfrom[39m [32m'../models/workzen-webhook-event.model'[39m[33m;[39m
+     [90m 60 |[39m
+    [31m[1m>[22m[39m[90m 61 |[39m [36mconst[39m sequelize [33m=[39m [36mnew[39m [33mSequelize[39m({
+     [90m    |[39m                   [31m[1m^[22m[39m
+     [90m 62 |[39m   dialect[33m:[39m [32m'postgres'[39m[33m,[39m
+     [90m 63 |[39m   host[33m:[39m process[33m.[39menv[33m.[39m[33mDB_HOST[39m [33m||[39m [32m'localhost'[39m[33m,[39m
+     [90m 64 |[39m   port[33m:[39m [33mNumber[39m(process[33m.[39menv[33m.[39m[33mDB_PORT[39m) [33m||[39m [35m5432[39m[33m,[39m[0m
+
+      at Reflect.getMetadata (node_modules/reflect-metadata/Reflect.js:367:23)
+      at getModelName (node_modules/sequelize-typescript/dist/model/shared/model-service.js:21:20)
+      at node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:62:64
+          at Array.map (<anonymous>)
+      at Sequelize.defineModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:61:23)
+      at Sequelize.addModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:37:36)
+      at new Sequelize (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:20:22)
+      at Object.<anonymous> (src/config/database.ts:61:19)
+      at Object.<anonymous> (src/services/task-integration.service.ts:2:1)
+      at Object.<anonymous> (src/controllers/task-deliverable.controller.ts:3:1)
+      at src/__tests__/google-drive-phase3b.test.ts:1809:35
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:1809:35)
+
+  ● Phase 3E - Drive folder hierarchy › Phase 3E - Download preview support › deliverable version download sets Content-Disposition attachment without ?preview
+
+    TypeError:
+
+    [0m [90m 59 |[39m [36mimport[39m { [33mWorkzenWebhookEvent[39m } [36mfrom[39m [32m'../models/workzen-webhook-event.model'[39m[33m;[39m
+     [90m 60 |[39m
+    [31m[1m>[22m[39m[90m 61 |[39m [36mconst[39m sequelize [33m=[39m [36mnew[39m [33mSequelize[39m({
+     [90m    |[39m                   [31m[1m^[22m[39m
+     [90m 62 |[39m   dialect[33m:[39m [32m'postgres'[39m[33m,[39m
+     [90m 63 |[39m   host[33m:[39m process[33m.[39menv[33m.[39m[33mDB_HOST[39m [33m||[39m [32m'localhost'[39m[33m,[39m
+     [90m 64 |[39m   port[33m:[39m [33mNumber[39m(process[33m.[39menv[33m.[39m[33mDB_PORT[39m) [33m||[39m [35m5432[39m[33m,[39m[0m
+
+      at Reflect.getMetadata (node_modules/reflect-metadata/Reflect.js:367:23)
+      at getModelName (node_modules/sequelize-typescript/dist/model/shared/model-service.js:21:20)
+      at node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:62:64
+          at Array.map (<anonymous>)
+      at Sequelize.defineModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:61:23)
+      at Sequelize.addModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:37:36)
+      at new Sequelize (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:20:22)
+      at Object.<anonymous> (src/config/database.ts:61:19)
+      at Object.<anonymous> (src/services/task-integration.service.ts:2:1)
+      at Object.<anonymous> (src/controllers/task-deliverable.controller.ts:3:1)
+      at src/__tests__/google-drive-phase3b.test.ts:1831:35
+      at Object.<anonymous> (src/__tests__/google-drive-phase3b.test.ts:1831:35)
+
+FAIL src/__tests__/google-chat.test.ts (399.194 s)
+  ● Console
+
+    console.error
+      [GoogleDrive] [GoogleChat] auto_join membership_create failed failed: {
+        "name": "Error",
+        "message": "You do not have permission to add members to this space."
+      }
+
+    [0m [90m 49 |[39m [36mexport[39m [36mfunction[39m logGoogleApiError(operation[33m:[39m string[33m,[39m err[33m:[39m unknown)[33m:[39m [36mvoid[39m {
+     [90m 50 |[39m   [36mconst[39m details [33m=[39m extractGaxiosDetails(err)[33m;[39m
+    [31m[1m>[22m[39m[90m 51 |[39m   console[33m.[39merror([32m`[GoogleDrive] ${operation} failed:`[39m[33m,[39m [33mJSON[39m[33m.[39mstringify(details[33m,[39m [36mnull[39m[33m,[39m [35m2[39m))[33m;[39m
+     [90m    |[39m           [31m[1m^[22m[39m
+     [90m 52 |[39m }
+     [90m 53 |[39m
+     [90m 54 |[39m [36mfunction[39m getOAuth2Client()[33m:[39m [33mOAuth2Client[39m {[0m
+
+      at logGoogleApiError (src/services/google-drive.service.ts:51:11)
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:725:22)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:810:5)
+
+    console.error
+      [GoogleChat] auto_join context: {"orgId":"org-1","userId":1,"email":"employee@example.com","existingMemberUserId":2,"spaceId":"SPACE-1"}
+
+    [0m [90m 724 |[39m     [36mconst[39m details [33m=[39m extractGaxiosDetails(err)[33m;[39m
+     [90m 725 |[39m     logGoogleApiError([32m'[GoogleChat] auto_join membership_create failed'[39m[33m,[39m err)[33m;[39m
+    [31m[1m>[22m[39m[90m 726 |[39m     console[33m.[39merror(
+     [90m     |[39m             [31m[1m^[22m[39m
+     [90m 727 |[39m       [32m`[GoogleChat] auto_join context: ${JSON.stringify({[39m
+     [90m 728 |[39m [32m        orgId,[39m
+     [90m 729 |[39m [32m        userId,[39m[0m
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:726:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:810:5)
+
+    console.error
+      [GoogleChat] auto_join skipped: {"orgId":"org-1","userId":1,"email":"employee@example.com","spaceId":"SPACE-1","reason":"Organization Google Chat space exists, but no connected organization member is available to add this user"}
+
+    [0m [90m 712 |[39m       reason[33m:[39m [32m'Organization Google Chat space exists, but no connected organization member is available to add this user'[39m[33m,[39m
+     [90m 713 |[39m     }[33m;[39m
+    [31m[1m>[22m[39m[90m 714 |[39m     console[33m.[39merror(
+     [90m     |[39m             [31m[1m^[22m[39m
+     [90m 715 |[39m       [32m`[GoogleChat] auto_join skipped: ${JSON.stringify(details)}`[39m[33m,[39m
+     [90m 716 |[39m     )[33m;[39m
+     [90m 717 |[39m     [36mreturn[39m { status[33m:[39m [32m'no_member_available'[39m[33m,[39m reason[33m:[39m details[33m.[39mreason }[33m;[39m[0m
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:714:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:913:5)
+
+  ● google-chat.routes - route structure › should export a router
+
+    TypeError:
+
+    [0m [90m 59 |[39m [36mimport[39m { [33mWorkzenWebhookEvent[39m } [36mfrom[39m [32m'../models/workzen-webhook-event.model'[39m[33m;[39m
+     [90m 60 |[39m
+    [31m[1m>[22m[39m[90m 61 |[39m [36mconst[39m sequelize [33m=[39m [36mnew[39m [33mSequelize[39m({
+     [90m    |[39m                   [31m[1m^[22m[39m
+     [90m 62 |[39m   dialect[33m:[39m [32m'postgres'[39m[33m,[39m
+     [90m 63 |[39m   host[33m:[39m process[33m.[39menv[33m.[39m[33mDB_HOST[39m [33m||[39m [32m'localhost'[39m[33m,[39m
+     [90m 64 |[39m   port[33m:[39m [33mNumber[39m(process[33m.[39menv[33m.[39m[33mDB_PORT[39m) [33m||[39m [35m5432[39m[33m,[39m[0m
+
+      at Reflect.getMetadata (node_modules/reflect-metadata/Reflect.js:367:23)
+      at getModelName (node_modules/sequelize-typescript/dist/model/shared/model-service.js:21:20)
+      at node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:62:64
+          at Array.map (<anonymous>)
+      at Sequelize.defineModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:61:23)
+      at Sequelize.addModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:37:36)
+      at new Sequelize (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:20:22)
+      at Object.<anonymous> (src/config/database.ts:61:19)
+      at Object.<anonymous> (src/services/auth.service.ts:4:1)
+      at Object.<anonymous> (src/middlewares/auth.middleware.ts:9:1)
+      at Object.<anonymous> (src/routes/google-chat.routes.ts:3:1)
+      at src/__tests__/google-chat.test.ts:525:17
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:525:17)
+
+FAIL src/__tests__/google-calendar.test.ts (137.1 s)
+  ● google-calendar.routes - route structure › should export a router
+
+    TypeError:
+
+    [0m [90m 59 |[39m [36mimport[39m { [33mWorkzenWebhookEvent[39m } [36mfrom[39m [32m'../models/workzen-webhook-event.model'[39m[33m;[39m
+     [90m 60 |[39m
+    [31m[1m>[22m[39m[90m 61 |[39m [36mconst[39m sequelize [33m=[39m [36mnew[39m [33mSequelize[39m({
+     [90m    |[39m                   [31m[1m^[22m[39m
+     [90m 62 |[39m   dialect[33m:[39m [32m'postgres'[39m[33m,[39m
+     [90m 63 |[39m   host[33m:[39m process[33m.[39menv[33m.[39m[33mDB_HOST[39m [33m||[39m [32m'localhost'[39m[33m,[39m
+     [90m 64 |[39m   port[33m:[39m [33mNumber[39m(process[33m.[39menv[33m.[39m[33mDB_PORT[39m) [33m||[39m [35m5432[39m[33m,[39m[0m
+
+      at Reflect.getMetadata (node_modules/reflect-metadata/Reflect.js:367:23)
+      at getModelName (node_modules/sequelize-typescript/dist/model/shared/model-service.js:21:20)
+      at node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:62:64
+          at Array.map (<anonymous>)
+      at Sequelize.defineModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:61:23)
+      at Sequelize.addModels (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:37:36)
+      at new Sequelize (node_modules/sequelize-typescript/dist/sequelize/sequelize/sequelize.js:20:22)
+      at Object.<anonymous> (src/config/database.ts:61:19)
+      at Object.<anonymous> (src/services/auth.service.ts:4:1)
+      at Object.<anonymous> (src/middlewares/auth.middleware.ts:9:1)
+      at Object.<anonymous> (src/routes/google-calendar.routes.ts:3:1)
+      at src/__tests__/google-calendar.test.ts:437:17
+      at Object.<anonymous> (src/__tests__/google-calendar.test.ts:437:17)
+
+A worker process has failed to exit gracefully and has been force exited. This is likely caused by tests leaking due to improper teardown. Try running with --detectOpenHandles to find leaks. Active timers can also cause this, ensure that .unref() was called on them.
+Test Suites: 3 failed, 3 total
+Tests:       4 failed, 233 passed, 237 total
+Snapshots:   0 total
+Time:        405.685 s
+Ran all test suites matching src/__tests__/google-chat.test.ts|src/__tests__/google-calendar.test.ts|src/__tests__/google-drive-phase3b.test.ts.
+Test results written to: ../../_temp/google.json
