@@ -1,0 +1,13 @@
+
+> flowtrium-backend@1.0.0 typecheck
+> tsc --noEmit
+
+src/__tests__/design-workflow.db.test.ts(5425,128): error TS1005: ',' expected.
+src/__tests__/design-workflow.db.test.ts(5425,130): error TS1005: ',' expected.
+src/__tests__/design-workflow.db.test.ts(5425,138): error TS1005: ',' expected.
+src/__tests__/design-workflow.db.test.ts(5425,141): error TS1005: ',' expected.
+src/__tests__/design-workflow.db.test.ts(5425,148): error TS1005: ',' expected.
+src/__tests__/design-workflow.db.test.ts(5425,164): error TS1002: Unterminated string literal.
+src/__tests__/design-workflow.db.test.ts(5426,7): error TS1005: ',' expected.
+src/__tests__/design-workflow.db.test.ts(5492,1): error TS1128: Declaration or statement expected.
+src/__tests__/design-workflow.db.test.ts(5492,2): error TS1128: Declaration or statement expected.
