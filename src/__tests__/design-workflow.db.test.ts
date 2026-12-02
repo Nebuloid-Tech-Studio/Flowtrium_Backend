@@ -5423,8 +5423,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     });
 
     it('the parent assignee reads an eligible subtask design and lists it, but the subtask itself stays closed; a subtask of another parent task is refused', async () => {
-      const { subId, d } = await subtaskUnderParent('reject');
-      const { parentId } = await subtaskUnderParent('reject');
+      const { subId, d, parentId } = await subtaskUnderParent('reject');
       const other = await subtaskUnderParent('reject', 'recipient');
       const read = await api('employee', 'GET', `/api/tasks/${subId}/deliverables/${d.id}`);
       expect(read.status).toBe(200);

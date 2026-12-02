@@ -1544,8 +1544,13 @@ export async function withdrawDesign(
       transaction: tx,
     });
     // Read under the lock: the parent assignee may remove only a design that is still rejected or sent back.
-    if (!ctx.isAssignee && !taskAuthorization.mayReviseSubtaskDesign(ctx, version ? version.approvalStatus : null)) {
-      throw new Error('Forbidden');
+    if (!ctx.isAssignee) {
+      if (!(await stillParentAssignee(organizationId, ctx.task?.parentTaskId ?? null, userId, tx))) {
+        throw new Error('Forbidden');
+      }
+      if (!taskAuthorization.mayReviseSubtaskDesign({ ...ctx, parentAssignee: true }, version ? version.approvalStatus : null)) {
+        throw new Error('Forbidden');
+      }
     }
     const plan = withdrawalPlan({
       status: version ? version.approvalStatus : null,
@@ -1587,18 +1592,38 @@ export async function withdrawDesign(
  * The designs of a subtask that the parent task's assignee may submit now: revisable designs carrying a draft they
  * uploaded. Nothing else on the subtask is in the scope, so other people's drafts are never published by this action.
  */
+/**
+ * Whether this person is, right now, the assignee of the parent of this subtask. Read in the caller's transaction when one
+ * is given, so a reassignment made meanwhile is seen under the same lock as the change.
+ */
+async function stillParentAssignee(
+  organizationId: string,
+  parentTaskId: string | null,
+  userId: number,
+  tx?: Transaction,
+): Promise<boolean> {
+  if (!parentTaskId) return false;
+  const parent = await Task.findOne({ where: { id: parentTaskId, organizationId }, attributes: ['assigneeId'], transaction: tx });
+  return parent !== null && parent.assigneeId === userId;
+}
+
 export async function parentRevisionScope(
   ctx: AccessContext,
   organizationId: string,
   userId: number,
   taskId: string,
+  tx?: Transaction,
 ): Promise<string[]> {
-  if (!ctx.parentAssignee) return [];
+  if (!(await stillParentAssignee(organizationId, ctx.task?.parentTaskId ?? null, userId, tx))) return [];
+  const parentCtx: AccessContext = { ...ctx, parentAssignee: true };
+  // Under the caller's lock the designs are read as they are now: a decision made meanwhile is seen, not assumed.
   const deliverables = await TaskDeliverable.findAll({
     where: { organizationId, taskId, withdrawnAt: null },
     attributes: ['id', 'approvalStatus'],
+    transaction: tx,
+    lock: tx ? tx.LOCK.UPDATE : undefined,
   });
-  const revisable = deliverables.filter((d) => taskAuthorization.mayReviseSubtaskDesign(ctx, d.approvalStatus));
+  const revisable = deliverables.filter((d) => taskAuthorization.mayReviseSubtaskDesign(parentCtx, d.approvalStatus));
   if (revisable.length === 0) return [];
   const mine = await TaskDeliverableVersion.findAll({
     where: {
@@ -1608,6 +1633,7 @@ export async function parentRevisionScope(
       uploadedBy: userId,
     },
     attributes: ['deliverableId'],
+    transaction: tx,
   });
   const withMine = new Set(mine.map((v) => v.deliverableId));
   return revisable.filter((d) => withMine.has(d.id)).map((d) => d.id);
@@ -1674,6 +1700,7 @@ export async function listParentSubtaskRevisions(
       items.push({ subtaskId: subtask.id, subtaskTitle: subtask.title, design: toDeliverableJson(row, access, flags) });
     }
   }
+  await markExpiredFiles(organizationId, items.flatMap((item) => versionsShownIn(item.design)));
   return items;
 }
 
@@ -1723,6 +1750,9 @@ export async function returnDesignToContributor(
     const subtask = await Task.findOne({ where: { id: subtaskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
     if (!subtask) {
       throw new Error('Task not found');
+    }
+    if (!(await stillParentAssignee(organizationId, subtask.parentTaskId, userId, tx))) {
+      throw new Error('Forbidden');
     }
     const status = await TaskStatus.findByPk(subtask.statusId, { attributes: ['isCompleted'], transaction: tx });
     // A completed subtask is reopened by this transition; the completion events stay in the activity history.

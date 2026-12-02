@@ -609,11 +609,8 @@ export async function submitForReview(
 ): Promise<Record<string, unknown>> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
-  // The parent task's assignee submits only their own corrected designs: the scope is theirs, nothing else is published.
-  const parentScope = taskAuthorization.canSubmitReview(ctx)
-    ? null
-    : await parentRevisionScope(ctx, organizationId, userId, taskId);
-  if (!taskAuthorization.canSubmitReview(ctx) && (!parentScope || parentScope.length === 0)) {
+  // Cheap refusal first. The parent task's assignee's own scope is decided under the task lock below, not here.
+  if (!taskAuthorization.canSubmitReview(ctx) && !ctx.parentAssignee) {
     throw new Error('Forbidden');
   }
 
@@ -637,7 +634,15 @@ export async function submitForReview(
     }
 
     const oldStatusId = task.statusId;
-    const published = await publishDrafts(organizationId, task, userId, tx, parentScope ?? undefined);
+    // The parent task's assignee publishes only their own corrected designs, decided against the designs as they are now.
+    let scope: string[] | undefined;
+    if (!taskAuthorization.canSubmitReview(ctx)) {
+      scope = await parentRevisionScope(ctx, organizationId, userId, taskId, tx);
+      if (scope.length === 0) {
+        throw new Error('Forbidden');
+      }
+    }
+    const published = await publishDrafts(organizationId, task, userId, tx, scope);
     designCount = published.length;
     await task.update({ statusId: target.id, updatedBy: userId }, { transaction: tx });
     await createActivityLog(
