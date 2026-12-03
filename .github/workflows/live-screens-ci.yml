@@ -222,9 +222,8 @@ jobs:
     name: Google suites (comparison against the base commit)
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    # Informational only: it records whether the three Google suites already fail on the commit this branch was cut
-    # from. It never gates the run.
-    continue-on-error: true
+    # The historical base remains informational. The actual release must satisfy the existing 237/237 acceptance target.
+    continue-on-error: ${{ matrix.label != 'this-branch' }}
     permissions:
       contents: write
     strategy:
@@ -254,8 +253,7 @@ jobs:
           JWT_ACCESS_SECRET: ci-test-access-secret-not-a-real-secret
           JWT_REFRESH_SECRET: ci-test-refresh-secret-not-a-real-secret
         run: |
-          # The exit status is kept: a failing suite fails this step. The job is informational (continue-on-error), so it
-          # does not gate the run. The JSON results give the exact counts reported below.
+          # The exit status is kept. Current-branch failures gate the release; the historical base remains informational.
           npx jest --ci --maxWorkers=2 --json --outputFile="$RUNNER_TEMP/google.json" \
             src/__tests__/google-chat.test.ts \
             src/__tests__/google-calendar.test.ts \
@@ -288,6 +286,11 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           echo "Google suites $label: tests total=$t passed=$p failed=$f skipped=$k; suites total=$st passed=$sp failed=$sf skipped=$sk"
           if [ -n "$failing" ]; then echo "Failing tests:"; echo "$failing"; fi
+          if [ "${{ matrix.label }}" = "this-branch" ]; then
+            test -s "$json"
+            jq -e '.success and .numTotalTests == 237 and .numPassedTests == 237 and .numFailedTests == 0 and .numPendingTests == 0
+              and .numTotalTestSuites == 3 and .numPassedTestSuites == 3 and .numFailedTestSuites == 0 and .numPendingTestSuites == 0' "$json" > /dev/null
+          fi
       - name: Publish results
         if: always()
         env:

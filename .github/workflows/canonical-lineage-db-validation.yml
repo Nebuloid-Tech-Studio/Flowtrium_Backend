@@ -1,10 +1,11 @@
 name: Canonical lineage database validation
 
-# Model A, phase 1. Runs only on its validation branch, against a throwaway PostgreSQL container with synthetic data.
+# Startup compatibility and Model A regression coverage, against throwaway PostgreSQL containers with synthetic data.
 on:
   push:
     branches:
       - validate/canonical-lineage-migration-draft
+      - hotfix/subtask-assignment-notifications
 
 permissions:
   contents: read
