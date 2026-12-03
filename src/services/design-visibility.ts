@@ -4,7 +4,7 @@
  * A version with status DRAFT has never been submitted. It is private to the person who uploaded it: the Owner, the
  * project manager and every other reviewer cannot see it. The one other case is a design integrated from a subtask: its
  * first version keeps the original designer as uploader, so the parent task's assignee (who submits the parent) and the
- * person who integrated it may see it too.
+ * person who integrated it may see it too. The same holds for each later version integrated into that design.
  *
  * Draft access deliberately does not follow "whoever is assigned now": assigning a task to yourself must not reveal
  * another person's unsubmitted work.
@@ -15,6 +15,7 @@
 import { DeliverableApprovalState } from '../types';
 
 export interface VersionFacts {
+  id?: string;
   approvalStatus: DeliverableApprovalState | null;
   uploadedBy: number;
   versionNumber: number;
@@ -25,21 +26,28 @@ export interface DraftAccess {
   taskAssigneeId: number | null;
   /** Who integrated this design from a subtask, or null when it was uploaded directly. */
   integratedBy: number | null;
+  /** The versions that came from the subtask, when the design has more than the first. */
+  integratedVersionIds?: ReadonlySet<string>;
 }
 
 export function isDraft(version: { approvalStatus: DeliverableApprovalState | string | null }): boolean {
   return version.approvalStatus === DeliverableApprovalState.DRAFT;
 }
 
-/** An integrated design's first version, while it is still a draft. */
-function isIntegratedDraft(version: VersionFacts, integratedBy: number | null): boolean {
-  return integratedBy !== null && version.versionNumber === 1;
+/** A version that came from the subtask: the first one, and every later one recorded as integrated. */
+function isIntegratedDraft(
+  version: VersionFacts,
+  integratedBy: number | null,
+  integratedVersionIds?: ReadonlySet<string>,
+): boolean {
+  if (integratedBy === null) return false;
+  return version.versionNumber === 1 || (version.id !== undefined && integratedVersionIds?.has(version.id) === true);
 }
 
 export function canSeeVersion(version: VersionFacts, access: DraftAccess): boolean {
   if (!isDraft(version)) return true;
   if (version.uploadedBy === access.viewerId) return true;
-  if (!isIntegratedDraft(version, access.integratedBy)) return false;
+  if (!isIntegratedDraft(version, access.integratedBy, access.integratedVersionIds)) return false;
   return access.viewerId === access.integratedBy || access.viewerId === access.taskAssigneeId;
 }
 
@@ -48,9 +56,10 @@ export function isAssigneeDraft(
   version: VersionFacts,
   taskAssigneeId: number | null,
   integratedBy: number | null,
+  integratedVersionIds?: ReadonlySet<string>,
 ): boolean {
   if (!isDraft(version) || taskAssigneeId === null) return false;
-  return version.uploadedBy === taskAssigneeId || isIntegratedDraft(version, integratedBy);
+  return version.uploadedBy === taskAssigneeId || isIntegratedDraft(version, integratedBy, integratedVersionIds);
 }
 
 /**

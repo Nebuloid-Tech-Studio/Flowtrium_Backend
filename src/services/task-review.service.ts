@@ -24,6 +24,8 @@ import {
 } from './task-activity.service';
 import { getRequiredDeliverableApprovalState, parentRevisionScope, requiredDesignGateFor, unsubmittedScope } from './task-deliverable.service';
 import { publishDrafts } from './design-submission.service';
+import { assertStillAssignee } from './assignment-guard';
+import { assertRevisionsAnswered } from './revision-ledger';
 import { syncPendingDesigns } from './design-drive-sync.service';
 import { isRevisionState } from './task-revision-state';
 import { lockOpenProject } from './project-lock';
@@ -622,6 +624,7 @@ export async function submitForReview(
   // mean a double click or a second submitter is refused, so reviewers are told once for each round.
   await sequelize.transaction(async (tx: Transaction) => {
     const task = await lockTask(organizationId, taskId, tx);
+    assertStillAssignee(ctx, task, (c) => taskAuthorization.canSubmitReview(c) || c.parentAssignee === true);
     const current = await TaskStatus.findByPk(task.statusId, {
       attributes: ['name', 'isCompleted'],
       transaction: tx,
@@ -650,6 +653,7 @@ export async function submitForReview(
     const published = await publishDrafts(organizationId, task, userId, tx, scope);
     designCount = published.length;
     if (!underReview) {
+      await assertRevisionsAnswered(organizationId, taskId, tx);
       await task.update({ statusId: target.id, updatedBy: userId }, { transaction: tx });
     }
     await createActivityLog(

@@ -26,6 +26,7 @@ import { Project } from '../models/project.model';
 import { ProjectMember } from '../models/project-member.model';
 import { effectiveSubtaskProgress } from './task-progress.service';
 import {
+  assignerAfter,
   createActivityLog,
   ensureTaskMember,
   getCompletedStatus,
@@ -178,7 +179,7 @@ async function subtaskPeopleIds(
  * Who a subtask may go to. Whoever manages the task uses the normal assignment rule; the task's
  * assignee may give subtasks to people on the same project at their own rank or below.
  */
-async function assertAssigneeEligible(
+export async function assertAssigneeEligible(
   organizationId: string,
   assigneeId: number,
   actorId: number,
@@ -298,12 +299,6 @@ export async function createSubtask(
     estimatedHours?: number | null;
     sortOrder?: number;
   },
-  /**
-   * A caller that makes this subtask part of a larger transaction (for example, a revision link) passes it here.
-   * selfAssignable: the caller has already established that the actor is the task's assignee, so the actor may name
-   * themselves as this subtask's assignee (a revision done personally). Other assignees follow the usual rule.
-   */
-  options: { transaction?: Transaction; selfAssignable?: boolean } = {},
 ) {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
@@ -320,8 +315,7 @@ export async function createSubtask(
     throw new Error('Subtasks cannot contain subtasks');
   }
 
-  const selfAssigned = options.selfAssignable === true && data.assigneeId === userId;
-  if (data.assigneeId && !selfAssigned) {
+  if (data.assigneeId) {
     await assertAssigneeEligible(organizationId, data.assigneeId, userId, userRole, {
       managesTask: taskAuthorization.canManageSubtasks(ctx),
       projectId: parent.projectId,
@@ -333,9 +327,7 @@ export async function createSubtask(
     await assertNotReviewStatus(organizationId, statusId);
   }
 
-  const insideTransaction = (fn: (tx: Transaction) => Promise<ReturnType<typeof toSubtaskListRow>>) =>
-    options.transaction ? fn(options.transaction) : sequelize.transaction(fn);
-  const created = await insideTransaction(async (tx: Transaction) => {
+  const created = await sequelize.transaction(async (tx: Transaction) => {
     await lockOpenProject(organizationId, parent.projectId, tx, { newTask: true });
     // A subtask's due date may not pass its parent's. Checked against the parent as it is locked now.
     await assertSubtaskWithinParent(organizationId, taskId, data.deadline ?? null, tx);
@@ -394,8 +386,6 @@ export async function createSubtask(
     return saved ? toSubtaskListRow(saved) : toSubtaskListRow(record);
   });
 
-  // A caller with its own transaction completes the team membership and the notice after its commit.
-  if (options.transaction) return created;
   if (data.assigneeId) {
     completeSubtaskAssignment(organizationId, parent.projectId, created.id, data.assigneeId, userId);
   }
@@ -406,7 +396,7 @@ export async function createSubtask(
  * What follows a saved subtask with an assignee: they join the project team, then the assignment notice goes out. Called
  * once the subtask is committed. Giving it to yourself sends nothing (notify skips the actor).
  */
-export function completeSubtaskAssignment(
+function completeSubtaskAssignment(
   organizationId: string,
   projectId: string,
   subtaskId: string,
@@ -493,7 +483,9 @@ export async function updateSubtask(
   }
 
   // Keeping the current assignee is always fine; only a new one is checked against the rule.
-  if (data.assigneeId !== undefined && data.assigneeId !== null && data.assigneeId !== record.assigneeId) {
+  // The parent's assignee may also take a subtask back and do it themselves.
+  const takesOver = ctx.isAssignee && data.assigneeId === userId;
+  if (data.assigneeId !== undefined && data.assigneeId !== null && data.assigneeId !== record.assigneeId && !takesOver) {
     await assertAssigneeEligible(organizationId, data.assigneeId, userId, userRole, {
       managesTask: taskAuthorization.canManageSubtasks(ctx),
       projectId: ctx.task!.projectId,
@@ -532,7 +524,7 @@ export async function updateSubtask(
     if (data.assigneeId !== undefined) {
       updates.assigneeId = data.assigneeId;
       if (data.assigneeId !== record.assigneeId) {
-        updates.assignedBy = data.assigneeId ? userId : null;
+        updates.assignedBy = data.assigneeId ? await assignerAfter(record, data.assigneeId, userId, tx) : null;
       }
     }
     if (data.progress !== undefined) updates.progress = data.progress;
@@ -594,7 +586,23 @@ export async function updateSubtask(
     }
 
     if (Object.keys(updates).length > 0) {
+      // Whoever holds the subtask now decides: a request from the person it was just taken from is refused, and two
+      // reassignments made at once do not overwrite each other.
+      const held = await lockTaskForStatus(organizationId, record.id, tx);
+      if (held.assigneeId !== record.assigneeId) {
+        throw new Error('The task changed while you were deciding. Reload and try again.');
+      }
       await record.update(updates, { transaction: tx });
+    }
+    if (assignment.notifyUserId !== null || assignment.releaseUserId !== null) {
+      await createActivityLog(
+        organizationId,
+        record.id,
+        userId,
+        TaskActivityAction.OWNER_CHANGED,
+        { field: 'assigneeId', old: assignment.releaseUserId, new: data.assigneeId ?? null },
+        tx,
+      );
     }
 
     if (!wasCompleted && willComplete) {

@@ -37,7 +37,7 @@ import {
   approveVersionValidation,
   requestChangesVersionValidation,
   reopenVersionValidation,
-  createRevisionSubtaskValidation,
+  requestRevisionValidation,
   rejectVersionValidation,
   createAnnotationValidation,
 } from '../validations/task.validation';
@@ -99,9 +99,10 @@ router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/requ
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/reject', requirePermissionOverride('EDIT_APPROVALS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...rejectVersionValidation], validate, taskDeliverableController.reject);
 router.post('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/reopen', requirePermissionOverride('EDIT_APPROVALS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...versionIdParam, ...reopenVersionValidation], validate, taskDeliverableController.reopenVersion);
 router.get('/tasks/:taskId/deliverables/:deliverableId/revision-subtasks', [...taskIdParam, ...deliverableIdParam], validate, taskDeliverableController.listRevisionSubtasks);
-router.post('/tasks/:taskId/deliverables/:deliverableId/revision-subtasks', requirePermissionOverride('CREATE_TASKS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam, ...createRevisionSubtaskValidation], validate, taskDeliverableController.createRevisionSubtask);
 router.post('/tasks/:taskId/deliverables/:deliverableId/withdraw', requirePermissionOverride('EDIT_TASKS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam], validate, taskDeliverableController.withdraw);
 router.post('/tasks/:taskId/deliverables/:deliverableId/return-to-contributor', requirePermissionOverride('EDIT_TASKS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...deliverableIdParam], validate, taskDeliverableController.returnToContributor);
+router.post('/tasks/:taskId/revisions', requirePermissionOverride('EDIT_TASKS', AccessLevel.CREATE_UPDATE), [...taskIdParam, ...requestRevisionValidation], validate, taskDeliverableController.requestRevision);
+router.get('/tasks/:taskId/work-history', taskIdParam, validate, taskDeliverableController.workHistory);
 router.get('/tasks/:taskId/subtask-revisions', [...taskIdParam], validate, taskDeliverableController.listSubtaskRevisions);
 
 router.get('/tasks/:taskId/deliverables/:deliverableId/versions/:versionId/annotations', [...taskIdParam, ...deliverableIdParam, ...versionIdParam], validate, taskDeliverableAnnotationController.list);

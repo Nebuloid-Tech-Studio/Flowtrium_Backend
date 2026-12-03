@@ -9,14 +9,13 @@ import {
   REOPEN_TARGET_INVALID,
   REOPEN_TASK_CONFIRM_REQUIRED,
   REOPEN_TASK_OWNER_ONLY,
-  REVISION_KEY_INVALID,
   REVISION_NOT_LATEST,
   REVISION_NOT_REJECTED,
-  isIdempotencyKey,
   isReopenTarget,
   reopenRefusal,
   revisionSourceRefusal,
 } from '../services/design-reopen-rules';
+import { isRevisionOpen } from '../services/revision-rules';
 
 const approvedLatest = {
   deliverableStatus: DeliverableApprovalState.APPROVED,
@@ -79,7 +78,7 @@ describe('changing an approved design', () => {
   });
 });
 
-describe('a revision subtask answers a rejected or changes-requested design', () => {
+describe('a revision answers a rejected or changes-requested design', () => {
   const answered = {
     deliverableStatus: DeliverableApprovalState.REJECTED,
     versionStatus: DeliverableApprovalState.REJECTED,
@@ -115,14 +114,14 @@ describe('a revision subtask answers a rejected or changes-requested design', ()
   });
 });
 
-describe('idempotency keys', () => {
-  it('accepts a client key of 8 to 64 safe characters and nothing else', () => {
-    expect(isIdempotencyKey('abcd1234')).toBe(true);
-    expect(isIdempotencyKey('a'.repeat(64))).toBe(true);
-    expect(isIdempotencyKey('short')).toBe(false);
-    expect(isIdempotencyKey('a'.repeat(65))).toBe(false);
-    expect(isIdempotencyKey('has spaces here')).toBe(false);
-    expect(isIdempotencyKey(undefined)).toBe(false);
-    expect(REVISION_KEY_INVALID).toMatch(/identifier/);
+describe('a requested revision stays open until it is answered', () => {
+  const answering = { versionNumber: 1 };
+  it('is open while the version it answers is the latest one submitted', () => {
+    expect(isRevisionOpen(answering, { latestVersionNumber: 1, withdrawnAt: null })).toBe(true);
+  });
+  it('closes when a newer version is submitted or the design is removed', () => {
+    expect(isRevisionOpen(answering, { latestVersionNumber: 2, withdrawnAt: null })).toBe(false);
+    expect(isRevisionOpen(answering, { latestVersionNumber: 1, withdrawnAt: new Date() })).toBe(false);
+    expect(isRevisionOpen(answering, undefined)).toBe(false);
   });
 });

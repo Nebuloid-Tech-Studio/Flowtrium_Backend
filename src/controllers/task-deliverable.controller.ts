@@ -295,28 +295,30 @@ export async function reopenVersion(req: AuthRequest, res: Response, next: NextF
   }
 }
 
-export async function createRevisionSubtask(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+/** Reopens the task or subtask a sent-back design belongs to, keeping its assignee or giving it to someone else. */
+export async function requestRevision(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     // Loaded on the first request, so importing this controller does not pull in the revision service and the modules it needs.
-    const designRevisionSubtaskService = await import('../services/design-revision-subtask.service');
-    const created = await designRevisionSubtaskService.createRevisionSubtask(
-      req.user!.role,
-      req.user!.userId,
-      req.user!.orgId,
-      req.params.taskId as string,
-      req.params.deliverableId as string,
-      {
-        versionId: req.body.versionId as string,
-        idempotencyKey: req.body.idempotencyKey as string,
-        title: req.body.title as string,
-        description: (req.body.description as string | null | undefined) ?? null,
-        assigneeId: (req.body.assigneeId as number | null | undefined) ?? null,
-        priority: req.body.priority as string | undefined,
-        deadline: (req.body.deadline as string | null | undefined) ?? null,
-      },
-    );
-    // A retry with the same key returns what the first request created, and creates nothing.
-    sendSuccess(res, created, created.created ? 'Revision subtask created' : 'Revision subtask already created', created.created ? 201 : 200);
+    const { requestRevision: request } = await import('../services/task-revision.service');
+    const result = await request(req.user!.role, req.user!.userId, req.user!.orgId, req.params.taskId as string, {
+      deliverableId: (req.body.deliverableId as string | null | undefined) ?? null,
+      versionId: (req.body.versionId as string | null | undefined) ?? null,
+      assigneeId: (req.body.assigneeId as number | null | undefined) ?? null,
+      instructions: (req.body.instructions as string | null | undefined) ?? null,
+    });
+    // A retry returns what the first request did, and changes nothing.
+    sendSuccess(res, result, result.created ? 'Revision requested' : 'This revision was already requested', result.created ? 201 : 200);
+  } catch (err) {
+    handleTaskServiceError(err, res, next);
+  }
+}
+
+/** Assignments, submitted versions, decisions and revisions; only their own contributions for a former assignee. */
+export async function workHistory(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { getWorkHistory } = await import('../services/work-history.service');
+    const history = await getWorkHistory(req.user!.role, req.user!.userId, req.user!.orgId, req.params.taskId as string);
+    sendSuccess(res, history, 'Work history fetched successfully');
   } catch (err) {
     handleTaskServiceError(err, res, next);
   }

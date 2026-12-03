@@ -8,7 +8,7 @@ import { User } from '../models/user.model';
 import { AttachmentType, DeliverableApprovalState, Role, TaskActivityAction } from '../types';
 import { BlockingDeliverableInfo } from '../utils/task-service-error';
 import { TaskAuthorizationService } from './task-authorization.service';
-import { createActivityLog, findTaskStatusByName, getAssignedStatus, getUnderReviewStatus } from './task-activity.service';
+import { changeAssignee, createActivityLog, findTaskStatusByName, getAssignedStatus, getUnderReviewStatus } from './task-activity.service';
 import { canDecideDesignVersion } from './design-decision-rights';
 import {
   RETURN_ALREADY,
@@ -28,7 +28,10 @@ import {
   isDraft,
   workingDraft,
 } from './design-visibility';
-import { integratorsFor } from './design-submission.service';
+import { DesignIntegration, integratorsFor } from './design-submission.service';
+import { assertStillAssignee } from './assignment-guard';
+import { ownContribution } from './contribution-access';
+import { REVISE_AT_SOURCE } from './revision-rules';
 import { FILE_EXPIRED_MESSAGE, expiredFileDates, markExpiredFiles } from './design-expiry';
 import {
   isPrivateKey,
@@ -126,8 +129,13 @@ export function toVersionJson(version: TaskDeliverableVersion | Record<string, u
   };
 }
 
-function accessFor(ctx: TaskAccessContext, integratedBy: number | null): DraftAccess {
-  return { viewerId: ctx.userId, taskAssigneeId: ctx.task?.assigneeId ?? null, integratedBy };
+function accessFor(ctx: TaskAccessContext, integration: DesignIntegration | null): DraftAccess {
+  return {
+    viewerId: ctx.userId,
+    taskAssigneeId: ctx.task?.assigneeId ?? null,
+    integratedBy: integration?.integratedBy ?? null,
+    integratedVersionIds: integration?.versionIds,
+  };
 }
 
 /**
@@ -163,7 +171,7 @@ function toDeliverableJson(
     approvalStatus: latest ? latest.approvalStatus : null,
     withdrawn: j.withdrawnAt != null,
     ...actions,
-    // Who contributed, from the persisted submission records only: the first submitted version's submitter is the
+    // Who contributed, from the persisted submission records only: whoever made the first submitted version is the
     // original contributor; the latest submitted version's submitter is who submitted the current design. Reassigning
     // the task changes neither.
     attribution: attributionOf(j.versions || []),
@@ -261,13 +269,13 @@ async function lockTaskForDrafting(
   taskId: string,
   tx: Transaction,
   recovery?: { userId: number; deliverableId: string },
-): Promise<void> {
+): Promise<Task> {
   const task = await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
   if (!task) {
     throw new Error('Task not found');
   }
   if (!(await isInReview(organizationId, task))) {
-    return;
+    return task;
   }
   if (recovery && task.assigneeId === recovery.userId) {
     const design = await TaskDeliverable.findOne({
@@ -276,7 +284,7 @@ async function lockTaskForDrafting(
       lock: tx.LOCK.UPDATE,
     });
     if (design && isUnsubmittedRequired(design)) {
-      return;
+      return task;
     }
   }
   throw new Error(DESIGNS_LOCKED_IN_REVIEW);
@@ -291,6 +299,21 @@ async function hideClosedSources(
 ): Promise<void> {
   const { redactIntegrationSources } = await import('./task-visibility');
   await redactIntegrationSources(userRole, userId, organizationId, designs);
+}
+
+/** What each design's revision stands at, and whether this viewer may request one. Loaded when needed, as above. */
+async function addRevisionState(
+  ctx: TaskAccessContext,
+  userRole: Role,
+  userId: number,
+  organizationId: string,
+  rows: TaskDeliverable[],
+  designs: Array<Record<string, unknown>>,
+): Promise<void> {
+  if (designs.length === 0) return;
+  const { designRevisionStates } = await import('./task-revision.service');
+  const states = await designRevisionStates(ctx, userRole, userId, organizationId, rows);
+  for (const design of designs) Object.assign(design, states.get(design.id as string) ?? {});
 }
 
 export async function listDeliverables(
@@ -320,6 +343,7 @@ export async function listDeliverables(
     .map((row) => ({ row, access: accessFor(ctx, integrators.get(row.id) ?? null) }))
     .filter(({ row, access }) => canSeeDeliverable(row, (row as any).versions ?? [], access))
     .map(({ row, access }) => toDeliverableJson(row, access, flags, unsubmittedActionsFor(ctx, row, userId)));
+  await addRevisionState(ctx, userRole, userId, organizationId, rows, designs);
   await markExpiredFiles(organizationId, designs.flatMap(versionsShownIn));
   await hideClosedSources(userRole, userId, organizationId, designs);
   return designs;
@@ -340,6 +364,7 @@ export async function getDeliverable(
 
   const { record, access } = await loadVisibleDeliverable(ctx, taskId, deliverableId);
   const design = toDeliverableJson(record, access, await latestDecisionFlags(ctx, userRole, userId, organizationId, [record]), unsubmittedActionsFor(ctx, record, userId));
+  await addRevisionState(ctx, userRole, userId, organizationId, [record], [design]);
   await markExpiredFiles(organizationId, versionsShownIn(design));
   await hideClosedSources(userRole, userId, organizationId, [design]);
   return design;
@@ -364,7 +389,8 @@ export async function createDeliverable(
   }
 
   return sequelize.transaction(async (tx: Transaction) => {
-    await lockTaskForDrafting(organizationId, taskId, tx);
+    const locked = await lockTaskForDrafting(organizationId, taskId, tx);
+    assertStillAssignee(ctx, locked, (c) => taskAuthorization.canUpload(c));
     let sortOrder = data.sortOrder;
     if (sortOrder === undefined || sortOrder === null) {
       const max = (await TaskDeliverable.max('sortOrder', {
@@ -561,7 +587,6 @@ export async function deleteDeliverable(
 type DecisionFlags = {
   canDecide: boolean;
   canChangeDecision: boolean;
-  canCreateRevision: boolean;
   canWithdraw: boolean;
   canRemove: boolean;
   canRevise: boolean;
@@ -634,15 +659,6 @@ function decisionFlagsFor(
     mayActOnDecision &&
     row.approvalStatus === DeliverableApprovalState.APPROVED &&
     (!dc.taskDone || dc.isOwner);
-  // Only the person the task is assigned to may ask for revision subtasks. The reviewer's authority does not grant it.
-  const canCreateRevision =
-    !withdrawn &&
-    ctx.isAssignee &&
-    !ctx.projectCompleted &&
-    !ctx.projectArchived &&
-    isLatest &&
-    (row.approvalStatus === DeliverableApprovalState.REJECTED ||
-      row.approvalStatus === DeliverableApprovalState.CHANGES_REQUESTED);
   // The assignee controls the submission: they may withdraw a design awaiting review, or remove a rejected or
   // changes-requested one. Approved designs are never removed directly (the decision is changed first).
   const canWithdraw =
@@ -665,7 +681,7 @@ function decisionFlagsFor(
         row.approvalStatus === DeliverableApprovalState.REJECTED ||
         row.approvalStatus === DeliverableApprovalState.CHANGES_REQUESTED)) ||
     canRevise;
-  return { canDecide, canChangeDecision, canCreateRevision, canWithdraw, canRemove, canRevise, canReturn };
+  return { canDecide, canChangeDecision, canWithdraw, canRemove, canRevise, canReturn };
 }
 
 /** The flags of each design's latest version, keyed by version id, for the design list and the design detail. */
@@ -745,20 +761,29 @@ export function unsubmittedActionsFor(ctx: AccessContext, row: TaskDeliverable, 
 }
 
 /** The submitters of a design's submitted versions, from the version records. Drafts carry no submission. */
-type AttributedVersion = { versionNumber: number; submittedAt: unknown; submitter?: { name?: string | null } | null };
+type AttributedVersion = {
+  versionNumber: number;
+  submittedAt: unknown;
+  submitter?: { name?: string | null } | null;
+  uploader?: { name?: string | null } | null;
+};
 
 function attributionOf(versions: AttributedVersion[]): {
   originalContributor: string | null;
   latestSubmittedBy: string | null;
+  latestContributor: string | null;
 } {
   const submitted = versions
     .filter((v) => v.submittedAt != null)
     .sort((a, b) => Number(a.versionNumber) - Number(b.versionNumber));
   const first = submitted[0] ?? null;
   const latest = submitted[submitted.length - 1] ?? null;
+  // Whoever made the version is its contributor, also when someone else submitted it (a subtask's design on its parent).
+  const contributorOf = (v: AttributedVersion | null) => (v?.submitter ? (v.uploader?.name ?? v.submitter.name ?? null) : null);
   return {
-    originalContributor: first?.submitter?.name ?? null,
+    originalContributor: contributorOf(first),
     latestSubmittedBy: latest?.submitter?.name ?? null,
+    latestContributor: contributorOf(latest),
   };
 }
 
@@ -842,7 +867,11 @@ export async function removeDraft(
 
   const removed = await sequelize.transaction(async (tx: Transaction) => {
     // The task lock keeps a submission from publishing the draft while it is being removed.
-    await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
+    const locked = await Task.findOne({ where: { id: taskId, organizationId }, transaction: tx, lock: tx.LOCK.UPDATE });
+    if (!locked) {
+      throw new Error('Task not found');
+    }
+    assertStillAssignee(ctx, locked, (c) => taskAuthorization.canUpload(c));
     const deliverable = await TaskDeliverable.findOne({
       where: { id: deliverableId, taskId, organizationId },
       transaction: tx,
@@ -860,6 +889,9 @@ export async function removeDraft(
     if (versions.length === 1) {
       await TaskIntegration.destroy({ where: { organizationId, deliverableId }, transaction: tx });
       await deliverable.destroy({ transaction: tx });
+    } else {
+      // A removed integrated version can be added from the subtask again.
+      await TaskIntegration.destroy({ where: { organizationId, id: draft.id }, transaction: tx });
     }
     return { storageKey: draft.storageKey, driveFileId: draft.driveFileId };
   });
@@ -943,7 +975,12 @@ export async function createVersion(
 
   try {
     const saved = await sequelize.transaction(async (tx: Transaction) => {
-      await lockTaskForDrafting(organizationId, taskId, tx, { userId, deliverableId });
+      const lockedTask = await lockTaskForDrafting(organizationId, taskId, tx, { userId, deliverableId });
+      // A reassignment saved while the file was arriving ends this upload too.
+      assertStillAssignee(ctx, lockedTask, (c) => taskAuthorization.canUpload(c));
+      if (!taskAuthorization.canUpload(ctx) && !(await stillParentAssignee(organizationId, lockedTask.parentTaskId, userId, tx))) {
+        throw new Error('Forbidden');
+      }
       // Row lock on the deliverable serializes concurrent uploads so each new
       // version gets a unique version number.
       const deliverable = await TaskDeliverable.findOne({
@@ -953,6 +990,12 @@ export async function createVersion(
       });
       if (!deliverable) {
         throw new Error('Deliverable not found');
+      }
+
+      // A reviewed design that belongs to a subtask is corrected there, so it keeps one history and its first review.
+      const { designOrigins } = await import('./revision-ledger');
+      if ((await designOrigins(organizationId, taskId, [deliverable], tx)).has(deliverable.id)) {
+        throw new Error(REVISE_AT_SOURCE);
       }
 
       // A new upload replaces the uploader's own unsubmitted draft. Submitted versions are never touched.
@@ -1547,7 +1590,12 @@ export async function getRequiredDeliverableApprovalState(
     const integrators = await integratorsFor(organizationId, taskId, transaction);
     for (const id of neverSubmitted) {
       const assigneeWork = drafts.some(
-        (v) => v.deliverableId === id && isAssigneeDraft(v, task?.assigneeId ?? null, integrators.get(id) ?? null),
+        (v) => v.deliverableId === id && isAssigneeDraft(
+            v,
+            task?.assigneeId ?? null,
+            integrators.get(id)?.integratedBy ?? null,
+            integrators.get(id)?.versionIds,
+          ),
       );
       if (!assigneeWork) ignored.add(id);
     }
@@ -1900,13 +1948,18 @@ export async function returnDesignToContributor(
         latest.decidedAt !== null &&
         l.createdAt >= latest.decidedAt,
     );
-    if (alreadyReturned) {
+    const { revisionEntries } = await import('./revision-ledger');
+    const alreadyRequested = (await revisionEntries(organizationId, subtaskId, tx)).some(
+      (e) => e.trigger === latest.id,
+    );
+    if (alreadyReturned || alreadyRequested) {
       throw new Error(RETURN_ALREADY);
     }
 
     const assigned = await getAssignedStatus(organizationId);
     const fromAssigneeId = subtask.assigneeId;
-    await subtask.update({ assigneeId: originalContributorId, statusId: assigned.id, updatedBy: userId }, { transaction: tx });
+    await changeAssignee(subtask, originalContributorId, userId, tx);
+    await subtask.update({ statusId: assigned.id, updatedBy: userId }, { transaction: tx });
     await TaskComment.create(
       {
         organizationId,
@@ -1927,6 +1980,9 @@ export async function returnDesignToContributor(
         versionNumber: latest.versionNumber,
         contributorId: originalContributorId,
         fromAssigneeId,
+        trigger: latest.id,
+        decision: latest.approvalStatus,
+        feedback: latest.decisionComment,
         reopened,
       },
       tx,
@@ -2041,11 +2097,13 @@ export async function downloadVersion(
 ): Promise<{ stream: import('stream').Readable; mimeType: string; fileName: string } | { filePath: string }> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
-  if (!taskAuthorization.canViewTask(ctx)) {
+  // A former assignee keeps the files of the versions they made themselves.
+  const record = taskAuthorization.canViewTask(ctx)
+    ? await loadVisibleVersion(ctx, taskId, deliverableId, versionId)
+    : await ownContribution(ctx, taskId, deliverableId, versionId);
+  if (!record) {
     throw new Error('Forbidden');
   }
-
-  const record = await loadVisibleVersion(ctx, taskId, deliverableId, versionId);
   if ((await expiredFileDates(organizationId, [record.id])).has(record.id)) {
     throw new Error(FILE_EXPIRED_MESSAGE);
   }

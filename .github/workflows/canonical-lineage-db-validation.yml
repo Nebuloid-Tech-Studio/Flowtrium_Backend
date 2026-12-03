@@ -6,6 +6,7 @@ on:
     branches:
       - validate/canonical-lineage-migration-draft
       - hotfix/subtask-assignment-notifications
+      - feature/same-subtask-revisions
 
 permissions:
   contents: read

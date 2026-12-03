@@ -5,6 +5,7 @@ import { FILE_EXPIRED_MESSAGE } from '../services/design-expiry';
 import { SubtaskDeadlineError } from '../services/subtask-deadline-rules';
 import { DESIGN_REOPEN_MESSAGES, REOPEN_TASK_OWNER_ONLY } from '../services/design-reopen-rules';
 import { DESIGN_WITHDRAW_MESSAGES } from '../services/design-withdrawal-rules';
+import { REVISION_MESSAGES } from '../services/revision-rules';
 
 export interface BlockingDeliverableInfo {
   id: string;
@@ -98,6 +99,7 @@ const BAD_REQUEST = new Set([
   ...STATUS_RULE_MESSAGES,
   ...DESIGN_REOPEN_MESSAGES,
   ...DESIGN_WITHDRAW_MESSAGES,
+  ...REVISION_MESSAGES,
 ]);
 
 export function handleTaskServiceError(err: unknown, res: Response, next: NextFunction): void {

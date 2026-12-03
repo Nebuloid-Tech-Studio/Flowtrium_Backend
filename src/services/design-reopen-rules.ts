@@ -1,6 +1,6 @@
 /**
- * Rules for changing a design's decision after it was made, and for the revision subtasks that answer a rejected design.
- * Pure: the database checks and locks live in task-deliverable.service and design-revision-subtask.service.
+ * Rules for changing a design's decision after it was made, and for the revision of a rejected design.
+ * Pure: the database checks and locks live in task-deliverable.service and task-revision.service.
  *
  * A reopen moves an APPROVED design (its latest version) to one of: Under Review (PENDING_APPROVAL), Needs changes
  * (CHANGES_REQUESTED) or Rejected (REJECTED). The reason is always required. The earlier approval is kept in the activity
@@ -29,20 +29,11 @@ export const REOPEN_TASK_OWNER_ONLY =
 export const REOPEN_PROJECT_COMPLETED = 'This project is completed. Reopen the project first, then change this design.';
 export const REOPEN_PROJECT_ARCHIVED = 'This project is archived. Restore the project first, then change this design.';
 
-export const REVISION_NOT_REJECTED = 'Only a design that was rejected or needs changes can have a revision subtask.';
-export const REVISION_NOT_LATEST = 'A revision subtask can only answer the latest version of a design.';
-export const REVISION_TITLE_REQUIRED = 'Give the revision subtask a title.';
-export const REVISION_KEY_INVALID = 'The request is missing its identifier. Reload the page and try again.';
-
-const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{8,64}$/;
+export const REVISION_NOT_REJECTED = 'Only a design that was rejected or needs changes can be revised.';
+export const REVISION_NOT_LATEST = 'A revision can only answer the latest version of a design.';
 
 export function isReopenTarget(value: unknown): value is ReopenTarget {
   return typeof value === 'string' && (REOPEN_TARGETS as readonly string[]).includes(value);
-}
-
-/** A key a client makes once per action and resends unchanged when it retries. */
-export function isIdempotencyKey(value: unknown): value is string {
-  return typeof value === 'string' && IDEMPOTENCY_KEY.test(value);
 }
 
 /** Why the requested reopen may not happen, or null when it may. Checked against the locked rows. */
@@ -75,7 +66,7 @@ export function reopenRefusal(facts: {
   return null;
 }
 
-/** Why a revision subtask may not answer this design version, or null when it may. */
+/** Why a revision may not answer this design version, or null when it may. */
 export function revisionSourceRefusal(facts: {
   deliverableStatus: DeliverableApprovalState | null;
   versionStatus: DeliverableApprovalState | null;
@@ -104,6 +95,4 @@ export const DESIGN_REOPEN_MESSAGES: readonly string[] = [
   REOPEN_PROJECT_ARCHIVED,
   REVISION_NOT_REJECTED,
   REVISION_NOT_LATEST,
-  REVISION_TITLE_REQUIRED,
-  REVISION_KEY_INVALID,
 ];

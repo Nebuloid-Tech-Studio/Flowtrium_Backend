@@ -5,6 +5,8 @@ import { TaskDeliverable } from './task-deliverable.model';
 import { TaskDeliverableVersion } from './task-deliverable-version.model';
 
 /**
+ * No longer written: a revision now reopens the existing work (services/task-revision.service). Earlier links are kept.
+ *
  * Links a revision subtask to the design version whose rejection or change request it answers. Several revision subtasks
  * may answer the same version (one review can ask different people for different changes). Each creation request carries
  * a client-made idempotency key; a retry with the same key finds this row and creates nothing. The subtask and this link are

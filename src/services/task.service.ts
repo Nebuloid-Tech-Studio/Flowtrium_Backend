@@ -14,7 +14,7 @@ import {
   TaskPermissions,
   ProjectMemberRole,
 } from './task-authorization.service';
-import { createActivityLog, ensureTaskMember, resolveTaskStatus } from './task-activity.service';
+import { createActivityLog, ensureTaskMember, handOverSubtasks, resolveTaskStatus } from './task-activity.service';
 import { statusAfterAssignment } from './task-status.service';
 import { recordActivity } from './activity-event.service';
 import * as taskReviewService from './task-review.service';
@@ -39,6 +39,7 @@ import {
 } from './subtask-deadline-rules';
 import { assertCompletionAllowed, assertStatusChangeAllowed, lockTaskForStatus } from './task-status-guard.service';
 import { tasksNeedingRevision } from './task-revision-state';
+import { assertStillAssignee } from './assignment-guard';
 import { lockOpenProject } from './project-lock';
 import { OrganizationSetting } from '../models/organization.model';
 import { TaskActivityLog } from '../models/task-activity-log.model';
@@ -992,6 +993,14 @@ export async function updateTask(
       }
     }
 
+    // Whoever holds the task now decides: the person it was just taken from may no longer change it, and two reassignments
+    // made at once do not overwrite each other.
+    const held = await lockTaskForStatus(organizationId, task.id, t);
+    assertStillAssignee(ctx, held, (c) => taskAuthorization.canEditTask(c));
+    if (data.assigneeId !== undefined && held.assigneeId !== task.assigneeId) {
+      throw new Error('The task changed while you were deciding. Reload and try again.');
+    }
+
     const fieldChanges: FieldChange[] = [];
 
     if (data.title !== undefined && data.title !== task.title) {
@@ -1044,6 +1053,10 @@ export async function updateTask(
       await createActivityLog(organizationId, task.id, userId, TaskActivityAction.UPDATED, { changes: fieldChanges }, t);
     }
 
+    // The previous assignee keeps only what their project membership gives everyone, and their own contributions.
+    if (data.assigneeId !== undefined && data.assigneeId !== previousAssigneeId && previousAssigneeId) {
+      await TaskMember.destroy({ where: { taskId: task.id, userId: previousAssigneeId }, transaction: t });
+    }
     if (data.assigneeId !== undefined && data.assigneeId !== null) {
       await ensureTaskMember(organizationId, task.id, data.assigneeId, t);
     }
@@ -1053,6 +1066,7 @@ export async function updateTask(
         ? { assignedBy: data.assigneeId ? userId : null }
         : {};
     await task.update({ ...data, ...assignerChange, updatedBy: userId }, { transaction: t });
+    if (data.assigneeId !== undefined) await handOverSubtasks(task, previousAssigneeId ?? null, data.assigneeId, t);
 
     return task;
   });

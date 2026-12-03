@@ -191,6 +191,18 @@ export async function reassignWorkAndDeleteUser(user: User, heirId: number, tran
   for (const [table, column] of REASSIGNED_COLUMNS) {
     await run(`UPDATE "${table}" SET "${column}" = :to WHERE "${column}" = :from`);
   }
+  // Task history says who did what, and removing an account must not rewrite it or lose it. The history only takes new
+  // entries, so each one is written again under the heir's account with the name of the person who made it.
+  await sequelize.query(
+    `INSERT INTO "task_activity_logs" ("id", "organizationId", "taskId", "userId", "action", "details", "createdAt", "updatedAt")
+     SELECT gen_random_uuid(), "organizationId", "taskId", :to, "action",
+            jsonb_build_object('formerActorId', CAST(:from AS integer), 'formerActorName', CAST(:name AS text))
+              || COALESCE("details", CAST('{}' AS jsonb)),
+            "createdAt", "updatedAt"
+       FROM "task_activity_logs" WHERE "userId" = :from`,
+    { replacements: { from: user.id, to: heirId, name: user.name || user.email }, transaction },
+  );
+  await run('DELETE FROM "task_activity_logs" WHERE "userId" = :from');
   await run('DELETE FROM "user_google_calendar_credentials" WHERE "userId" = :from');
   await run('DELETE FROM "user_google_chat_credentials" WHERE "userId" = :from');
   await run('DELETE FROM "workzen_live_sessions" WHERE "ownerUserId" = :from OR "employeeUserId" = :from');

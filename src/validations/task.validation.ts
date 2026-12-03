@@ -487,27 +487,14 @@ export const reopenVersionValidation = [
   rejectUnknownFields(['status', 'reason', 'expectedStatus', 'reopenTask']),
 ];
 
-/** A revision subtask for a rejected or changes-requested design version. */
-export const createRevisionSubtaskValidation = [
-  body('versionId').isUUID().withMessage('Version is required'),
-  body('idempotencyKey')
-    .isString().withMessage('The request needs an identifier')
-    .isLength({ min: 8, max: 64 }).withMessage('The request identifier must be 8 to 64 characters')
-    .matches(/^[A-Za-z0-9_-]+$/).withMessage('The request identifier has invalid characters'),
-  body('title')
-    .trim()
-    .notEmpty().withMessage('Title is required')
-    .isLength({ max: 255 }).withMessage('Title must be at most 255 characters'),
-  body('description')
+/** A revision of existing work: of one sent-back design, or of work that was sent back as a whole. */
+export const requestRevisionValidation = [
+  body('deliverableId').optional({ values: 'null' }).isUUID().withMessage('Invalid design'),
+  body('versionId').optional({ values: 'null' }).isUUID().withMessage('Invalid design version'),
+  body('assigneeId').optional({ values: 'null' }).isInt({ min: 1 }).withMessage('Assignee must be a user').toInt(),
+  body('instructions')
     .optional({ values: 'null' })
     .trim()
-    .isLength({ max: 5000 }).withMessage('Description must be at most 5000 characters'),
-  body('assigneeId').optional({ values: 'null' }).isInt({ min: 1 }).withMessage('Assignee must be a user'),
-  body('priority')
-    .optional({ values: 'null' })
-    .isIn(Object.values(TaskPriority)).withMessage(`Priority must be one of: ${Object.values(TaskPriority).join(', ')}`),
-  body('deadline')
-    .optional({ values: 'null' })
-    .matches(/^\d{4}-\d{2}-\d{2}$/).withMessage('Deadline must be a date (YYYY-MM-DD)'),
-  rejectUnknownFields(['versionId', 'idempotencyKey', 'title', 'description', 'assigneeId', 'priority', 'deadline']),
+    .isLength({ max: 2000 }).withMessage('Instructions must be at most 2000 characters'),
+  rejectUnknownFields(['deliverableId', 'versionId', 'assigneeId', 'instructions']),
 ];

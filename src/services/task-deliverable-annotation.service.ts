@@ -3,6 +3,7 @@ import sequelize from '../config/database';
 import { notifyDesignComment } from './task-notifications.service';
 import { DRAFT_NOT_ANNOTATABLE, loadVisibleVersion } from './task-deliverable.service';
 import { isDraft } from './design-visibility';
+import { ownContribution } from './contribution-access';
 import { DeliverableVersionAnnotation } from '../models/task-deliverable-annotation.model';
 import { User } from '../models/user.model';
 import { Role, TaskActivityAction } from '../types';
@@ -57,11 +58,11 @@ export async function listAnnotations(
 ): Promise<Array<Record<string, unknown>>> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
 
-  if (!taskAuthorization.canViewTask(ctx)) {
+  if (taskAuthorization.canViewTask(ctx)) {
+    await loadVisibleVersion(ctx, taskId, deliverableId, versionId);
+  } else if (!(await ownContribution(ctx, taskId, deliverableId, versionId))) {
     throw new Error('Forbidden');
   }
-
-  await loadVisibleVersion(ctx, taskId, deliverableId, versionId);
 
   const rows = await DeliverableVersionAnnotation.findAll({
     where: { organizationId, versionId },

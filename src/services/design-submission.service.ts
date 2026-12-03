@@ -14,18 +14,34 @@ import { isAssigneeDraft, workingDraft } from './design-visibility';
 export const UNSUBMITTED_ASSIGNEE_DESIGNS =
   'The assignee has designs that are not submitted yet. Ask them to submit this task for review.';
 
-/** Designs of a task that were integrated from a subtask: deliverable id to the person who integrated it. */
+/** Who integrated a design from a subtask (most recently), and which of its versions came from there. */
+export interface DesignIntegration {
+  integratedBy: number;
+  versionIds: ReadonlySet<string>;
+}
+
+/** Designs of a task that were integrated from a subtask, by deliverable id. */
 export async function integratorsFor(
   organizationId: string,
   taskId: string,
   transaction?: Transaction,
-): Promise<Map<string, number>> {
+): Promise<Map<string, DesignIntegration>> {
   const rows = await TaskIntegration.findAll({
     where: { organizationId, parentTaskId: taskId },
-    attributes: ['deliverableId', 'integratedBy'],
+    attributes: ['id', 'deliverableId', 'integratedBy'],
+    order: [['createdAt', 'ASC']],
     transaction,
   });
-  return new Map(rows.map((row) => [row.deliverableId, row.integratedBy]));
+  const byDesign = new Map<string, DesignIntegration>();
+  for (const row of rows) {
+    const earlier = byDesign.get(row.deliverableId);
+    byDesign.set(row.deliverableId, {
+      integratedBy: row.integratedBy,
+      // A row has the id of the version it created (task-integration.service).
+      versionIds: new Set([...(earlier?.versionIds ?? []), row.id]),
+    });
+  }
+  return byDesign;
 }
 
 export interface PublishedDesign {
@@ -70,20 +86,38 @@ export async function publishDrafts(
   for (const deliverable of deliverables) {
     if (scope && !scope.includes(deliverable.id)) continue;
     const own = drafts.filter((v) => v.deliverableId === deliverable.id);
-    const integratedBy = integrators.get(deliverable.id) ?? null;
+    const integration = integrators.get(deliverable.id) ?? null;
+    const integratedBy = integration?.integratedBy ?? null;
     const mine = workingDraft(own, deliverable.latestVersionNumber, {
       viewerId: submitterId,
       taskAssigneeId: task.assigneeId,
       integratedBy,
+      integratedVersionIds: integration?.versionIds,
     });
     if (mine) {
+      // A draft someone else left unsubmitted (a former assignee, usually) must not cost the submission its place in the
+      // sequence. It keeps its file, private to its author, outside the numbered versions.
+      if (!integration?.versionIds.has(mine.id)) {
+        const next = (deliverable.latestVersionNumber ?? 0) + 1;
+        const abandoned = own.filter(
+          (v) => v.id !== mine.id && v.versionNumber >= next && v.versionNumber < mine.versionNumber,
+        );
+        if (abandoned.length > 0) {
+          let outside = Math.min(0, ...own.map((v) => v.versionNumber));
+          for (const draft of abandoned) {
+            outside -= 1;
+            await draft.update({ versionNumber: outside }, { transaction: tx });
+          }
+          await mine.update({ versionNumber: mine.versionNumber - abandoned.length }, { transaction: tx });
+        }
+      }
       planned.push({ deliverable, version: mine });
       continue;
     }
     const leftBehind = own.some(
       (v) =>
         v.versionNumber > (deliverable.latestVersionNumber ?? 0) &&
-        isAssigneeDraft(v, task.assigneeId, integratedBy),
+        isAssigneeDraft(v, task.assigneeId, integratedBy, integration?.versionIds),
     );
     if (leftBehind && submitterId !== task.assigneeId) {
       throw new Error(UNSUBMITTED_ASSIGNEE_DESIGNS);
@@ -114,7 +148,13 @@ export async function publishDrafts(
       task.id,
       submitterId,
       TaskActivityAction.DELIVERABLE_UPLOADED,
-      { ...details, originalName: version.originalName, deliveryType: version.deliveryType, uploadedAt },
+      {
+        ...details,
+        originalName: version.originalName,
+        deliveryType: version.deliveryType,
+        uploadedAt,
+        uploadedBy: version.uploadedBy,
+      },
       tx,
     );
     if (deliverable.requiresApproval) {

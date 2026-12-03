@@ -13,7 +13,7 @@ export const WITHDRAW_TASK_COMPLETED = 'This task is completed. Its designs cann
 export const WITHDRAW_ALREADY = 'This design has already been removed from the submission.';
 export const WITHDRAW_NOT_SUBMITTED = 'This design was never submitted. Use Remove draft instead.';
 export const WITHDRAWN_NO_DECISION = 'This design was removed from the submission, so it cannot be decided.';
-export const WITHDRAWN_NO_REVISION = 'A removed design cannot get a revision subtask.';
+export const WITHDRAWN_NO_REVISION = 'A removed design cannot be revised. Submit a new version of it instead.';
 
 export const RETURN_ALREADY = 'This design was already returned to its contributor for this round of review.';
 export const RETURN_NO_CONTRIBUTOR = 'No contributor is on record for this design, so the subtask cannot be returned.';

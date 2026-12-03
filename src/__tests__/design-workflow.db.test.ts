@@ -44,7 +44,6 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
   let files: any;
   let annotations: any;
   let exporter: any;
-  let designRevision: any;
 
   const ids = {} as Record<Who | 'otherOwner', number>;
   const tokens = {} as Record<Who | 'otherOwner', string>;
@@ -199,7 +198,6 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     files = await import('../services/files-assets.service');
     annotations = await import('../services/task-deliverable-annotation.service');
     exporter = await import('../services/export.service');
-    designRevision = await import('../services/design-revision-subtask.service');
 
     const roleId = async (name: string) => (await M.Role.findOne({ where: { name, isSystem: true } }))!.id;
     const roles = { owner: await roleId('Owner'), manager: await roleId('Manager'), employee: await roleId('Employee') };
@@ -4748,8 +4746,8 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect((await M.Task.findByPk(allowed.body.data.id))!.projectId).toBe(deadlineProject);
     });
   });
-  describe('changing an approved design, and revision subtasks for rejected designs', () => {
-    type VersionView = { canChangeDecision: boolean; canCreateRevision: boolean };
+  describe('changing an approved design, and work on rejected designs', () => {
+    type VersionView = { canChangeDecision: boolean };
     let seq = 0;
     /** A fresh task (optionally in a given project) with one design, decided as asked. Each test builds its own. */
     const decidedDesign = async (decision: 'approve' | 'reject' | 'none', inProject?: string) => {
@@ -4763,10 +4761,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     };
     const reopenUrl = (taskId: string, d: { id: string; versionId: string }) =>
       `/api/tasks/${taskId}/deliverables/${d.id}/versions/${d.versionId}/reopen`;
-    const revisionUrl = (taskId: string, d: { id: string }) => `/api/tasks/${taskId}/deliverables/${d.id}/revision-subtasks`;
     const designStatus = async (id: string) => (await M.Deliverable.findByPk(id))!.approvalStatus;
-    const requestKey = () => crypto.randomBytes(12).toString('hex');
-    const childrenOf = (taskId: string) => M.Task.count({ where: { parentTaskId: taskId } });
 
     it('reopens an approved design for changes: the new decision is stored, the task goes back, and the earlier approval is kept in the log', async () => {
       const { taskId, d } = await decidedDesign('approve');
@@ -4955,85 +4950,6 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(await designStatus(d.id)).toBe(DeliverableApprovalState.APPROVED);
     });
 
-    it('creates a revision subtask for a rejected design: linked, carrying the feedback, assigned with a notice', async () => {
-      const { taskId, d } = await decidedDesign('reject');
-      const res = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Revision — Poster' });
-      expect(res.status).toBe(201);
-      const subId = res.body.data.subtaskId as string;
-      const sub = await M.Task.findByPk(subId);
-      expect(sub!.parentTaskId).toBe(taskId);
-      expect(sub!.taskType).toBe('SUBTASK');
-      expect(sub!.description).toBe('Off brand');
-      expect(sub!.assigneeId).toBe(ids.employee);
-      // The designer is the assignee and the actor here: nobody is notified of their own assignment, so no notice is sent.
-      // The notice for a delegated revision is asserted in the HTTP test below.
-      await settle();
-      expect(await noticesFor(subId, 'TASK_ASSIGNED')).toHaveLength(0);
-      const listed = await api('manager', 'GET', revisionUrl(taskId, d));
-      expect(listed.body.data.map((r: { subtaskId: string }) => r.subtaskId)).toEqual([subId]);
-      expect(await designStatus(d.id)).toBe(DeliverableApprovalState.REJECTED);
-    });
-
-    it('allows several revision subtasks for one design version, one per request', async () => {
-      const { taskId, d } = await decidedDesign('reject');
-      const first = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Revision for logo' });
-      const second = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Revision for colour' });
-      expect(first.status).toBe(201);
-      expect(second.status).toBe(201);
-      expect(first.body.data.subtaskId).not.toBe(second.body.data.subtaskId);
-      expect(await childrenOf(taskId)).toBe(2);
-      const listed = await api('manager', 'GET', revisionUrl(taskId, d));
-      expect(listed.body.data).toHaveLength(2);
-    });
-
-    it('a retry with the same key creates nothing new, and concurrent requests with one key create one subtask', async () => {
-      const { taskId, d } = await decidedDesign('reject');
-      const key = requestKey();
-      const body = { versionId: d.versionId, idempotencyKey: key, title: 'Retried revision' };
-      const created = await api('employee', 'POST', revisionUrl(taskId, d), body);
-      const retried = await api('employee', 'POST', revisionUrl(taskId, d), body);
-      expect(created.status).toBe(201);
-      expect(retried.status).toBe(200);
-      expect(retried.body.data.subtaskId).toBe(created.body.data.subtaskId);
-      expect(await childrenOf(taskId)).toBe(1);
-
-      const concurrentKey = requestKey();
-      const before = await childrenOf(taskId);
-      const make = () =>
-        designRevision.createRevisionSubtask(...actor('employee'), taskId, d.id, {
-          versionId: d.versionId,
-          idempotencyKey: concurrentKey,
-          title: 'Raced revision',
-        });
-      const results = await Promise.allSettled([make(), make()]);
-      expect(results.every((r) => r.status === 'fulfilled')).toBe(true);
-      const createdFlags: boolean[] = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value.created] : []));
-      expect(createdFlags.filter(Boolean)).toHaveLength(1);
-      expect(await childrenOf(taskId)).toBe(before + 1);
-    });
-
-    it('refuses a request without a valid key, and a revision for an approved design, and one from someone without decision rights', async () => {
-      const rejected = await decidedDesign('reject');
-      const noKey = await api('employee', 'POST', revisionUrl(rejected.taskId, rejected.d), { versionId: rejected.d.versionId, title: 'No key' });
-      expect(noKey.status).toBe(422);
-
-      const approved = await decidedDesign('approve');
-      const notRejected = await api('employee', 'POST', revisionUrl(approved.taskId, approved.d), { versionId: approved.d.versionId, idempotencyKey: requestKey(), title: 'Not needed' });
-      expect(notRejected.status).toBe(400);
-      expect(notRejected.body.message).toMatch(/rejected or needs changes/);
-
-      const byUnrelated = await api('colleague', 'POST', revisionUrl(rejected.taskId, rejected.d), { versionId: rejected.d.versionId, idempotencyKey: requestKey(), title: 'Unrelated revision' });
-      expect(byUnrelated.status).toBe(403);
-    });
-
-    it('applies the subtask deadline rule to a revision subtask', async () => {
-      const { taskId, d } = await decidedDesign('reject');
-      await M.Task.update({ deadline: '2026-12-10' }, { where: { id: taskId } });
-      const late = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Late revision', deadline: '2026-12-12' });
-      expect(late.status).toBe(400);
-      expect(late.body.message).toBe('Subtask deadline cannot be later than the parent task deadline.');
-    });
-
     it('a revised design is resubmitted and approved again through the existing flow', async () => {
       const { taskId, d } = await decidedDesign('reject');
       const revised = await upload('employee', taskId, d.id, 'revised.png');
@@ -5046,7 +4962,6 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       const approved = await decidedDesign('approve');
       const asManager: VersionView[] = await designs.listVersions(...actor('manager'), approved.taskId, approved.d.id);
       expect(asManager[0].canChangeDecision).toBe(true);
-      expect(asManager[0].canCreateRevision).toBe(false);
       const asEmployee: VersionView[] = await designs.listVersions(...actor('employee'), approved.taskId, approved.d.id);
       expect(asEmployee[0].canChangeDecision).toBe(false);
       // The design list carries the same flags on its latest version, so Task Details can show the actions.
@@ -5064,78 +4979,12 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
 
       const rejected = await decidedDesign('reject');
       const rejectedVersions: VersionView[] = await designs.listVersions(...actor('manager'), rejected.taskId, rejected.d.id);
-      expect(rejectedVersions[0].canCreateRevision).toBe(false);
-      const assigneeVersions: VersionView[] = await designs.listVersions(...actor('employee'), rejected.taskId, rejected.d.id);
-      expect(assigneeVersions[0].canCreateRevision).toBe(true);
+      // A revision is asked for by whoever gives the work out, never by the person doing it.
+      const revisable = async (who: Who) =>
+        (await list(who, rejected.taskId)).find((row: { id: string }) => row.id === rejected.d.id).canRequestRevision;
+      expect(await revisable('manager')).toBe(true);
+      expect(await revisable('employee')).toBe(false);
       expect(rejectedVersions[0].canChangeDecision).toBe(false);
-    });
-
-    it('only the task assignee may ask for a revision: the Owner, a Manager and an unrelated employee are refused, even with a valid key', async () => {
-      const { taskId, d } = await decidedDesign('reject');
-      for (const who of ['owner', 'manager', 'colleague'] as const) {
-        const res = await api(who, 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Not theirs to delegate' });
-        expect(res.status).toBe(403);
-      }
-      expect(await childrenOf(taskId)).toBe(0);
-    });
-
-    it('an Owner assigned to their own task may ask for a revision of its design', async () => {
-      const taskId = await newTask('owner', 'Owner keeps the task');
-      const d = await draft('owner', taskId, 'Owner poster');
-      await submit('owner', taskId);
-      await designs.rejectVersion(...actor('manager'), taskId, d.id, d.versionId, 'Off brand');
-      const res = await api('owner', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Owner revision' });
-      expect(res.status).toBe(201);
-    });
-
-    it('reassignment moves the right: the former assignee is refused, even when retrying the same key; the new assignee may create', async () => {
-      const { taskId, d } = await decidedDesign('reject');
-      const key = requestKey();
-      const body = { versionId: d.versionId, idempotencyKey: key, title: 'Before reassignment' };
-      expect((await api('employee', 'POST', revisionUrl(taskId, d), body)).status).toBe(201);
-      await M.Task.update({ assigneeId: ids.colleague }, { where: { id: taskId } });
-      expect((await api('employee', 'POST', revisionUrl(taskId, d), body)).status).toBe(403);
-      const afterwards = await api('colleague', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'After reassignment' });
-      expect(afterwards.status).toBe(201);
-      expect(await childrenOf(taskId)).toBe(2);
-    });
-
-    it('a revision request from another organization is refused and creates nothing', async () => {
-      const { taskId, d } = await decidedDesign('reject');
-      const res = await api('otherOwner', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Cross organization' });
-      expect(res.status).toBeGreaterThanOrEqual(400);
-      expect(await childrenOf(taskId)).toBe(0);
-    });
-
-    it('a design on a subtask is answered by the subtask assignee, not by the parent task assignee', async () => {
-      const parentId = await newTask('employee', 'Parent of a subtask design');
-      const subId: string = (
-        await M.Task.create({
-          organizationId: orgA,
-          projectId,
-          title: 'Subtask with a design',
-          statusId: statusIds.Assigned,
-          assigneeId: ids.colleague,
-          assignedBy: ids.manager,
-          createdBy: ids.manager,
-          parentTaskId: parentId,
-          taskType: TaskType.SUBTASK,
-          priority: 'MEDIUM',
-          progress: 0,
-        })
-      ).id;
-      const d = await draft('colleague', subId, 'Subtask poster');
-      await submit('colleague', subId);
-      await designs.rejectVersion(...actor('manager'), subId, d.id, d.versionId, 'Needs more contrast');
-      // Authority is decided first: the parent task's assignee is refused.
-      const byParent = await api('employee', 'POST', revisionUrl(subId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Parent answers' });
-      expect(byParent.status).toBe(403);
-      // The subtask's own assignee passes the authority check. A subtask cannot contain subtasks, so the revision is
-      // refused for that structural reason; nested revision subtasks are a product decision, not supported here.
-      const bySubtaskAssignee = await api('colleague', 'POST', revisionUrl(subId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Assignee answers' });
-      expect(bySubtaskAssignee.status).toBe(400);
-      expect(bySubtaskAssignee.body.message).toBe('Subtasks cannot contain subtasks');
-      expect(await M.Task.count({ where: { parentTaskId: subId } })).toBe(0);
     });
 
     it('task-level Approve and Request Revision are offered only when every required design is approved', async () => {
@@ -5168,35 +5017,6 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(page.designGate.revisionRequiredCount).toBe(1);
       expect(page.designGate.awaitingMyReviewCount).toBe(0);
       expect(page.permissions.canApprove).toBe(false);
-    });
-
-    it('an ordinary employee assignee (no permission override) creates a revision over HTTP and assigns it to an eligible colleague', async () => {
-      const { taskId, d } = await decidedDesign('reject');
-      // The revision route, with the assignee rule as its authority, accepts the ordinary employee assignee.
-      const res = await api('employee', 'POST', revisionUrl(taskId, d), {
-        versionId: d.versionId,
-        idempotencyKey: requestKey(),
-        title: 'Delegated revision',
-        assigneeId: ids.colleague,
-      });
-      expect(res.status).toBe(201);
-      const subId = res.body.data.subtaskId as string;
-      const sub = await M.Task.findByPk(subId);
-      expect(sub!.parentTaskId).toBe(taskId);
-      expect(sub!.assigneeId).toBe(ids.colleague);
-      await settle();
-      expect(await noticesFor(subId, 'TASK_ASSIGNED')).not.toHaveLength(0);
-    });
-
-    it('a Super Admin who is not the task assignee cannot create a revision subtask, and creates nothing', async () => {
-      const { taskId, d } = await decidedDesign('reject');
-      const res = await api('superadmin', 'POST', revisionUrl(taskId, d), {
-        versionId: d.versionId,
-        idempotencyKey: requestKey(),
-        title: 'Platform admin revision',
-      });
-      expect(res.status).toBe(403);
-      expect(await childrenOf(taskId)).toBe(0);
     });
 
     it('an optional design that is not approved does not block task-level approval', async () => {
@@ -5292,23 +5112,6 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(page.designGate.revisionRequiredCount).toBe(0);
       expect(page.designGate.awaitingMyReviewCount).toBe(1);
       expect((await M.Deliverable.findByPk(d.id)).withdrawnAt).toBeNull();
-    });
-
-    it('linked revision subtasks and the feedback survive a removal; no new revision is created for the removed design', async () => {
-      const { WITHDRAWN_NO_REVISION } = await import('../services/design-withdrawal-rules');
-      const { taskId, d } = await decidedDesign('reject');
-      const created = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Kept revision' });
-      expect(created.status).toBe(201);
-      const subId = created.body.data.subtaskId as string;
-      expect((await api('employee', 'POST', withdrawUrl(taskId, d))).status).toBe(200);
-      expect(await M.Task.findByPk(subId)).not.toBeNull();
-      expect(await childrenOf(taskId)).toBe(1);
-      const listed = await api('manager', 'GET', revisionUrl(taskId, d));
-      expect(listed.body.data.map((r: { subtaskId: string }) => r.subtaskId)).toEqual([subId]);
-      expect((await versionRow(d.versionId)).decisionComment).toBe('Off brand');
-      const refused = await api('employee', 'POST', revisionUrl(taskId, d), { versionId: d.versionId, idempotencyKey: requestKey(), title: 'Too late' });
-      expect(refused.status).toBe(400);
-      expect(refused.body.message).toBe(WITHDRAWN_NO_REVISION);
     });
 
     it('when every submitted design is withdrawn, the reviewer is told so, and nothing is approved or completed automatically', async () => {
@@ -5624,4 +5427,325 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     });
   });
 
+  describe('revising existing work: the same task, the same design, the next version', () => {
+    const revise = (who: Who | 'otherOwner', taskId: string, body: Record<string, unknown> = {}) =>
+      api(who, 'POST', `/api/tasks/${taskId}/revisions`, body);
+    const history = async (who: Who, taskId: string) => {
+      const res = await api(who, 'GET', `/api/tasks/${taskId}/work-history`);
+      expect(res.status).toBe(200);
+      return res.body.data;
+    };
+    const tasksInOrg = () => M.Task.count({ where: { organizationId: orgA } });
+    const requestsOn = async (taskId: string) =>
+      (await M.ActivityLog.findAll({ where: { taskId } })).filter((l: any) => l.details?.type === 'REVISION_REQUESTED' && !l.details.subtaskId);
+    const numbers = async (deliverableId: string) =>
+      (await M.Version.findAll({ where: { deliverableId }, order: [['versionNumber', 'ASC']] })).map((v: any) => v.versionNumber);
+
+    /** A task whose design the Owner rejected. */
+    async function rejectedTask(title: string) {
+      const taskId = await newTask('employee', title);
+      const d = await draft('employee', taskId, `${title} design`);
+      await submit('employee', taskId);
+      await designs.rejectVersion(...actor('owner'), taskId, d.id, d.versionId, 'Wrong colour');
+      return { taskId, d };
+    }
+
+    /** A subtask finished and approved by its parent's assignee, whose design the Owner then rejected on the parent. */
+    async function rejectedAbove(title: string) {
+      const parentId = await newTask('employee', `${title} parent`);
+      const sub = await subtasks.createSubtask(...actor('employee'), parentId, { title: `${title} sub`, assigneeId: ids.recipient });
+      await settle();
+      const d = await draft('recipient', sub.id, `${title} art`);
+      await submit('recipient', sub.id);
+      await approve('employee', sub.id, d);
+      await reviews.approveTask(...actor('employee'), sub.id);
+      const { deliverableId } = await integration.integrateSubtaskDesign(...actor('employee'), sub.id, d.id, d.versionId);
+      await submit('employee', parentId);
+      const onParent = await M.Version.findOne({ where: { deliverableId } });
+      await designs.rejectVersion(...actor('owner'), parentId, deliverableId, onParent.id, 'Logo too small');
+      return { parentId, subId: sub.id as string, d, copyId: deliverableId as string, copyVersionId: onParent.id as string };
+    }
+
+    it('task: the manager gives the rejected work to someone else, who submits version 2 of the same design', async () => {
+      const { taskId, d } = await rejectedTask('Reassigned revision');
+      const before = await tasksInOrg();
+      const asked = await revise('manager', taskId, { deliverableId: d.id, versionId: d.versionId, assigneeId: ids.colleague, instructions: 'Use the brand red' });
+      expect(asked.status).toBe(201);
+      expect(asked.body.data).toMatchObject({ taskId, assigneeId: ids.colleague, round: 1, created: true });
+      expect(await tasksInOrg()).toBe(before);
+      // A request is not a submission.
+      expect(await numbers(d.id)).toEqual([1]);
+
+      // The previous assignee is out at once, on every route.
+      await expect(upload('employee', taskId, d.id, 'late.png')).rejects.toThrow('Forbidden');
+      await expect(submit('employee', taskId)).rejects.toThrow('Forbidden');
+      expect((await api('employee', 'PATCH', `/api/tasks/${taskId}`, { progress: 50 })).status).toBe(403);
+      expect((await api('employee', 'POST', `/api/tasks/${taskId}/deliverables`, { name: 'Another' })).status).toBe(403);
+
+      await expect(submit('colleague', taskId)).rejects.toThrow('Upload the corrected design');
+      const v2 = await upload('colleague', taskId, d.id, 'v2.png');
+      await submit('colleague', taskId);
+      expect(await numbers(d.id)).toEqual([1, 2]);
+      const first = await versionRow(d.versionId);
+      expect(first).toMatchObject({ uploadedBy: ids.employee, submittedBy: ids.employee, decidedBy: ids.owner, approvalStatus: 'REJECTED' });
+      expect(await versionRow(v2.id)).toMatchObject({ uploadedBy: ids.colleague, submittedBy: ids.colleague, approvalStatus: 'PENDING_APPROVAL' });
+      await approve('owner', taskId, { id: d.id, versionId: v2.id });
+      await reviews.approveTask(...actor('owner'), taskId);
+
+      const told = await history('owner', taskId);
+      expect(told.currentAssignee.id).toBe(ids.colleague);
+      expect(told.originalContributor.id).toBe(ids.employee);
+      expect(told.latestContributor.id).toBe(ids.colleague);
+      expect(told.assignments.map((a: any) => [a.from?.id ?? null, a.to?.id])).toEqual([[ids.employee, ids.colleague]]);
+      expect(told.designs).toHaveLength(1);
+      expect(told.designs[0].versions.map((v: any) => [v.versionNumber, v.madeBy.id, v.decisions.map((x: any) => [x.decision, x.by.id])])).toEqual([
+        [1, ids.employee, [['REJECTED', ids.owner]]],
+        [2, ids.colleague, [['APPROVED', ids.owner]]],
+      ]);
+      expect(told.designs[0].revisions).toHaveLength(1);
+      expect(told.reviews.filter((r: any) => r.kind === 'SUBMITTED_FOR_REVIEW')).toHaveLength(2);
+    });
+
+    it('task: the current assignee can be kept, and a retry or a double click opens one round', async () => {
+      const { taskId, d } = await rejectedTask('Kept assignee');
+      const ask = () => revise('manager', taskId, { deliverableId: d.id, versionId: d.versionId });
+      const both = await Promise.all([ask(), ask()]);
+      expect(both.map((r) => r.status).sort()).toEqual([200, 201]);
+      expect((await ask()).body.data).toMatchObject({ created: false, round: 1, assigneeId: ids.employee });
+      expect(await requestsOn(taskId)).toHaveLength(1);
+      // A different person for the same round is a reassignment, not a second round.
+      expect((await revise('manager', taskId, { deliverableId: d.id, assigneeId: ids.colleague })).status).toBe(400);
+
+      const v2 = await upload('employee', taskId, d.id, 'kept-v2.png');
+      await submit('employee', taskId);
+      await designs.requestChangesVersion(...actor('owner'), taskId, d.id, v2.id, 'Closer');
+      expect((await ask()).body.data.created).toBe(false);
+      const again = await revise('manager', taskId, { deliverableId: d.id, versionId: v2.id });
+      expect(again.status).toBe(201);
+      expect(again.body.data.round).toBe(2);
+    });
+
+    it('task: reassigning before any submission creates no task, version or revision, and the next submission is version 1', async () => {
+      const taskId = await newTask('employee', 'Cannot do it');
+      const d = await draft('employee', taskId, 'abandoned sketch');
+      const before = await tasksInOrg();
+      expect((await api('manager', 'PATCH', `/api/tasks/${taskId}`, { assigneeId: ids.colleague })).status).toBe(200);
+      expect(await tasksInOrg()).toBe(before);
+      expect(await requestsOn(taskId)).toEqual([]);
+      await expect(upload('employee', taskId, d.id, 'late.png')).rejects.toThrow('Forbidden');
+      await expect(submit('employee', taskId)).rejects.toThrow('Forbidden');
+      // The sketch stays private to its author and takes no version number from the work that is submitted.
+      expect(await list('colleague', taskId)).toEqual([]);
+      const mine = await draft('colleague', taskId, 'real design');
+      await submit('colleague', taskId);
+      expect(await numbers(mine.id)).toEqual([1]);
+      expect((await versionRow(d.versionId)).approvalStatus).toBe('DRAFT');
+    });
+
+    it("a former assignee's unsubmitted draft never leaves a gap in the submitted versions", async () => {
+      const { taskId, d } = await rejectedTask('No gaps');
+      const left = await upload('employee', taskId, d.id, 'left-behind.png');
+      await revise('manager', taskId, { deliverableId: d.id, assigneeId: ids.colleague });
+      const v2 = await upload('colleague', taskId, d.id, 'taken-over.png');
+      await submit('colleague', taskId);
+      expect((await versionRow(v2.id)).versionNumber).toBe(2);
+      expect((await versionRow(left.id)).approvalStatus).toBe('DRAFT');
+      expect((await designs.listVersions(...actor('owner'), taskId, d.id)).map((v: any) => v.versionNumber)).toEqual([1, 2]);
+    });
+
+    it('subtask: a rejection on the parent reopens the same subtask, and version 2 passes every approval again', async () => {
+      const { parentId, subId, d, copyId, copyVersionId } = await rejectedAbove('Two levels');
+      const before = await tasksInOrg();
+      const shown = (await list('employee', parentId)).find((x: any) => x.id === copyId);
+      expect(shown).toMatchObject({ canRequestRevision: true, fromSubtask: true, originSubtaskId: subId });
+
+      const asked = await revise('employee', parentId, { deliverableId: copyId, versionId: copyVersionId, assigneeId: ids.colleague });
+      expect(asked.status).toBe(201);
+      expect(asked.body.data).toMatchObject({ taskId: subId, assigneeId: ids.colleague, created: true });
+      expect((await revise('employee', parentId, { deliverableId: copyId, versionId: copyVersionId })).body.data.created).toBe(false);
+      expect(await tasksInOrg()).toBe(before);
+      expect(await M.Task.count({ where: { parentTaskId: parentId } })).toBe(1);
+      expect(await statusOf(subId)).toBe(statusIds.Assigned);
+      // Version 1 keeps the approval it had on the subtask and the rejection it had above.
+      expect(await versionRow(d.versionId)).toMatchObject({ approvalStatus: 'APPROVED', decidedBy: ids.employee });
+      expect(await versionRow(copyVersionId)).toMatchObject({ approvalStatus: 'REJECTED', decidedBy: ids.owner, uploadedBy: ids.recipient });
+
+      // The person it was taken from: no changes, and only their own contribution to read.
+      await expect(upload('recipient', subId, d.id, 'late.png')).rejects.toThrow('Forbidden');
+      await expect(submit('recipient', subId)).rejects.toThrow('Forbidden');
+      expect((await api('recipient', 'GET', `/api/tasks/${subId}/deliverables`)).status).toBe(403);
+      const own = await history('recipient', subId);
+      expect(own.ownContributionsOnly).toBe(true);
+      expect(own.designs[0].versions.map((v: any) => v.versionNumber)).toEqual([1]);
+      await expect(designs.downloadVersion(...actor('recipient'), subId, d.id, d.versionId)).resolves.toBeDefined();
+      expect(await annotations.listAnnotations(...actor('recipient'), subId, d.id, d.versionId)).toEqual([]);
+
+      // Nothing goes round the correction: not the subtask, and not the parent.
+      await expect(submit('colleague', subId)).rejects.toThrow('Upload the corrected design');
+      await expect(submit('employee', parentId)).rejects.toThrow('Upload the corrected design');
+      await expect(upload('employee', parentId, copyId, 'direct.png')).rejects.toThrow('comes from a subtask');
+
+      const v2 = await upload('colleague', subId, d.id, 'two-levels-v2.png');
+      await submit('colleague', subId);
+      expect((await versionRow(v2.id)).versionNumber).toBe(2);
+      await expect(designs.downloadVersion(...actor('recipient'), subId, d.id, v2.id)).rejects.toThrow('Forbidden');
+      expect((await history('recipient', subId)).designs[0].versions).toHaveLength(1);
+      await expect(integration.integrateSubtaskDesign(...actor('employee'), subId, d.id, v2.id)).rejects.toThrow('Approve this design');
+      await approve('employee', subId, { id: d.id, versionId: v2.id });
+      await reviews.approveTask(...actor('employee'), subId);
+
+      const added = await integration.integrateSubtaskDesign(...actor('employee'), subId, d.id, v2.id);
+      expect(added.deliverableId).toBe(copyId);
+      expect(await M.Deliverable.count({ where: { taskId: parentId } })).toBe(1);
+      // Private until the parent is submitted, as any draft is; its assignee sees it.
+      expect((await list('owner', parentId))[0].latestVersion.versionNumber).toBe(1);
+      expect((await list('employee', parentId))[0].latestVersion.versionNumber).toBe(2);
+      await submit('employee', parentId);
+      const pending = (await list('owner', parentId))[0].latestVersion;
+      expect(pending).toMatchObject({ versionNumber: 2, approvalStatus: 'PENDING_APPROVAL', uploadedBy: ids.colleague, submittedBy: ids.employee });
+      await approve('owner', parentId, { id: copyId, versionId: pending.id });
+      await reviews.approveTask(...actor('owner'), parentId);
+
+      // One history, whichever page it is read from.
+      const fromParent = (await history('owner', parentId)).designs;
+      const fromSubtask = (await history('owner', subId)).designs;
+      expect(fromParent).toEqual(fromSubtask);
+      expect(fromParent[0].canonicalDeliverableId).toBe(d.id);
+      expect(
+        fromParent[0].versions.map((v: any) => [v.versionNumber, v.madeBy.id, v.decisions.map((x: any) => [x.stage, x.decision, x.by.id])]),
+      ).toEqual([
+        [1, ids.recipient, [['SUBTASK', 'APPROVED', ids.employee], ['PARENT', 'REJECTED', ids.owner]]],
+        [2, ids.colleague, [['SUBTASK', 'APPROVED', ids.employee], ['PARENT', 'APPROVED', ids.owner]]],
+      ]);
+    });
+
+    it('subtask: its assignee can be kept, or the parent assignee can take the revision over', async () => {
+      const kept = await rejectedAbove('Kept below');
+      expect((await revise('employee', kept.parentId, { deliverableId: kept.copyId })).body.data).toMatchObject({ taskId: kept.subId, assigneeId: ids.recipient });
+      await expect(upload('recipient', kept.subId, kept.d.id, 'kept-v2.png')).resolves.toMatchObject({ versionNumber: 2 });
+
+      const taken = await rejectedAbove('Taken over');
+      expect((await revise('employee', taken.parentId, { deliverableId: taken.copyId, assigneeId: ids.employee })).status).toBe(201);
+      const v2 = await upload('employee', taken.subId, taken.d.id, 'taken-v2.png');
+      await submit('employee', taken.subId);
+      // Nobody approves their own work.
+      await expect(approve('employee', taken.subId, { id: taken.d.id, versionId: v2.id })).rejects.toThrow('Forbidden');
+      await approve('manager', taken.subId, { id: taken.d.id, versionId: v2.id });
+      const added = await integration.integrateSubtaskDesign(...actor('employee'), taken.subId, taken.d.id, v2.id);
+      expect(added.deliverableId).toBe(taken.copyId);
+    });
+
+    it('is refused to the person doing the work, to unrelated people, to other organizations, and for work not sent back', async () => {
+      const { taskId, d } = await rejectedTask('Not theirs');
+      const body = { deliverableId: d.id, versionId: d.versionId, assigneeId: ids.colleague };
+      for (const who of ['employee', 'colleague', 'outsider', 'superadmin'] as const) {
+        expect((await revise(who, taskId, body)).status).toBe(403);
+      }
+      expect((await revise('otherOwner', taskId, body)).status).toBe(404);
+      expect((await api('outsider', 'GET', `/api/tasks/${taskId}/work-history`)).status).toBe(403);
+      expect(await requestsOn(taskId)).toEqual([]);
+
+      const fresh = await newTask('employee', 'Not sent back');
+      const pending = await draft('employee', fresh, 'pending one');
+      expect((await revise('manager', fresh)).status).toBe(400);
+      await submit('employee', fresh);
+      expect((await revise('manager', fresh, { deliverableId: pending.id })).status).toBe(400);
+      await approve('manager', fresh, pending);
+      expect((await revise('manager', fresh, { deliverableId: pending.id })).status).toBe(400);
+
+      const above = await rejectedAbove('Not the subtask assignee');
+      expect((await revise('recipient', above.parentId, { deliverableId: above.copyId })).status).toBe(403);
+    });
+
+    it('keeps a closed project closed', async () => {
+      const id = await newProject('Closed for revision');
+      const taskId = await newTask('employee', 'In a closed project', id);
+      const d = await draft('employee', taskId, 'closed design');
+      await submit('employee', taskId);
+      await designs.rejectVersion(...actor('owner'), taskId, d.id, d.versionId, 'No');
+      await M.Project.update({ status: ProjectStatusEnum.ARCHIVED, archivedAt: new Date() }, { where: { id } });
+      const res = await revise('owner', taskId, { deliverableId: d.id });
+      expect(res.status).toBe(400);
+      expect(res.body.message).toMatch(/Restore the project first/);
+    });
+
+    it('work without designs: sent back, given to someone else and submitted again, as a task and as a finished subtask', async () => {
+      const taskId = await newTask('employee', 'Plain work');
+      await submit('employee', taskId);
+      await reviews.rejectTask(...actor('owner'), taskId, 'Not complete');
+      expect((await history('manager', taskId)).canRequestRevision).toBe(true);
+      expect((await revise('manager', taskId, { assigneeId: ids.colleague })).status).toBe(201);
+      expect((await revise('manager', taskId, { assigneeId: ids.colleague })).body.data.created).toBe(false);
+      expect((await history('manager', taskId)).canRequestRevision).toBe(false);
+      await expect(submit('employee', taskId)).rejects.toThrow('Forbidden');
+      await submit('colleague', taskId);
+      await reviews.approveTask(...actor('owner'), taskId);
+      const told = await history('owner', taskId);
+      expect([told.originalContributor.id, told.latestContributor.id]).toEqual([ids.employee, ids.colleague]);
+      expect(told.reviews.map((r: any) => r.kind)).toEqual(['SUBMITTED_FOR_REVIEW', 'REJECTED', 'SUBMITTED_FOR_REVIEW', 'APPROVED']);
+
+      const parentId = await newTask('employee', 'Plain parent');
+      const sub = await subtasks.createSubtask(...actor('employee'), parentId, { title: 'Plain sub', assigneeId: ids.recipient });
+      await submit('recipient', sub.id);
+      await reviews.approveTask(...actor('employee'), sub.id);
+      expect((await revise('employee', sub.id)).status).toBe(400);
+      await submit('employee', parentId);
+      await reviews.rejectTask(...actor('owner'), parentId, 'The copy is wrong');
+      expect((await revise('employee', sub.id)).body.data).toMatchObject({ taskId: sub.id, assigneeId: ids.recipient, created: true });
+      expect((await revise('employee', sub.id)).body.data.created).toBe(false);
+      expect(await statusOf(sub.id)).toBe(statusIds.Assigned);
+      expect(await M.Task.count({ where: { parentTaskId: parentId } })).toBe(1);
+      await submit('recipient', sub.id);
+      expect(await statusOf(sub.id)).toBe(statusIds['Under Review']);
+    });
+
+    it('when a parent task changes hands, so does the review of the subtasks its assignee gave out', async () => {
+      const parentId = await newTask('employee', 'Handed over');
+      const sub = await subtasks.createSubtask(...actor('employee'), parentId, { title: 'Handed over sub', assigneeId: ids.recipient });
+      await taskService.updateTask(...actor('manager'), parentId, { assigneeId: ids.colleague });
+      await submit('recipient', sub.id);
+      await expect(reviews.approveTask(...actor('employee'), sub.id)).rejects.toThrow('Forbidden');
+      await reviews.approveTask(...actor('colleague'), sub.id);
+      expect(await statusOf(sub.id)).toBe(statusIds.Completed);
+    });
+
+    it('a subtask reassignment is recorded once, and keeping the same person records nothing', async () => {
+      const parentId = await newTask('employee', 'Recorded parent');
+      const sub = await subtasks.createSubtask(...actor('employee'), parentId, { title: 'Recorded sub', assigneeId: ids.recipient });
+      await subtasks.updateSubtask(...actor('employee'), parentId, sub.id, { assigneeId: ids.recipient });
+      await subtasks.updateSubtask(...actor('employee'), parentId, sub.id, { assigneeId: ids.colleague });
+      const told = await history('employee', sub.id);
+      expect(told.assignments.map((a: any) => [a.from?.id ?? null, a.to?.id, a.by.id])).toEqual([
+        [null, ids.recipient, ids.employee],
+        [ids.recipient, ids.colleague, ids.employee],
+      ]);
+    });
+
+    it('removing an account keeps the credit for what that person made', async () => {
+      const role = (await M.Role.findOne({ where: { name: 'Employee', isSystem: true } }))!.id;
+      const leaver = await M.User.create({
+        firstName: 'leaver',
+        lastName: 'Test',
+        name: 'Leaver Test',
+        phoneNumber: `+${crypto.randomBytes(8).toString('hex')}`,
+        email: `leaver-${crypto.randomBytes(4).toString('hex')}@design.test`,
+        organizationId: orgA,
+        roleId: role,
+        status: 'ACTIVE',
+      });
+      const taskId = await newTask('employee', 'Outlives its author');
+      await M.Task.update({ assigneeId: leaver.id }, { where: { id: taskId } });
+      const as = [AppRole.EMPLOYEE, leaver.id, orgA] as const;
+      const made = await designs.createDeliverable(...as, taskId, { name: 'Last work', requiresApproval: true });
+      const v1 = await designs.createVersion(...as, taskId, made.id, { file: file('last.png'), deliveryType: 'DESIGN' });
+      await reviews.submitForReview(...as, taskId);
+      await designs.rejectVersion(...actor('owner'), taskId, made.id, v1.id, 'Again');
+      await revise('manager', taskId, { deliverableId: made.id, assigneeId: ids.colleague });
+      const { reassignWorkAndDeleteUser } = await import('../services/deletion.service');
+      await db.transaction((t) => reassignWorkAndDeleteUser(leaver, ids.owner, t));
+      const told = await history('manager', taskId);
+      expect(told.originalContributor.name).toBe('Leaver Test');
+      expect(told.designs[0].versions[0].decisions[0].by.id).toBe(ids.owner);
+    });
+  });
 });
