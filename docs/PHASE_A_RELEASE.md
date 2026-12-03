@@ -126,6 +126,7 @@ The prepared strategy stops for review if PM2 uses npm/cluster/watch/custom argu
 # READ ONLY. Copy the complete block to the VPS; do not source .env or enable shell tracing.
 (
 set -Eeuo pipefail
+set +x
 export LC_ALL=C
 export GIT_OPTIONAL_LOCKS=0
 trap 'printf "Preflight stopped at line %s; nothing was changed.\n" "$LINENO" >&2' ERR
@@ -134,19 +135,27 @@ FE=/root/floatrium/Flowtrium_Frontend
 BASE=0dc2dea2292159cfb49a80218893da1533c890d8
 FRONT=4900b0f167d27d4de8bd2855b51a58973151d0a3
 test "$(id -u)" = 0
+test "${PM2_HOME:-/root/.pm2}" = /root/.pm2
+test -z "${NODE_OPTIONS:-}"
+test -z "${NODE_PATH:-}"
 for spec in "$BE:$BASE" "$FE:$FRONT"; do
   repo=${spec%:*}; expected=${spec##*:}
   actual=$(git -C "$repo" rev-parse HEAD)
-  printf '%s HEAD=%s branch=%s\n' "$repo" "$actual" "$(git -C "$repo" symbolic-ref --quiet --short HEAD || printf detached)"
+  branch_status=0
+  branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD) || branch_status=$?
+  if [ "$branch_status" != 0 ]; then test "$branch_status" = 1; branch=detached; fi
+  printf '%s HEAD=%s branch=%s\n' "$repo" "$actual" "$branch"
   test "$actual" = "$expected"
   dirty=$(git -C "$repo" status --porcelain=v1 --untracked-files=no)
   test -z "$dirty" || { printf '%s\n' "$dirty"; exit 1; }
-  printf 'Tracked tree clean; untracked paths: %s\n' "$(git -C "$repo" ls-files --others --exclude-standard | wc -l)"
+  untracked_count=$(git -C "$repo" ls-files --others --exclude-standard | wc -l)
+  printf 'Tracked tree clean; untracked paths: %s\n' "$untracked_count"
 done
 printf '\nCapacity and client versions\n'
 df -h "$BE" "$FE" /root /var/lib/postgresql
 free -m
 node --version
+python3 -c 'import ctypes; assert hasattr(ctypes.CDLL(None), "renameat2"), "Atomic exchange libc support missing"; print("Atomic-exchange libc symbol available; filesystem probe is deferred to authorized preparation.")'
 sudo -u postgres psql --version
 sudo -u postgres pg_dump --version
 health() {
@@ -162,9 +171,11 @@ health() {
 health https://api.flowtrium.io/api/auth/me 401
 for page in tasks approvals dashboard projects; do health "https://flowtrium.io/$page" 200; done
 cd "$BE"
-test -f /root/.pm2/pm2.pid && test -S /root/.pm2/rpc.sock
+test -f /root/.pm2/pm2.pid
+test -S /root/.pm2/rpc.sock
 daemon_pid=$(cat /root/.pm2/pm2.pid)
-[[ "$daemon_pid" =~ ^[0-9]+$ ]] && kill -0 "$daemon_pid"
+[[ "$daemon_pid" =~ ^[0-9]+$ ]]
+kill -0 "$daemon_pid"
 node <<'NODE'
 const fs = require('fs');
 const cp = require('child_process');
@@ -172,7 +183,7 @@ const BE = '/root/floatrium/Flowtrium_Backend';
 const FE = '/root/floatrium/Flowtrium_Frontend';
 const problems = [];
 const need = (ok, message) => { if (!ok) problems.push(message); };
-const run = cp.spawnSync('pm2', ['jlist'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+const run = cp.spawnSync('pm2', ['jlist'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 15000 });
 if (run.status !== 0) { console.error('Cannot inspect PM2; raw output suppressed.'); process.exit(1); }
 let client;
 (async () => {
@@ -185,24 +196,27 @@ let client;
   need(e.pm_cwd === BE && e.pm_exec_path === BE + '/dist/app.js', 'Requires the reviewed direct dist/app.js PM2 entry and original cwd');
   need(e.exec_mode === 'fork_mode' && !e.watch && e.autorestart !== false && !e.cron_restart, 'Requires one fork, no watch/cron restart, autorestart enabled');
   need((e.args || []).length === 0 && (e.node_args || []).length === 0, 'Custom application/interpreter arguments require review');
+  need(!e.filter_env || e.filter_env.length === 0, 'Custom PM2 environment filtering requires review');
   const initial = Object.fromEntries(fs.readFileSync(`/proc/${p.pid}/environ`, 'utf8').split('\0').filter(Boolean).map(x => { const i = x.indexOf('='); return [x.slice(0, i), x.slice(i + 1)]; }));
   const dotenv = require(BE + '/node_modules/dotenv');
   const file = dotenv.parse(fs.readFileSync(BE + '/.env'));
   const effective = { ...file, ...initial };
   const safeValue = (v, values) => v == null || v === '' ? '<unset>' : values.includes(v) ? v : '<unrecognized; value suppressed>';
-  for (const [source, env] of [['PM2 process environment', initial], ['backend .env', file], ['effective', effective]]) {
+  for (const [source, env] of [['PM2 process environment', initial], ['PM2 cached env', e.env || {}], ['PM2 effective configuration', e], ['backend .env', file], ['effective', effective]]) {
     console.log(JSON.stringify({ source, NODE_ENV: safeValue(env.NODE_ENV, ['production','prod','staging','development','test']), DB_SCHEMA_MODE: safeValue(env.DB_SCHEMA_MODE, ['validate','sync','force','alter']), DB_variable_names: Object.keys(env).filter(k => k.startsWith('DB_')).sort() }));
   }
   console.log(JSON.stringify({ backendCwd: e.pm_cwd, backendEntry: e.pm_exec_path, mode: e.exec_mode, node: process.version, PM2Node: e.node_version, NODE_OPTIONS_present: Boolean(initial.NODE_OPTIONS), appArgumentCount: (e.args || []).length, nodeArgumentCount: (e.node_args || []).length }));
-  need(!Object.keys(initial).some(k => k.startsWith('DB_') && k !== 'DB_SCHEMA_MODE'), 'PM2 database overrides must be reviewed; .env must be the sole connection source');
-  for (const env of [initial, file]) {
+  for (const env of [initial,e.env||{},e]) need(!Object.keys(env).some(k => k.startsWith('DB_') && k !== 'DB_SCHEMA_MODE'), 'PM2 database overrides must be reviewed; .env must be the sole connection source');
+  for (const env of [initial,e.env||{},e,file]) {
     need(!['development','test'].includes((env.NODE_ENV || '').trim().toLowerCase()), 'Production declares a development/test environment');
     need(!env.DB_SCHEMA_MODE || env.DB_SCHEMA_MODE.trim().toLowerCase() === 'validate', 'Unsafe/unrecognized DB_SCHEMA_MODE must be settled before deployment');
   }
-  need(!initial.NODE_OPTIONS && !initial.NODE_PATH, 'Custom NODE_OPTIONS/NODE_PATH require review');
+  for (const env of [initial,e.env||{},e]) need(!env.NODE_OPTIONS && !env.NODE_PATH, 'Custom NODE_OPTIONS/NODE_PATH require review');
+  for (const env of [e.env||{},e]) for (const key of Object.keys(env).filter(k=>/^(JWT_|GOOGLE_|WORKZEN_|SUPERADMIN_|DESIGN_|SMTP_|RESEND_|EMAIL_|FRONTEND_|CORS_|UPLOAD_|PUBLIC_|PORT$)/.test(k))) need(String(env[key])===initial[key], 'Cached PM2 application setting differs from the running environment: '+key);
   need((process.env.PM2_HOME || '/root/.pm2') === '/root/.pm2' && (initial.PM2_HOME || '/root/.pm2') === '/root/.pm2', 'A nondefault PM2 daemon directory requires review');
   need(process.versions.node.split('.')[0] === '20', 'The prepared build procedure targets the CI-tested Node 20 runtime; review a different VPS runtime first');
   need(fs.realpathSync(`/proc/${p.pid}/exe`) === fs.realpathSync(process.execPath), 'Shell and backend must use the same Node binary');
+  need(fs.statSync(`/proc/${p.pid}`).uid === 0, 'The private-release strategy requires the existing backend to run as root; do not change its user automatically');
   const frontend = list.filter(x => x.name === 'flowtrium-frontend');
   need(frontend.length === 1 && frontend[0].pm2_env.status === 'online' && frontend[0].pm2_env.pm_cwd === FE, 'Frontend process/cwd differs from the reviewed baseline');
   need((effective.DB_NAME || 'flowtrium') === 'flowtrium' && (effective.DB_USER || 'postgres') === 'postgres', 'Unexpected effective database or application login');
@@ -265,11 +279,15 @@ NODE
 
 The strict subshell leaves the current backend's source, dist and node_modules untouched while preparing a detached worktree. It installs the locked dependencies there with `NODE_ENV=production npm ci --include=dev` (the TypeScript compiler is a dev dependency), compiles, and runs the read-only readiness command with the original cwd, original connection settings and explicit production/validate overrides planned for PM2. The isolated release retains the same dependency installation profile used by accepted CI; dependency pruning would require separate packaging validation. No .env is copied into the build worktree.
 
-After every preparation gate succeeds, it stops only the backend, checks out the exact target detached in the existing backend source directory, preserves the original dist directory, links dist to the isolated completed build, and restarts the same PM2 process with only NODE_ENV/DB_SCHEMA_MODE changed. Cwd, .env, uploads and frontend remain in their original locations; the original node_modules are retained for recovery. Default Node main-module realpath resolution loads dependencies from the isolated release, which is why preserve-symlinks flags and custom interpreter arguments are gated out. See [Node's documented symlink behavior](https://nodejs.org/api/cli.html#--preserve-symlinks-main).
+After every preparation gate succeeds, it stops only the identity-checked backend and verifies that the original PID has exited. It checks out the exact target detached, then atomically exchanges the original dist directory with a prepared link to the completed release using Linux `renameat2(RENAME_EXCHANGE)`. The original directory remains at the recorded `.phase-a-dist-<timestamp>` path next to dist; there is no interval with a missing live dist path. There is no non-atomic fallback. A private same-filesystem probe must pass before stopping the service. See the documented [atomic directory/symlink exchange semantics](https://man7.org/linux/man-pages/man2/rename.2.html).
 
-The build strategy requires at least 2.5 GiB MemAvailable and a conservative disk budget of twice the database, dist and existing node_modules sizes plus 2 GiB. It does not attempt memory tuning, swap creation or dependency upgrades. If the VPS lacks capacity, prepare/review an off-server artifact strategy rather than rebuilding in place. Release and backup paths must be retained after success because the live dist symlink points into that release.
+The same PM2 id is restarted with only the necessary CLI environment and the two intended production/validate overrides; the complete exported PM2 process environment is not replayed into its configuration. Both running and cached PM2 connection settings are inspected. Cwd, .env, uploads and frontend remain in their original locations, and the original node_modules are retained. Default Node main-module realpath resolution loads dependencies from the isolated release, which is why preserve-symlinks flags and custom interpreter arguments are gated out. See [Node's documented symlink behavior](https://nodejs.org/api/cli.html#--preserve-symlinks-main).
 
-Backups include the unchanged .env, original build tar, original PM2 configuration, a PostgreSQL custom archive, schema dumps and catalog inventories, with checksums. `pg_restore --list` and a complete decode to /dev/null check the archive without a database connection or restore; this is not a restore rehearsal. This follows [pg_restore's file-output mode](https://www.postgresql.org/docs/18/app-pgrestore.html).
+The build strategy requires at least 2.5 GiB MemAvailable and a conservative disk budget of twice the database and existing node_modules sizes, three times dist, plus 2 GiB. It requires existing Python 3/libc renameat2 support and GNU timeout; it installs no new system tool. The preflight checks the libc symbol read-only; the actual filesystem probe is only part of separately authorized deployment preparation. It does not attempt memory tuning, swap creation or dependency upgrades. If the VPS lacks capacity or has a different process user/topology, stop for review. Retain the release, backup, original-directory and private probe paths after success.
+
+Backups include the unchanged .env, original build tar, original PM2 configuration, a PostgreSQL custom archive, schema dumps and catalog inventories, with checksums. The .env backup is compared with its fingerprinted source. The dist archive is extracted into a private verification directory; file hashes, modes, owners and symlink targets must match the live artifact, which is checked again before stopping. The optional existing PM2 saved dump and the private control/helper files are also checksummed. `pg_restore --list` and a complete decode to /dev/null check the database archive without a restore connection or SQL execution; this is not a restore rehearsal. This follows [pg_restore's file-output mode](https://www.postgresql.org/docs/18/app-pgrestore.html).
+
+Restarting the real application is intentionally not read-only: the unchanged bootstrap can create reference data, maintain the backing Super Admin user and ensure Assigned statuses. The existing deletion, reminder, Drive synchronization, opt-in retention and live-screen maintenance jobs are also preserved and may perform ordinary business writes. The deployment adds no manual bootstrap, repair job, migration or reconciliation call. Concurrent normal business writes are why a pre-deployment database dump must never be restored automatically.
 
 ```bash
 #!/usr/bin/env bash
@@ -279,6 +297,7 @@ set -Eeuo pipefail
 set +x
 umask 077
 export LC_ALL=C
+export GIT_OPTIONAL_LOCKS=0
 BE=/root/floatrium/Flowtrium_Backend
 FE=/root/floatrium/Flowtrium_Frontend
 BASE=0dc2dea2292159cfb49a80218893da1533c890d8
@@ -290,19 +309,38 @@ DB=flowtrium
 KEEP=
 BACKEND_ID=
 CUTOVER=0
+PERSISTENCE=not-attempted
+DIST_SWAP=
 PHASE=approval-gates
 die() { printf 'STOP: %s\n' "$1" >&2; return 1; }
+write_state() {
+  [ -n "$KEEP" ] || return 0
+  node - "$KEEP" "$PHASE" "$CUTOVER" "$BACKEND_ID" "$TARGET" "${RELEASE:-}" "$DIST_SWAP" "$PERSISTENCE" <<'NODE'
+const fs=require('fs');
+try {
+  const [keep,phase,cutover,id,target,release,swap,persistence]=process.argv.slice(2);
+  const data=JSON.stringify({at:new Date().toISOString(),phase,cutover,id,target,release,swap,persistence})+'\n';
+  const temp=keep+'/state.'+process.pid+'.tmp', fd=fs.openSync(temp,'wx',0o600);
+  fs.writeFileSync(fd,data);fs.fsyncSync(fd);fs.closeSync(fd);fs.renameSync(temp,keep+'/state.json');
+  const journal=fs.openSync(keep+'/state.jsonl','a',0o600);fs.writeFileSync(journal,data);fs.fsyncSync(journal);fs.closeSync(journal);
+  const dir=fs.openSync(keep,'r');fs.fsyncSync(dir);fs.closeSync(dir);
+} catch {console.error('Could not persist private deployment state.');process.exitCode=1;}
+NODE
+}
 on_failure() {
   local code=${2:-$?} line=$1
   trap - ERR INT TERM
   printf 'STOP: phase=%s line=%s exit=%s; evidence=%s\n' "$PHASE" "$line" "$code" "${KEEP:-not-created}" >&2
   if [ "$CUTOVER" = 1 ] && [ -n "$BACKEND_ID" ]; then
     # Quarantine the replacement, including a crash loop. Never switch the link back or start the unsafe old backend.
-    pm2 stop "$BACKEND_ID" > "$KEEP/quarantine-stop.log" 2>&1 || printf 'Could not stop replacement; inspect PM2 immediately.\n' >&2
+    node "$KEEP/process-tools.cjs" quarantine "$KEEP" "$RELEASE" > "$KEEP/quarantine-stop.log" 2>&1 || printf 'Identity-checked quarantine failed; inspect PM2 immediately.\n' >&2
     printf 'Backend recovery now needs explicit authorization. No database restore or old-backend restart was attempted.\n' >&2
+    if [ "$PERSISTENCE" != not-attempted ]; then printf 'PM2 saved state may contain the replacement. Do not reboot or resurrect it before reviewed recovery.\n' >&2; fi
   else
     printf 'The running backend and its files have not been switched by this script.\n' >&2
   fi
+  if [ -n "$KEEP" ]; then printf 'phase=%s line=%s exit=%s\n' "$PHASE" "$line" "$code" > "$KEEP/failure.txt" || :; fi
+  write_state || :
   exit "$code"
 }
 trap 'on_failure "$LINENO"' ERR
@@ -311,24 +349,41 @@ trap 'on_failure "$LINENO" 143' TERM
 [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]] || die 'Pin the separately approved exact release SHA first'
 [[ "$RELEASE_CI_RUN" =~ ^[0-9]+$ ]] || die 'Record the accepted full release CI run first'
 test "$(id -u)" = 0
-for tool in git node npm pm2 sudo psql pg_dump pg_restore tar sha256sum curl flock df free du find sort xargs cmp diff grep awk cut date install mktemp mv ln readlink cp sleep; do command -v "$tool" >/dev/null; done
+test "${PM2_HOME:-/root/.pm2}" = /root/.pm2
+test -z "${NODE_OPTIONS:-}"
+test -z "${NODE_PATH:-}"
+for tool in git node npm pm2 sudo psql pg_dump pg_restore tar sha256sum curl flock df free du find sort xargs cmp diff grep awk cut date install mktemp ln readlink cp sleep python3 timeout; do command -v "$tool" >/dev/null; done
 git_safe() { git -c core.hooksPath=/dev/null "$@"; }
 check_checkout() {
-  test "$(git_safe -C "$1" rev-parse HEAD)" = "$2"
-  test -z "$(git_safe -C "$1" status --porcelain=v1 --untracked-files=no)"
+  local actual dirty
+  actual=$(git_safe -C "$1" rev-parse HEAD)
+  test "$actual" = "$2"
+  dirty=$(git_safe -C "$1" status --porcelain=v1 --untracked-files=no)
+  test -z "$dirty"
+}
+verify_detached() {
+  local status=0 ref
+  ref=$(git_safe -C "$1" symbolic-ref --quiet HEAD) || status=$?
+  test "$status" = 1
 }
 check_checkout "$BE" "$BASE"
 check_checkout "$FE" "$FRONT"
 test -f "$BE/.env"
-test -d "$BE/dist" && test ! -L "$BE/dist"
-test -z "$(git_safe -C "$BE" ls-files dist node_modules)"
+test -d "$BE/dist"
+test ! -L "$BE/dist"
+tracked_artifacts=$(git_safe -C "$BE" ls-files dist node_modules)
+test -z "$tracked_artifacts"
 install -d -m 700 /root/flowtrium-phase-a /root/floatrium/.phase-a-releases
 exec 9>/root/flowtrium-phase-a/deployment.lock
 flock -n 9 || die 'Another Phase A preparation/deployment owns the lock'
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 KEEP=$(mktemp -d "/root/flowtrium-phase-a/${STAMP}.XXXXXX")
 RELEASE="/root/floatrium/.phase-a-releases/${STAMP}-${TARGET:0:12}"
+DIST_SWAP="$BE/.phase-a-dist-$STAMP"
 test ! -e "$RELEASE"
+test ! -e "$DIST_SWAP"
+test ! -L "$DIST_SWAP"
+write_state
 printf 'Private evidence: %s\nIsolated release: %s\n' "$KEEP" "$RELEASE"
 PHASE=target-verification
 git_safe -C "$BE" fetch --no-tags origin refs/heads/hotfix/subtask-assignment-notifications > "$KEEP/fetch.log" 2>&1
@@ -337,25 +392,47 @@ test "$(git_safe -C "$BE" rev-parse "$TARGET^{commit}")" = "$TARGET"
 git_safe -C "$BE" merge-base --is-ancestor "$BASE" "$TARGET"
 git_safe -C "$BE" merge-base --is-ancestor "$VALIDATED" "$TARGET"
 # Only the reviewed CI-only preparation may follow the accepted application candidate.
+git_safe -C "$BE" diff --name-only "$VALIDATED" "$TARGET" > "$KEEP/target-paths.txt"
 while IFS= read -r path; do
   case "$path" in
     .github/workflows/live-screens-ci.yml|.github/workflows/canonical-lineage-db-validation.yml|docs/DATABASE_ROLE_CUTOVER.md|docs/PHASE_A_RELEASE.md) ;;
     '') ;;
     *) die 'Target differs from validated application outside the reviewed workflow patch' ;;
   esac
-done < <(git_safe -C "$BE" diff --name-only "$VALIDATED" "$TARGET")
+done < "$KEEP/target-paths.txt"
 git_safe -C "$BE" diff --exit-code "$BASE" "$TARGET" -- package-lock.json > "$KEEP/dependency-diff.txt"
 git_safe -C "$BE" diff --exit-code "$VALIDATED" "$TARGET" -- src package.json package-lock.json migrations > "$KEEP/runtime-diff.txt"
+git_safe -C "$BE" diff --name-only --diff-filter=A -z "$BASE" "$TARGET" > "$KEEP/target-added-paths.bin"
+cat > "$KEEP/check-added-paths.cjs" <<'NODE'
+const fs=require('fs'),path=require('path');
+try {
+  const [root,list]=process.argv.slice(2);
+  const stat=p=>{try{return fs.lstatSync(p);}catch(e){if(e.code==='ENOENT')return null;throw e;}};
+  for(const relative of fs.readFileSync(list,'utf8').split('\0').filter(Boolean)) {
+    const parts=relative.split('/');let current=root;
+    for(let i=0;i<parts.length;i++) {
+      current=path.join(current,parts[i]);const entry=stat(current);
+      if(entry&&(i===parts.length-1||entry.isSymbolicLink()||!entry.isDirectory()))throw Error('Existing path collision');
+    }
+  }
+} catch {console.error('Target addition conflicts with an existing untracked/ignored path or a non-directory parent. Preserve it and review before stopping anything.');process.exitCode=1;}
+NODE
+node "$KEEP/check-added-paths.cjs" "$BE" "$KEEP/target-added-paths.bin"
 
 # Capture secrets only into this root-only directory. They are never sent to the terminal.
-test -f /root/.pm2/pm2.pid && test -S /root/.pm2/rpc.sock
+test -f /root/.pm2/pm2.pid
+test -S /root/.pm2/rpc.sock
 daemon_pid=$(cat /root/.pm2/pm2.pid)
-[[ "$daemon_pid" =~ ^[0-9]+$ ]] && kill -0 "$daemon_pid"
-pm2 jlist > "$KEEP/pm2-before.json"
+[[ "$daemon_pid" =~ ^[0-9]+$ ]]
+kill -0 "$daemon_pid"
+printf '%s\n' "$daemon_pid" > "$KEEP/daemon.pid"
+timeout 15s pm2 jlist > "$KEEP/pm2-before.json"
+sha256sum "$BE/.env" > "$KEEP/live-env.sha256"
 cp -p -- "$BE/.env" "$KEEP/backend.env"
 chmod 600 "$KEEP/backend.env"
+cmp -s "$BE/.env" "$KEEP/backend.env"
+sha256sum --check "$KEEP/live-env.sha256" > "$KEEP/env-backup-verified.log"
 if [ -f /root/.pm2/dump.pm2 ]; then cp -p /root/.pm2/dump.pm2 "$KEEP/pm2-dump-before.json"; chmod 600 "$KEEP/pm2-dump-before.json"; fi
-sha256sum "$BE/.env" > "$KEEP/live-env.sha256"
 
 cat > "$KEEP/process-tools.cjs" <<'NODE'
 const fs = require('fs'), cp = require('child_process'), crypto = require('crypto');
@@ -366,23 +443,36 @@ const before=JSON.parse(fs.readFileSync(keep+'/pm2-before.json','utf8'));
 const one=(list,name)=>{const found=list.filter(p=>p.name===name);if(found.length!==1)throw Error('process count');return found[0];};
 const old=one(before,'flowtrium-backend');
 const procEnv=pid=>Object.fromEntries(fs.readFileSync(`/proc/${pid}/environ`,'utf8').split('\0').filter(Boolean).map(s=>{const i=s.indexOf('=');return [s.slice(0,i),s.slice(i+1)];}));
-const getList=()=>{const r=cp.spawnSync('pm2',['jlist'],{encoding:'utf8',maxBuffer:16*1024*1024});if(r.status!==0)throw Error('PM2 inspection');return JSON.parse(r.stdout);};
 const invariant=(ok)=>{if(!ok)throw Error('process/configuration gate');};
-const configHash=e=>crypto.createHash('sha256').update(JSON.stringify({env:e.env,mode:e.exec_mode,args:e.args,node_args:e.node_args,watch:e.watch,autorestart:e.autorestart,cron:e.cron_restart})).digest('hex');
+const daemon=()=>{const saved=fs.readFileSync(keep+'/daemon.pid','utf8').trim(), actual=fs.readFileSync('/root/.pm2/pm2.pid','utf8').trim();invariant(saved===actual&&/^[0-9]+$/.test(actual)&&fs.statSync('/root/.pm2/rpc.sock').isSocket());process.kill(Number(actual),0);};
+const getList=()=>{daemon();const r=cp.spawnSync('pm2',['jlist'],{encoding:'utf8',maxBuffer:16*1024*1024,timeout:15000});if(r.status!==0)throw Error('PM2 inspection');return JSON.parse(r.stdout);};
+const configHash=e=>crypto.createHash('sha256').update(JSON.stringify({env:e.env,mode:e.exec_mode,interpreter:e.exec_interpreter,args:e.args,node_args:e.node_args,filter:e.filter_env,watch:e.watch,autorestart:e.autorestart,cron:e.cron_restart,uid:e.uid,gid:e.gid,kill_timeout:e.kill_timeout,max_memory_restart:e.max_memory_restart})).digest('hex');
 const others=list=>list.filter(p=>p.name!=='flowtrium-backend').map(p=>({name:p.name,id:p.pm_id,pid:p.pid,status:p.pm2_env.status,uptime:p.pm2_env.pm_uptime,restarts:p.pm2_env.restart_time,cwd:p.pm2_env.pm_cwd,script:p.pm2_env.pm_exec_path,config:configHash(p.pm2_env)})).sort((a,b)=>a.id-b.id);
 const checkOthers=list=>invariant(JSON.stringify(others(list))===JSON.stringify(others(before)));
+const sameIdentity=p=>invariant(p.name===old.name&&p.pm_id===old.pm_id&&p.pm2_env.pm_cwd===BE&&p.pm2_env.pm_exec_path===BE+'/dist/app.js'&&p.pm2_env.namespace===old.pm2_env.namespace);
+const control=(verb)=>{
+  const list=getList(),p=one(list,'flowtrium-backend');sameIdentity(p);if(action!=='quarantine')checkOthers(list);
+  if(action==='stop')invariant(p.pid===old.pid&&p.pm2_env.status==='online'&&p.pm2_env.created_at===old.pm2_env.created_at&&configHash(p.pm2_env)===configHash(old.pm2_env));
+  const launch=JSON.parse(fs.readFileSync(keep+'/cli-environment.json','utf8'));
+  const r=cp.spawnSync('pm2',[verb,String(old.pm_id),...(verb==='restart'?['--update-env']:[])],{cwd:BE,env:launch,encoding:'utf8',maxBuffer:16*1024*1024,timeout:60000});
+  fs.writeFileSync(keep+'/'+verb+'.log',(r.stdout||'')+(r.stderr||''),{mode:0o600});invariant(r.status===0);
+  if(action==='quarantine'){const stopped=getList(),q=one(stopped,'flowtrium-backend');sameIdentity(q);invariant(q.pm2_env.status==='stopped'&&!q.pid);fs.writeFileSync(keep+'/quarantined.json',JSON.stringify(stopped),{mode:0o600});}
+};
 try {
   if(action==='capture') {
     const e=old.pm2_env, initial=procEnv(old.pid), file=require(BE+'/node_modules/dotenv').parse(fs.readFileSync(BE+'/.env'));
     invariant(e.status==='online'&&old.pid>0&&e.pm_cwd===BE&&e.pm_exec_path===BE+'/dist/app.js');
     invariant(e.exec_mode==='fork_mode'&&!e.watch&&e.autorestart!==false&&!e.cron_restart);
     invariant((e.args||[]).length===0&&(e.node_args||[]).length===0);
+    invariant(!e.filter_env||e.filter_env.length===0);
     invariant(['node',process.execPath].includes(e.exec_interpreter)&&process.versions.node.split('.')[0]==='20');
     invariant(fs.realpathSync(`/proc/${old.pid}/exe`)===fs.realpathSync(process.execPath));
-    invariant(!initial.NODE_OPTIONS&&!initial.NODE_PATH);
+    invariant(fs.statSync(`/proc/${old.pid}`).uid===0);
+    for(const source of [initial,e.env||{},e])invariant(!source.NODE_OPTIONS&&!source.NODE_PATH);
+    for(const source of [e.env||{},e])for(const key of Object.keys(source).filter(k=>/^(JWT_|GOOGLE_|WORKZEN_|SUPERADMIN_|DESIGN_|SMTP_|RESEND_|EMAIL_|FRONTEND_|CORS_|UPLOAD_|PUBLIC_|PORT$)/.test(k)))invariant(String(source[key])===initial[key]);
     invariant((process.env.PM2_HOME||'/root/.pm2')==='/root/.pm2'&&(initial.PM2_HOME||'/root/.pm2')==='/root/.pm2');
-    invariant(!Object.keys(initial).some(k=>k.startsWith('DB_')&&k!=='DB_SCHEMA_MODE'));
-    for(const env of [initial,file]) {
+    for(const env of [initial,e.env||{},e]) invariant(!Object.keys(env).some(k=>k.startsWith('DB_')&&k!=='DB_SCHEMA_MODE'));
+    for(const env of [initial,e.env||{},e,file]) {
       invariant(!['development','test'].includes((env.NODE_ENV||'').trim().toLowerCase()));
       invariant(!env.DB_SCHEMA_MODE||env.DB_SCHEMA_MODE.trim().toLowerCase()==='validate');
     }
@@ -396,31 +486,105 @@ try {
     invariant(app.status===0&&peer.status===0&&app.stdout.trim()===peer.stdout.trim()&&app.stdout.trim().endsWith('|18.6|flowtrium|postgres|postgres'));
     const front=one(before,'flowtrium-frontend');invariant(front.pm2_env.status==='online'&&front.pm2_env.pm_cwd===FE);
     fs.writeFileSync(keep+'/planned-environment.json',JSON.stringify({...initial,NODE_ENV:'production',DB_SCHEMA_MODE:'validate'}),{mode:0o600});
+    // CLI updates may merge its environment into the managed app. Do not replay PM2's exported internal metadata or shell credentials.
+    const cli={PATH:initial.PATH||process.env.PATH,HOME:initial.HOME||process.env.HOME,PM2_HOME:'/root/.pm2',LC_ALL:'C',NODE_ENV:'production',DB_SCHEMA_MODE:'validate'};
+    fs.writeFileSync(keep+'/cli-environment.json',JSON.stringify(cli),{mode:0o600});
+    fs.writeFileSync(keep+'/initial-environment.json',JSON.stringify(initial),{mode:0o600});
     console.log(old.pm_id);
   } else if(action==='before-switch') {
     const current=getList(), p=one(current,'flowtrium-backend');checkOthers(current);
+    sameIdentity(p);invariant(configHash(p.pm2_env)===configHash(old.pm2_env));
     invariant(p.pm_id===old.pm_id&&p.pid===old.pid&&p.pm2_env.status==='online'&&p.pm2_env.pm_uptime===old.pm2_env.pm_uptime&&p.pm2_env.restart_time===old.pm2_env.restart_time);
-  } else if(action==='readiness'||action==='restart') {
+  } else if(action==='stop'||action==='quarantine') {
+    control('stop');
+  } else if(action==='after-stop'||action==='restart') {
+    const current=getList(),p=one(current,'flowtrium-backend');sameIdentity(p);checkOthers(current);
+    invariant(p.pm2_env.status==='stopped'&&!p.pid&&p.pm2_env.created_at===old.pm2_env.created_at);
+    let alive=true;try{process.kill(old.pid,0);}catch(error){if(error.code==='ESRCH')alive=false;else throw error;}invariant(!alive);
+    if(action==='restart')control('restart');
+  } else if(action==='readiness') {
     const env=JSON.parse(fs.readFileSync(keep+'/planned-environment.json','utf8'));
-    const args=action==='readiness'?[release+'/dist/scripts/check-schema.js']:['restart',String(old.pm_id),'--update-env'];
-    const r=cp.spawnSync(action==='readiness'?process.execPath:'pm2',args,{cwd:BE,env,encoding:'utf8',maxBuffer:16*1024*1024});
+    const r=cp.spawnSync(process.execPath,[release+'/dist/scripts/check-schema.js'],{cwd:BE,env,encoding:'utf8',maxBuffer:16*1024*1024,timeout:60000});
     fs.writeFileSync(keep+'/'+action+'.log',(r.stdout||'')+(r.stderr||''),{mode:0o600});
     invariant(r.status===0);
-    if(action==='readiness') invariant(r.stdout.includes('Startup readiness: PASS')&&r.stdout.includes('Schema compatibility: PASS')&&r.stdout.includes('Database-role authorization: PASS (pre-migration')&&r.stdout.includes('login postgres (SUPERUSER)'));
+    invariant(r.stdout.includes('Startup readiness: PASS')&&r.stdout.includes('Schema compatibility: PASS')&&r.stdout.includes('Database-role authorization: PASS (pre-migration')&&r.stdout.includes('login postgres (SUPERUSER)'));
   } else if(action==='after-switch'||action==='settled') {
     const list=getList(), p=one(list,'flowtrium-backend'), e=p.pm2_env;checkOthers(list);
     invariant(p.pm_id===old.pm_id&&p.pid>0&&p.pid!==old.pid&&e.status==='online'&&e.pm_cwd===BE&&e.pm_exec_path===BE+'/dist/app.js');
     invariant(fs.realpathSync(BE+'/dist')===release+'/dist'&&fs.realpathSync(`/proc/${p.pid}/cwd`)===BE);
     const actual=procEnv(p.pid);invariant(actual.NODE_ENV==='production'&&actual.DB_SCHEMA_MODE==='validate');
     invariant(e.NODE_ENV==='production'&&e.DB_SCHEMA_MODE==='validate');
+    for(const source of [actual,e.env||{},e])invariant(!Object.keys(source).some(k=>k.startsWith('DB_')&&k!=='DB_SCHEMA_MODE'));
+    const initial=JSON.parse(fs.readFileSync(keep+'/initial-environment.json','utf8'));
+    for(const key of Object.keys(initial).filter(k=>/^(JWT_|GOOGLE_|WORKZEN_|SUPERADMIN_|DESIGN_|UPLOAD_DIR$|PUBLIC_BASE_URL$|PORT$)/.test(k)))invariant(actual[key]===initial[key]);
     if(action==='after-switch') fs.writeFileSync(keep+'/replacement.json',JSON.stringify({pid:p.pid,restarts:e.restart_time,uptime:e.pm_uptime}),{mode:0o600});
     else {const accepted=JSON.parse(fs.readFileSync(keep+'/replacement.json'));invariant(p.pid===accepted.pid&&e.restart_time===accepted.restarts&&e.pm_uptime===accepted.uptime);}
     fs.writeFileSync(keep+'/pm2-'+action+'.json',JSON.stringify(list),{mode:0o600});
+  } else if(action==='verify-saved') {
+    const live=getList();checkOthers(live);const saved=JSON.parse(fs.readFileSync('/root/.pm2/dump.pm2','utf8'));
+    const key=e=>JSON.stringify([e.name,e.namespace,e.pm_cwd,e.pm_exec_path]);
+    const expected=live.filter(p=>!p.pm2_env.pmx_module).map(p=>({key:key(p.pm2_env),config:configHash(p.pm2_env),status:p.pm2_env.status})).sort((a,b)=>a.key.localeCompare(b.key));
+    const actual=saved.map(e=>({key:key(e),config:configHash(e),status:e.status})).sort((a,b)=>a.key.localeCompare(b.key));
+    invariant(JSON.stringify(expected)===JSON.stringify(actual));
+    const e=saved.filter(e=>e.name==='flowtrium-backend');invariant(e.length===1&&e[0].NODE_ENV==='production'&&e[0].DB_SCHEMA_MODE==='validate');
+    const file=fs.openSync('/root/.pm2/dump.pm2','r');fs.fsyncSync(file);fs.closeSync(file);const dir=fs.openSync('/root/.pm2','r');fs.fsyncSync(dir);fs.closeSync(dir);
+    fs.copyFileSync('/root/.pm2/dump.pm2',keep+'/pm2-saved.accepted.json');fs.chmodSync(keep+'/pm2-saved.accepted.json',0o600);
   } else throw Error('unknown action');
 } catch {console.error('Process/readiness gate failed; inspect private evidence. Raw configuration and driver output are suppressed.');process.exitCode=1;}
 NODE
 BACKEND_ID=$(node "$KEEP/process-tools.cjs" capture "$KEEP" "$RELEASE")
 [[ "$BACKEND_ID" =~ ^[0-9]+$ ]]
+write_state
+
+cat > "$KEEP/exchange.py" <<'PY'
+import ctypes, os, pathlib, sys
+try:
+    operation, live, swap = sys.argv[1:]
+    libc = ctypes.CDLL(None, use_errno=True)
+    exchange = libc.renameat2
+    exchange.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    exchange.restype = ctypes.c_int
+    def perform(left, right):
+        if exchange(-100, os.fsencode(left), -100, os.fsencode(right), 2) != 0:
+            raise OSError(ctypes.get_errno(), 'Atomic directory/link exchange refused')
+        parent = os.open(os.path.dirname(left), os.O_RDONLY | os.O_DIRECTORY)
+        try: os.fsync(parent)
+        finally: os.close(parent)
+    if operation == 'probe':
+        # Same parent/filesystem as the future live switch. Only newly created private paths are changed; retain them as evidence.
+        os.mkdir(live, 0o700)
+        left, right = os.path.join(live, 'directory'), os.path.join(live, 'link')
+        os.mkdir(left, 0o700)
+        pathlib.Path(left, 'marker').write_text('Phase A atomic-exchange probe\n')
+        os.symlink(swap, right)
+        perform(left, right)
+        if not os.path.islink(left) or not os.path.isfile(os.path.join(right, 'marker')): raise RuntimeError('Probe mismatch')
+        perform(left, right)
+    elif operation == 'switch':
+        if os.path.islink(live) or not os.path.isdir(live) or not os.path.islink(swap): raise RuntimeError('Artifact baseline changed')
+        perform(live, swap)
+    else: raise RuntimeError('Unknown exchange action')
+except Exception:
+    print('Atomic exchange unavailable or artifact state differs; no non-atomic fallback is allowed.', file=sys.stderr)
+    sys.exit(1)
+PY
+
+cat > "$KEEP/artifact-manifest.cjs" <<'NODE'
+const fs=require('fs'),path=require('path'),crypto=require('crypto');
+try {
+  const root=process.argv[2], rows=[];
+  const visit=(relative)=>{
+    const absolute=path.join(root,relative),s=fs.lstatSync(absolute);
+    const row={path:relative,mode:s.mode,uid:s.uid,gid:s.gid};
+    if(s.isSymbolicLink())row.link=fs.readlinkSync(absolute);
+    else if(s.isFile())row.sha256=crypto.createHash('sha256').update(fs.readFileSync(absolute)).digest('hex');
+    else if(!s.isDirectory())throw Error('Unsupported artifact entry');
+    rows.push(row);
+    if(s.isDirectory())for(const child of fs.readdirSync(absolute).sort())visit(path.join(relative,child));
+  };
+  visit('');process.stdout.write(JSON.stringify(rows)+'\n');
+} catch {console.error('Could not fingerprint the build artifact.');process.exitCode=1;}
+NODE
 
 cat > "$KEEP/catalog.sql" <<'SQL'
 BEGIN READ ONLY;
@@ -443,6 +607,7 @@ WITH inventory AS (
  UNION ALL SELECT 'default_acl',d.oid::text,jsonb_build_object('owner',pg_get_userbyid(d.defaclrole),'schema',d.defaclnamespace,'kind',d.defaclobjtype::text,'acl',d.defaclacl) FROM pg_default_acl d
  UNION ALL SELECT 'role',rolname,jsonb_build_object('super',rolsuper,'inherit',rolinherit,'create_role',rolcreaterole,'create_db',rolcreatedb,'login',rolcanlogin,'replicate',rolreplication,'bypass_rls',rolbypassrls,'limit',rolconnlimit,'valid_until',rolvaliduntil) FROM pg_roles
  UNION ALL SELECT 'membership',roleid::text||'.'||member::text,jsonb_build_object('grantor',grantor,'admin',admin_option,'inherit',inherit_option,'set',set_option) FROM pg_auth_members
+ UNION ALL SELECT 'role_database_settings',setdatabase::text||'.'||setrole::text,to_jsonb(setconfig) FROM pg_db_role_setting WHERE setdatabase=0 OR setdatabase=(SELECT oid FROM pg_database WHERE datname=current_database())
  UNION ALL SELECT 'redundant_unique',conrelid::regclass::text||'.'||conkey::text,jsonb_build_object('total',COUNT(*),'redundant',COUNT(*)-1,'names',array_agg(conname ORDER BY conname)) FROM pg_constraint WHERE contype='u' AND connamespace='public'::regnamespace GROUP BY conrelid,conkey HAVING COUNT(*)>1
 )
 SELECT jsonb_build_object('kind',kind,'name',name,'value',value)::text FROM inventory ORDER BY kind COLLATE "C",name COLLATE "C",value::text COLLATE "C";
@@ -486,7 +651,7 @@ grep -Eq 'PostgreSQL\) 18\.' "$KEEP/pg-dump-version.txt"
 DB_BYTES=$(sudo -u postgres psql -XAt -h /var/run/postgresql -p 5432 -v ON_ERROR_STOP=1 -d "$DB" -c "SELECT pg_database_size(current_database())")
 DIST_BYTES=$(du -sb "$BE/dist" | cut -f1)
 MODULE_BYTES=$(du -sb "$BE/node_modules" | cut -f1)
-NEEDED=$((DB_BYTES*2 + DIST_BYTES*2 + MODULE_BYTES*2 + 2147483648))
+NEEDED=$((DB_BYTES*2 + DIST_BYTES*3 + MODULE_BYTES*2 + 2147483648))
 for directory in "$KEEP" /root/floatrium/.phase-a-releases; do
   available=$(df -PB1 "$directory" | awk 'NR==2 {print $4}')
   test "$available" -ge "$NEEDED" || die 'Insufficient conservative free-space budget for backup and isolated build'
@@ -499,9 +664,17 @@ health https://api.flowtrium.io/api/auth/me 401
 for page in tasks approvals dashboard projects; do health "https://flowtrium.io/$page" 200; done
 
 PHASE=backups
+write_state
+node "$KEEP/artifact-manifest.cjs" "$BE/dist" > "$KEEP/dist-original.manifest.json"
 tar -C "$BE" -cpf "$KEEP/dist-before.tar" dist
 tar -tf "$KEEP/dist-before.tar" > "$KEEP/dist-before.contents"
 test -s "$KEEP/dist-before.contents"
+install -d -m 700 "$KEEP/dist-verify"
+tar -C "$KEEP/dist-verify" -xpf "$KEEP/dist-before.tar"
+node "$KEEP/artifact-manifest.cjs" "$KEEP/dist-verify/dist" > "$KEEP/dist-extracted.manifest.json"
+node "$KEEP/artifact-manifest.cjs" "$BE/dist" > "$KEEP/dist-live-after-backup.manifest.json"
+cmp -s "$KEEP/dist-original.manifest.json" "$KEEP/dist-extracted.manifest.json"
+cmp -s "$KEEP/dist-original.manifest.json" "$KEEP/dist-live-after-backup.manifest.json"
 sudo -u postgres pg_dump --format=custom -h /var/run/postgresql -p 5432 -d "$DB" > "$KEEP/database-before.dump"
 test -s "$KEEP/database-before.dump"
 sudo -u postgres pg_restore --list < "$KEEP/database-before.dump" > "$KEEP/database-before.toc"
@@ -509,19 +682,25 @@ test -s "$KEEP/database-before.toc"
 # Decode every archive section to /dev/null WITHOUT --dbname: no restore connection and no SQL execution.
 sudo -u postgres pg_restore --file=/dev/null < "$KEEP/database-before.dump" 2> "$KEEP/archive-integrity.log"
 snapshot before
-(cd "$KEEP"; sha256sum backend.env dist-before.tar database-before.dump pm2-before.json schema-before.raw.sql schema-before.sql inventory-before.jsonl > BACKUP_SHA256SUMS; sha256sum --check BACKUP_SHA256SUMS > backup-checksums.log)
+(cd "$KEEP"
+  files=(backend.env dist-before.tar dist-original.manifest.json database-before.dump database-before.toc pm2-before.json initial-environment.json planned-environment.json cli-environment.json process-tools.cjs check-added-paths.cjs target-added-paths.bin exchange.py artifact-manifest.cjs catalog.sql schema-before.raw.sql schema-before.sql inventory-before.jsonl)
+  if [ -f pm2-dump-before.json ]; then files+=(pm2-dump-before.json); fi
+  sha256sum "${files[@]}" > BACKUP_SHA256SUMS
+  sha256sum --check BACKUP_SHA256SUMS > backup-checksums.log
+)
 
 PHASE=isolated-build
 git_safe -C "$BE" worktree add --detach "$RELEASE" "$TARGET" > "$KEEP/worktree-add.log" 2>&1
 check_checkout "$RELEASE" "$TARGET"
-if git_safe -C "$RELEASE" symbolic-ref --quiet HEAD >/dev/null; then die 'Build checkout is not detached'; fi
+verify_detached "$RELEASE"
 (
   cd "$RELEASE"
   NODE_ENV=production npm ci --include=dev --no-audit --no-fund > "$KEEP/npm-ci.log" 2>&1
   NODE_ENV=production NODE_OPTIONS=--max-old-space-size=2048 npm run build > "$KEEP/build.log" 2>&1
 )
 check_checkout "$RELEASE" "$TARGET"
-test -f "$RELEASE/dist/app.js" && test -f "$RELEASE/dist/scripts/check-schema.js"
+test -f "$RELEASE/dist/app.js"
+test -f "$RELEASE/dist/scripts/check-schema.js"
 (cd "$RELEASE"; sha256sum package.json package-lock.json dist/app.js dist/config/schema-startup.js dist/scripts/check-schema.js > "$KEEP/release-build.sha256")
 # Keep cwd, .env, upload locations and the PM2 entry path stable. Node follows dist's real path for dependency resolution.
 node "$KEEP/process-tools.cjs" before-switch "$KEEP" "$RELEASE"
@@ -533,16 +712,35 @@ compare_schema before ready
 check_checkout "$BE" "$BASE"
 check_checkout "$FE" "$FRONT"
 node "$KEEP/process-tools.cjs" before-switch "$KEEP" "$RELEASE"
+python3 "$KEEP/exchange.py" probe "$BE/.phase-a-exchange-probe-$STAMP" "$RELEASE/dist"
+ln -s -- "$RELEASE/dist" "$DIST_SWAP"
+test "$(readlink -f "$DIST_SWAP")" = "$RELEASE/dist"
+node "$KEEP/check-added-paths.cjs" "$BE" "$KEEP/target-added-paths.bin"
+node "$KEEP/artifact-manifest.cjs" "$BE/dist" > "$KEEP/dist-live-at-stop.manifest.json"
+cmp -s "$KEEP/dist-original.manifest.json" "$KEEP/dist-live-at-stop.manifest.json"
+sha256sum --check "$KEEP/live-env.sha256" > "$KEEP/env-unchanged-at-stop.log"
 
 PHASE=controlled-cutover
 CUTOVER=1
-pm2 stop "$BACKEND_ID" > "$KEEP/stop.log" 2>&1
+write_state
+node "$KEEP/process-tools.cjs" stop "$KEEP" "$RELEASE"
+node "$KEEP/process-tools.cjs" after-stop "$KEEP" "$RELEASE"
+PHASE=backend-stopped
+write_state
 git_safe -C "$BE" switch --detach "$TARGET" > "$KEEP/checkout.log" 2>&1
 check_checkout "$BE" "$TARGET"
-if git_safe -C "$BE" symbolic-ref --quiet HEAD >/dev/null; then die 'Deployment checkout is not detached'; fi
-mv -- "$BE/dist" "$KEEP/live-dist-before"
-ln -s -- "$RELEASE/dist" "$BE/dist"
+verify_detached "$BE"
+PHASE=artifact-exchange
+write_state
+python3 "$KEEP/exchange.py" switch "$BE/dist" "$DIST_SWAP"
+PHASE=artifact-exchanged
+write_state
 test "$(readlink -f "$BE/dist")" = "$RELEASE/dist"
+test -d "$DIST_SWAP"
+test ! -L "$DIST_SWAP"
+sha256sum --check "$KEEP/live-env.sha256" > "$KEEP/env-unchanged-at-start.log"
+PHASE=replacement-start
+write_state
 node "$KEEP/process-tools.cjs" restart "$KEEP" "$RELEASE"
 health http://127.0.0.1:4000/api/auth/me 401
 health https://api.flowtrium.io/api/auth/me 401
@@ -559,13 +757,19 @@ sha256sum --check "$KEEP/live-env.sha256" > "$KEEP/env-unchanged-after.log"
 check_checkout "$BE" "$TARGET"
 check_checkout "$FE" "$FRONT"
 PHASE=persist-and-receipt
+PERSISTENCE=attempted
+write_state
 # Saves the same unchanged other-process descriptors too; it does not restart any other process.
-pm2 save > "$KEEP/pm2-save.log" 2>&1
+timeout 15s pm2 save > "$KEEP/pm2-save.log" 2>&1
+node "$KEEP/process-tools.cjs" verify-saved "$KEEP" "$RELEASE"
+PERSISTENCE=saved
+write_state
 node "$KEEP/process-tools.cjs" settled "$KEEP" "$RELEASE"
-printf 'target=%s\nvalidated_runtime=%s\naccepted_full_ci=%s\nrelease=%s\nbackup=%s\nbackend_id=%s\n' "$TARGET" "$VALIDATED" "$RELEASE_CI_RUN" "$RELEASE" "$KEEP" "$BACKEND_ID" > "$KEEP/receipt.txt"
+printf 'target=%s\nvalidated_runtime=%s\naccepted_full_ci=%s\nrelease=%s\nbackup=%s\nbackend_id=%s\noriginal_dist=%s\n' "$TARGET" "$VALIDATED" "$RELEASE_CI_RUN" "$RELEASE" "$KEEP" "$BACKEND_ID" "$DIST_SWAP" > "$KEEP/receipt.txt"
 (cd "$KEEP"; sha256sum --check BACKUP_SHA256SUMS > backup-checksums-final.log)
 PHASE=complete
 CUTOVER=0
+write_state
 printf 'Phase A accepted locally: target %s; backend online; schemas identical. Evidence: %s\n' "$TARGET" "$KEEP"
 printf 'No frontend restart, migration, role change, reconciliation, database restore or old-backend restart was performed.\n'
 )
@@ -575,11 +779,11 @@ printf 'No frontend restart, migration, role change, reconciliation, database re
 
 Compare full schema dumps retaining owners, privileges, defaults, comments and SQL order, plus a separately sorted catalog inventory. Keep raw dumps too. Normalize only random psql restrict/unrestrict tokens and pg_dump version-header comments; do not sort or broadly filter SQL. The catalog retains function definitions independently, so normalization does not conceal a changed function body.
 
-The inventory records table/relation identity and ownership, columns/types/defaults/nullability/identity/generated/collation/ACL, constraint identity/definition/validation, index identity/definition/state, internal and user triggers, event triggers, function owner/definition/ACL, schemas, database owner/ACL, default ACLs, role attributes, memberships, and repeated unique keys/counts. It excludes statistics and ordinary row data that naturally change while the application runs. Constraint/index OIDs detect silent replacement even when definitions look identical.
+The inventory records table/relation identity and ownership, columns/types/defaults/nullability/identity/generated/collation/ACL, constraint identity/definition/validation, index identity/definition/state, internal and user triggers, event triggers, function owner/definition/ACL, schemas, database owner/ACL, default ACLs, role attributes, memberships, role/database settings, and repeated unique keys/counts. It excludes statistics and ordinary row data that naturally change while the application runs. Constraint/index OIDs detect silent replacement even when definitions look identical. Raw dump and inventory comparisons stop on errors; no failed Git/status query is treated as an empty clean result.
 
 Comparisons run before build versus immediately before switch, and again after startup and settling. Any added/removed/modified schema object, unexpected ACL/owner change, or additional redundant unique stops the operation. Differences remain private. No existing redundant constraint is cleaned up. Unrelated schema/role administration must be coordinated out of this window; a concurrent change is a review stop, not something to filter away.
 
-PM2 verification requires the same backend id, a new stable PID, online status, production/validate in the actual replacement environment, original cwd/entry, the verified dist link, unchanged frontend commit, and unchanged other-process PID/restart/uptime/configuration descriptors. `pm2 save` persists the accepted state only after acceptance; it does not restart other apps. PM2 supports targeting one application independently, as described in [its application configuration documentation](https://pm2.keymetrics.io/docs/usage/application-declaration/).
+PM2 verification requires the same backend id, a new stable PID, online status, production/validate in the actual replacement environment, original cwd/entry, the verified dist link, unchanged frontend commit, and unchanged other-process PID/restart/uptime/configuration descriptors. `pm2 save` is attempted only after acceptance and does not restart other apps. Its exit code alone is insufficient: the actual saved JSON is read back, compared with the intended live application configurations, checked for production/validate, fsynced and copied privately. Failure leaves persistence uncertain and triggers the recovery hold. PM2 supports targeting one application independently, as described in [its application configuration documentation](https://pm2.keymetrics.io/docs/usage/application-declaration/).
 
 ## Recovery procedure
 
@@ -593,7 +797,11 @@ The failure handler logs only phase/line/status and the private evidence directo
 | Unexpected schema difference before switch | Deployment stops and leaves the original process untouched. Retain raw/normalized dumps, inventories and differences. Identify the external DDL or old-process restart from evidence. No cleanup or schema reversal is automatic. |
 | Unexpected schema difference after switch | Replacement is stopped; retain all evidence. Request a reviewed forward correction. Do not restore the pre-release database: ordinary writes may have occurred after its backup. A database restore is a separate destructive recovery decision requiring authorization. |
 
-For any post-stop failure, first record the evidence directory, release directory, original source SHA, dist-link target, PM2 id/status and backup checksums from the receipt/state logs. A failed attempt cannot be blindly rerun: the baseline/regular-dist gates deliberately refuse a partially switched state. A reviewed forward recovery must reverify the intended candidate, environment and schema before starting anything. The original process should never be mistaken for a schema-safe rollback build.
+Durable `state.json` and append-only `state.jsonl` are written before and after the stop, artifact exchange, replacement start and persistence boundaries. They record the exact target, phase, PM2 id, release, original-directory/swap path and persistence status before the final receipt exists. An atomic exchange followed by a journal/fsync failure can leave the journal at `artifact-exchange`: inspect both named paths before deciding what happened; never infer the physical state solely from the last message. The exchange is never reversed automatically.
+
+For any post-stop failure, first record those files, the original source SHA, both artifact paths, PM2 id/status and backup checksums. A failed attempt cannot be blindly rerun: the baseline/regular-dist gates deliberately refuse a partially switched state. If failure occurred during or after `pm2 save`, the saved PM2 state is uncertain even after the replacement is stopped in memory: do not reboot, resurrect or restore the old saved dump before explicit recovery review, because that could start the synchronizing baseline or the unaccepted replacement. Identity-checked quarantine never acts on a reused id with another name/path/namespace, and a changed unrelated process does not prevent quarantining the backend. A reviewed forward recovery must reverify the intended candidate, environment and schema before starting anything.
+
+The operator must coordinate concurrent root/PM2/configuration changes out of this window. The script detects changes at its checkpoints; it cannot atomically exclude another privileged administrator. It checks untracked/ignored target-path collisions and source artifact/environment drift before stopping, preserves every existing path, and has no force checkout, hard reset or cleanup. A PM2 daemon failure or mismatched process identity stops automation and requires manual review.
 
 If an explicit authorization later chooses the old backend, review a new downtime plan that preserves/quarantines the candidate link and build, selects the recorded baseline, restores only the recorded original artifacts/configuration, and captures schema inventories before and after that restart. **The old backend calls unsafe Sequelize synchronization and may create redundant constraints or alter schema on restart.** This procedure supplies no destructive restore command and performs no automatic old-backend restart.
 
@@ -606,3 +814,13 @@ If an explicit authorization later chooses the old backend, review a new downtim
 - Candidate schema/readiness success before cutover and zero schema differences after it. Real external-provider smoke checks remain the existing operational acceptance responsibility.
 
 Phase B restricted-role cutover and all canonical structural/business/reconciliation work remain separately unauthorized. No Reports or Employee Performance Engine work is included.
+
+## Candidate verification and preparation corrections
+
+The requested original candidate `4caa3924863fd03d5d72a6b6364c4dd5e9792ff7` has tree `5205edcea9d228467002224cc32dc37da7dc322c` and parent `41f0d7462e10d6cd3ce4ed65ea3064b0121b562e`. Its accepted application ancestor `94c0f1c3cf5e2744bd29be865468d1c62333b04e` has tree `87452b4f7b49af6d8c493a8dcb63795448711fe1`; the production baseline is its ancestor. Original differences are exactly the two workflow files and two documentation files listed above. Full src, package/lockfile and migrations tree comparisons are empty, including all regression tests under src. The original immutable candidate remains available; preparation corrections are a later local documentation commit whose exact SHA/tree are recorded in the workspace checkpoint and review result.
+
+Confirmed defects corrected only in the proposed preparation blocks: failing early commands in shell AND lists could bypass errexit; a failed git status inside an empty-output test and a failed process-substitution producer could appear successful; detached checks conflated the expected status 1 with fatal errors; dist replacement had a two-command gap; PM2 mutations lacked sufficient identity/stop/configuration checks and replayed the entire exported process environment; backups were not compared with extracted artifact contents and did not checksum the optional saved PM2 state; recovery records existed only at successful completion. These are now explicit checked gates, a probed atomic exchange, bounded identity-checked PM2 actions with minimal CLI environment, verified backup contents and durable recovery checkpoints. Environment tracing is disabled and cached PM2 DB overrides are checked alongside running-process settings.
+
+Both workflow changes were reviewed without executing CI. The focused release trigger retains typecheck/build and all six suites on PostgreSQL 16.16/18.6, with fail-fast disabled and missing/failed/skipped results rejected. Earlier failed build/test steps remain failed even when the always-run report executes. The normal current-branch Google job has continue-on-error false and requires a valid successful JSON result with exactly 237 passing tests, no failures/skips and all three suites passing. Its historical-base comparison alone stays informational. Auxiliary result-publication fallbacks do not reset the mandatory test/report outcomes. No workflow correction or validated application change was required in this review.
+
+The corrected preparation blocks have static review only; no local npm build/test/lint/typecheck, shell execution, filesystem probe, new CI run or production command was performed during review. Promotion approval and final-SHA full CI remain separate from deployment approval and actual VPS readiness evidence.
