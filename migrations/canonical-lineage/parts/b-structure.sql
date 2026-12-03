@@ -10,8 +10,9 @@
 --   * triggers on those tables name no columns (no UPDATE OF, no WHEN): PostgreSQL refuses to retype such a column;
 --   * the two rules on tasks are constraint triggers, not composite foreign keys, which every start would drop;
 --   * lineage_guard_schema makes the database refuse to lose any object of this migration.
--- Consequence: a backend whose models lack the six new columns keeps RUNNING on this schema but cannot START on it. Apply this
--- part only with that backend stopped, and start one whose Task and TaskIntegration models declare them.
+-- Consequence: a backend that still synchronises the schema at startup keeps RUNNING here but cannot START here. First deploy the
+-- backend that validates the schema instead (src/config/schema-startup.ts), and move it to a restricted role (migrations/database-role).
+-- That backend needs no knowledge of the new columns, and it refuses to start here with an administrator's login.
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -129,6 +130,10 @@ ALTER TABLE task_integrations
     REFERENCES task_deliverable_versions (id, "deliverableId", "organizationId") NOT VALID;
 
 -- ------------------------------------------------------------------ operators and approvals
+-- The reasons why a role must not be the application's role: used by the activation below and by the backend at startup.
+\set role_problems public.lineage_application_role_problems
+\ir ../../database-role/role-problems.sql
+
 -- Binds a personal database login to the application user it belongs to. Only the administrator writes it.
 CREATE TABLE lineage_operators (
   "loginRole"    TEXT PRIMARY KEY,
@@ -367,6 +372,30 @@ BEGIN
   VALUES (p_ref, p_scope, p_fingerprint, session_user, who, now(), now() + p_valid_for);
 END $$;
 
+-- The activation is refused unless the approval boundary is real: the application writes through restricted roles only, and nobody
+-- but them and registered operators is connected. A backend that still connects as postgres is caught by the second rule.
+CREATE FUNCTION lineage_require_application_boundary() RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE apps name[]; found_here text;
+BEGIN
+  SELECT array_agg(r.rolname ORDER BY r.rolname) INTO apps FROM pg_roles r
+   WHERE r.rolcanlogin AND NOT r.rolsuper AND has_table_privilege(r.oid, 'public.tasks', 'INSERT');
+  IF apps IS NULL THEN RAISE EXCEPTION 'activation refused: no restricted application role exists'; END IF;
+  SELECT string_agg(p, '; ') INTO found_here FROM unnest(apps) a CROSS JOIN LATERAL lineage_application_role_problems(a) p;
+  IF found_here IS NOT NULL THEN RAISE EXCEPTION 'activation refused: %', found_here; END IF;
+  FOR attempt IN 1..10 LOOP -- a session that is just ending may still be listed
+    PERFORM pg_stat_clear_snapshot();
+    SELECT string_agg(DISTINCT s.usename::text, ', ') INTO found_here FROM pg_stat_activity s
+     WHERE s.datname = current_database() AND s.pid <> pg_backend_pid() AND s.usename IS NOT NULL AND s.usename <> ALL (apps)
+       AND NOT EXISTS (SELECT 1 FROM lineage_operators o WHERE o."loginRole" = s.usename::text AND o."revokedAt" IS NULL);
+    EXIT WHEN found_here IS NULL;
+    PERFORM pg_sleep(0.2);
+  END LOOP;
+  IF found_here IS NOT NULL THEN
+    RAISE EXCEPTION 'activation refused: sessions of % are connected; the application may still use an administrator login', found_here;
+  END IF;
+END $$;
+
 -- The only way to use an approval: once, inside the caller's transaction. If that rolls back, so does the use.
 -- Returns the application user who executes the work.
 CREATE FUNCTION consume_lineage_approval(p_ref text, p_scope text, p_fingerprint text, p_for text)
@@ -381,6 +410,7 @@ BEGIN
   IF a.fingerprint::text IS DISTINCT FROM p_fingerprint THEN
     RAISE EXCEPTION 'approval refused: reviewed fingerprint does not match';
   END IF;
+  IF p_scope = 'CANONICAL_LINEAGE_RECONCILIATION_V1' THEN PERFORM lineage_require_application_boundary(); END IF;
   UPDATE lineage_reconciliation_approvals
      SET "consumedByLogin" = session_user, "consumedAt" = now(), "consumedFor" = p_for WHERE "approvalRef" = p_ref;
   RETURN who;
@@ -593,7 +623,9 @@ REVOKE ALL ON lineage_operators, lineage_reconciliation_approvals, task_integrat
 REVOKE ALL ON FUNCTION lineage_require_operator(text), issue_lineage_approval(text, text, text, interval),
   consume_lineage_approval(text, text, text, text), supersede_design_decision(uuid, uuid, text, text, integer, timestamptz),
   lineage_manifest_fingerprint(uuid[], uuid[], uuid[], uuid[]), lineage_reference_counts(uuid[]), lineage_freeze_writes(),
-  lineage_enforce_integration_keys(), lineage_purge_organization(uuid, text) FROM PUBLIC;
+  lineage_enforce_integration_keys(), lineage_purge_organization(uuid, text), lineage_require_application_boundary(),
+  lineage_check_task_scope(), lineage_check_legacy_copy(), lineage_check_decision(), lineage_check_round(), lineage_protect_history()
+  FROM PUBLIC;
 
 -- ------------------------------------------------------------------ schema guard
 -- Refuses, for every role, any statement that would drop a column, constraint, trigger or table of this migration. The statement
@@ -618,7 +650,7 @@ BEGIN
           OR part LIKE 'task\_assignment\_events\_%' OR part LIKE 'lineage\_%'))
        OR (o.object_type = 'trigger' AND part LIKE 'lineage\_%') THEN
       RAISE EXCEPTION 'schema guard: refused to drop % %; this backend is older than the database schema', o.object_type, o.object_identity
-        USING HINT = 'Start a backend whose models declare the canonical-lineage columns. See migrations/canonical-lineage/parts/b-structure.sql.';
+        USING HINT = 'Start the backend with DB_SCHEMA_MODE=validate. See migrations/canonical-lineage/parts/b-structure.sql.';
     END IF;
   END LOOP;
 END $$;

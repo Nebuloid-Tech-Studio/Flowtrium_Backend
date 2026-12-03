@@ -30,7 +30,8 @@ DROP FUNCTION lineage_purge_organization(uuid, text), lineage_enforce_integratio
   supersede_design_decision(uuid, uuid, text, text, integer, timestamptz), consume_lineage_approval(text, text, text, text),
   issue_lineage_approval(text, text, text, interval), lineage_require_operator(text), lineage_check_legacy_copy(),
   lineage_check_task_scope(), lineage_guard_schema(),
-  lineage_check_round(), lineage_check_decision(), lineage_protect_history(), lineage_session_is_member(text);
+  lineage_check_round(), lineage_check_decision(), lineage_protect_history(), lineage_session_is_member(text),
+  lineage_require_application_boundary(), lineage_application_role_problems(name);
 ALTER TABLE task_integrations
   DROP CONSTRAINT task_integrations_source_version_fk, DROP CONSTRAINT task_integrations_canonical_design_fk;
 -- Only indexes that this migration created (they carry its comment). An equivalent index that was already there is kept.

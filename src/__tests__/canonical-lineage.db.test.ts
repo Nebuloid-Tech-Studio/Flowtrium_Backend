@@ -1,6 +1,5 @@
 import 'reflect-metadata';
 import crypto from 'crypto';
-import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -11,10 +10,13 @@ import {
   MIGRATION_DIR,
   PsqlResult,
   applyStructure,
+  createApplicationRole,
+  grantApplicationRole,
   mustRun,
   psql,
   psqlAsync,
   runFile,
+  schemaDump,
   sql,
 } from './helpers/canonical-lineage';
 
@@ -144,14 +146,38 @@ async function withBackend<T>(db: string, work: () => Promise<T>): Promise<T> {
   }
 }
 
-/** What app.ts does to the schema at every start: a plain sync(), as the application's ordinary role. */
+/**
+ * The backend deployed before schema validation synchronises at startup, which needs ownership of its tables. The application's
+ * role therefore owns them for this one step only, and is the restricted role again afterwards.
+ */
+async function asTableOwner<T>(db: string, work: () => Promise<T>): Promise<T> {
+  const give = (to: string, which: string) =>
+    sql(
+      db,
+      `DO $$ DECLARE t record; BEGIN
+         FOR t IN SELECT c.relname FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND ${which} LOOP
+           EXECUTE format('ALTER TABLE public.%I OWNER TO ${to}', t.relname);
+         END LOOP; END $$`,
+    );
+  sql(db, `GRANT CREATE ON SCHEMA public TO ${APP.user}`);
+  give(APP.user, `has_table_privilege('${APP.user}', c.oid, 'SELECT')`);
+  try {
+    return await withBackend(db, work);
+  } finally {
+    give(ADMIN.user, `c.relowner = '${APP.user}'::regrole`);
+    sql(db, `REVOKE CREATE ON SCHEMA public FROM ${APP.user}`);
+    grantApplicationRole(db, APP);
+  }
+}
+
+/** What app.ts of that backend does to the schema at every start: a plain sync(). */
 const startBackend = (db: string, prepare?: () => Promise<void>): Promise<string> =>
-  withBackend(db, async () => {
+  asTableOwner(db, async () => {
     await prepare?.();
     return outcome(async () => (await import('../config/database')).default.sync());
   });
 
-/** The compatibility prerequisite: the same backend, whose models also declare the six new columns. */
+/** The same backend, whose models also declare the six new columns. A fixture, not the release that validates the schema. */
 async function declareNewColumns(): Promise<void> {
   const { DataType } = await import('sequelize-typescript');
   const { Task } = await import('../models/task.model');
@@ -430,22 +456,15 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
       UPLOAD_DIR: uploads,
     });
     mustRun('postgres', '00-roles.sql');
-    for (const who of [OPERATOR, PURGER, UNREGISTERED, APP]) {
+    for (const who of [OPERATOR, PURGER, UNREGISTERED]) {
       sql('postgres', `CREATE ROLE ${who.user} LOGIN PASSWORD '${who.password}'`);
     }
     sql('postgres', `GRANT lineage_migration_operator TO ${OPERATOR.user}, ${UNREGISTERED.user}; GRANT lineage_purge_operator TO ${PURGER.user}`);
 
     sql('postgres', `CREATE DATABASE "${BASE}"`);
     await buildFixture();
-    // The backend's role owns the tables it created, and is neither a superuser nor an operator.
-    sql(
-      BASE,
-      `GRANT USAGE, CREATE ON SCHEMA public TO ${APP.user};
-       DO $$ DECLARE t record; BEGIN
-         FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
-           EXECUTE format('ALTER TABLE public.%I OWNER TO ${APP.user}', t.tablename);
-         END LOOP; END $$`,
-    );
+    // The administrator owns everything; the backend's role has the reviewed grants and nothing else.
+    createApplicationRole(BASE, APP);
     sql('postgres', `CREATE DATABASE "${MIGRATED}" TEMPLATE "${BASE}"`);
     applyStructure(MIGRATED);
     sql(
@@ -822,6 +841,84 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
     });
   });
 
+  // --------------------------------------------------------------------------------------------- activation and the role boundary
+  describe('activation needs a real role boundary', () => {
+    /** The approval is valid, so only the boundary can refuse; and it is not spent by the refusal. */
+    function refusedActivation(db: string, reason: RegExp): void {
+      const print = approved(db);
+      const before = contentHash(db);
+      expectRefused(reconcile(db, 'ci-1', print), reason);
+      expect(contentHash(db)).toBe(before);
+      expect(count(db, 'lineage_reconciliation_approvals WHERE "consumedAt" IS NOT NULL')).toBe(0);
+    }
+
+    it.each<[string, string, RegExp]>([
+      ['no restricted application role can write', `REVOKE ALL ON tasks FROM ${APP.user}`, /activation refused: no restricted application role/],
+      ['the application owns a table', `ALTER TABLE task_comments OWNER TO ${APP.user}`, /activation refused: .* owns table .*task_comments/],
+      ['the application can truncate', `GRANT TRUNCATE ON notifications TO ${APP.user}`, /may truncate, reference or add triggers to notifications/],
+      ['the application can create objects', `GRANT CREATE ON SCHEMA public TO ${APP.user}`, /may create objects in schema public/],
+      ['everyone can create objects', 'GRANT CREATE ON SCHEMA public TO PUBLIC', /may create objects in schema public/],
+      ['the application can write approvals', `GRANT UPDATE ("consumedAt") ON lineage_reconciliation_approvals TO ${APP.user}`,
+        /can write or erase lineage_reconciliation_approvals/],
+      ['the application can issue approvals', `GRANT EXECUTE ON FUNCTION issue_lineage_approval(text, text, text, interval) TO ${APP.user}`,
+        /privileged functions issue_lineage_approval/],
+      ['the application can pass on its rights', `GRANT SELECT ON tasks TO ${APP.user} WITH GRANT OPTION`, /may pass on its rights on tasks/],
+    ])('is refused when %s', (_name, change, reason) => {
+      const db = copyOf(MIGRATED);
+      sql(db, change);
+      refusedActivation(db, reason);
+    });
+
+    it.each<[string, string, string, RegExp]>([
+      ['may create databases', `ALTER ROLE ${APP.user} CREATEDB`, `ALTER ROLE ${APP.user} NOCREATEDB`, /may create databases/],
+      ['may create roles', `ALTER ROLE ${APP.user} CREATEROLE`, `ALTER ROLE ${APP.user} NOCREATEROLE`, /may create roles/],
+      ['is an operator', `GRANT lineage_migration_operator TO ${APP.user}`, `REVOKE lineage_migration_operator FROM ${APP.user}`,
+        /is a member of lineage_migration_operator/],
+      ['is a superuser', `ALTER ROLE ${APP.user} SUPERUSER`, `ALTER ROLE ${APP.user} NOSUPERUSER`, /no restricted application role/],
+    ])('is refused when the application role %s', (_name, change, undo, reason) => {
+      const db = copyOf(MIGRATED);
+      sql('postgres', change);
+      try {
+        refusedActivation(db, reason);
+      } finally {
+        sql('postgres', undo);
+      }
+    });
+
+    it('is refused while a superuser is connected, as a backend with DB_USER=postgres would be, and works after that', async () => {
+      const db = copyOf(MIGRATED);
+      const print = approved(db);
+      const application = psqlAsync(db, ['-c', 'SELECT pg_sleep(8)'], ADMIN);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expectRefused(reconcile(db, 'ci-1', print), new RegExp(`activation refused: sessions of ${ADMIN.user} are connected`));
+      expect(await application).toMatchObject({ ok: true });
+      expect(reconcile(db, 'ci-1', print)).toMatchObject({ ok: true });
+    });
+
+    it('is not disturbed by the connections of the restricted application', async () => {
+      const db = copyOf(MIGRATED);
+      const print = approved(db);
+      const application = psqlAsync(db, ['-c', 'SELECT pg_sleep(4)'], APP);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expect(reconcile(db, 'ci-1', print)).toMatchObject({ ok: true });
+      await application;
+    });
+
+    it.each<[string, string]>([
+      ['change another field of a task', `UPDATE tasks SET title = 'x'`],
+      ['delete a task', 'DELETE FROM tasks'],
+      ['change a design', `UPDATE task_deliverables SET name = 'x'`],
+      ['rewrite a version', `UPDATE task_deliverable_versions SET "uploadedBy" = 2`],
+      ['read accounts', 'SELECT * FROM users'],
+      ['purge a tenant', `SELECT lineage_purge_organization('${ORG}', 'x')`],
+      ['alter a table', 'ALTER TABLE tasks DISABLE TRIGGER ALL'],
+      ['remove the schema guard', 'DROP EVENT TRIGGER lineage_guard_schema'],
+      ['become the administrator', `SET ROLE ${ADMIN.user}`],
+    ])('leaves the migration operator unable to %s', (_name, statement) => {
+      refused(MIGRATED, statement, /42501/, OPERATOR);
+    });
+  });
+
   // ---------------------------------------------------------------------------------------------------------- reconciliation
   describe('reconciliation', () => {
     it('moves the whole lineage to its canonical state and preserves everything else', () => {
@@ -1068,7 +1165,7 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
       const db = copyOf(MIGRATED);
       const [content, lineage] = [contentHash(db), lineageObjects(db)];
       for (let attempt = 0; attempt < 2; attempt++) {
-        expect(await withBackend(db, async () => {
+        expect(await asTableOwner(db, async () => {
           const sequelize = (await import('../config/database')).default;
           return sequelize.sync().then(() => 'started', (error: Error) => error.message);
         })).toMatch(/schema guard: refused to drop table (column|constraint) .*older than the database schema/);
@@ -1124,7 +1221,8 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
       refused(db, 'DELETE FROM design_review_decisions', /history is kept/);
       refused(db, `DELETE FROM tasks WHERE id = '${PARENT}'`, /23503/, APP);
       refused(db, `SELECT issue_lineage_approval('x-1', '${RECONCILE}', '${'a'.repeat(32)}', interval '1 hour')`, /42501/, APP);
-      refused(db, `UPDATE task_integrations SET "canonicalDeliverableId" = NULL WHERE "referenceKind" = 'CANONICAL'`, /23514/, APP);
+      refused(db, `UPDATE task_integrations SET "canonicalDeliverableId" = NULL WHERE "referenceKind" = 'CANONICAL'`, /23514/);
+      refused(db, `UPDATE task_integrations SET "canonicalDeliverableId" = NULL WHERE "referenceKind" = 'CANONICAL'`, /42501/, APP);
     });
 
     it('after activation, a backend that lacks the columns still cannot start or lose anything', async () => {
@@ -1216,7 +1314,7 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
     ])('after activation, no cascade from deleting %s reaches the history', (_name, statement) => {
       const db = reconciled();
       const before = contentHash(db);
-      refused(db, statement, /23503/, APP);
+      refused(db, statement, /23503/); // even for the administrator
       expect(contentHash(db)).toBe(before);
     });
   });
@@ -1256,20 +1354,10 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
 
   // ---------------------------------------------------------------------------------------------------------------- rollback
   describe('structural rollback', () => {
-    const schemaOf = (db: string): string => {
-      const dump = spawnSync('pg_dump', ['--schema-only', '--no-owner', '-d', db], {
-        env: { ...process.env, PGHOST: process.env.DB_HOST || 'localhost', PGPORT: process.env.DB_PORT || '5432', PGUSER: ADMIN.user, PGPASSWORD: ADMIN.password },
-        encoding: 'utf8',
-        maxBuffer: 64 * 1024 * 1024,
-      });
-      if (dump.status !== 0) throw new Error(dump.stderr);
-      return dump.stdout.split('\n').filter((line) => !/^\\(un)?restrict /.test(line)).join('\n');
-    };
-
     it('restores the exact previous schema and content while the migration is unused', () => {
       const db = copyOf(MIGRATED);
       mustRun(db, '03-rollback-structure.sql');
-      expect(schemaOf(db)).toBe(schemaOf(BASE));
+      expect(schemaDump(db)).toBe(schemaDump(BASE));
       expect(contentHash(db)).toBe(contentHash(BASE));
       applyStructure(db); // and it can be applied again
     });
@@ -1277,10 +1365,10 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
     it('keeps an equivalent index that existed before the migration', () => {
       const db = copyOf(BASE);
       sql(db, 'CREATE UNIQUE INDEX already_there ON tasks ("organizationId", id)');
-      const before = schemaOf(db);
+      const before = schemaDump(db);
       applyStructure(db);
       mustRun(db, '03-rollback-structure.sql');
-      expect(schemaOf(db)).toBe(before);
+      expect(schemaDump(db)).toBe(before);
     });
 
     it.each<[string, () => string]>([
@@ -1303,9 +1391,9 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
       }],
     ])('refuses, and removes nothing, once %s', (_name, prepare) => {
       const db = prepare();
-      const before = [contentHash(db), schemaOf(db)];
+      const before = [contentHash(db), schemaDump(db)];
       expectRefused(runFile(db, '03-rollback-structure.sql'), /rollback refused/);
-      expect([contentHash(db), schemaOf(db)]).toEqual(before);
+      expect([contentHash(db), schemaDump(db)]).toEqual(before);
     });
   });
 });

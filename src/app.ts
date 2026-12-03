@@ -7,6 +7,7 @@ import express from 'express';
 import path from 'path';
 import cors from 'cors';
 import sequelize from './config/database';
+import { prepareSchema } from './config/schema-startup';
 import routes from './routes';
 import { getStaticMountDirectory, LocalStorageProvider } from './services/storage.service';
 import { sendError } from './utils/response';
@@ -58,7 +59,7 @@ async function start(): Promise<void> {
     await sequelize.authenticate();
     console.log('Database connected');
 
-    await sequelize.sync();
+    await prepareSchema(sequelize);
     const { bootstrapData } = await import('./bootstrap');
     await bootstrapData();
     const { syncSuperAdmin } = await import('./bootstrap');
@@ -78,8 +79,6 @@ async function start(): Promise<void> {
     startDesignRetentionJob();
     const { startWorkzenLiveScreensJob } = await import('./jobs/workzen-live-screens.job');
     startWorkzenLiveScreensJob();
-
-    console.log('Models synchronized');
 
     app.listen(PORT, () => {
       console.log(`Server running on http://localhost:${PORT}`);

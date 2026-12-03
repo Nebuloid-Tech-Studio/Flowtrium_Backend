@@ -50,6 +50,15 @@ Flowtrium Backend — The core backend infrastructure powering workforce managem
   npm run start
   ```
 
+## Database schema at startup
+
+`DB_SCHEMA_MODE` decides what the backend does with the schema when it starts. Without it, `NODE_ENV=production` means `validate` and anything else means `sync`.
+
+- `sync`: Sequelize creates the schema from the models. For development and tests only: it also drops columns the models do not declare.
+- `validate`: read-only. The backend starts only if everything its models use exists. Use this in production, where schema changes are reviewed SQL in `migrations/`.
+
+`node dist/scripts/check-schema.js` answers, without changing anything, whether a build would start on the configured database. Production should use a restricted database login: see [docs/DATABASE_ROLE_CUTOVER.md](docs/DATABASE_ROLE_CUTOVER.md).
+
 ## Project Structure
 
 - `src/app.ts` - Application entry point

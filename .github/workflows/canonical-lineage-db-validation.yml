@@ -11,14 +11,17 @@ permissions:
 
 jobs:
   database:
-    name: Migration, reconciliation and deployed-backend compatibility (PostgreSQL)
+    name: PostgreSQL ${{ matrix.postgres }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # 18.6 is production's version (verified 2026-12-03); 16.16 is what the earlier validation used.
+        postgres: ['16.16', '18.6']
     services:
       postgres:
-        # The version the existing CI uses. Production's version is not recorded in the repository; confirm it before the
-        # production run. The migration itself refuses anything older than 13.
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -47,9 +50,14 @@ jobs:
           psql --version
           pg_dump --version
           PGPASSWORD=postgres psql -h localhost -U postgres -At -c 'SELECT version()'
+          server=$(PGPASSWORD=postgres psql -h localhost -U postgres -At -c "SELECT split_part(current_setting('server_version'), ' ', 1)")
+          test "$server" = "${{ matrix.postgres }}" || { echo "expected PostgreSQL ${{ matrix.postgres }}, got $server"; exit 1; }
 
       - name: Typecheck
         run: npm run typecheck
+
+      - name: Build (the startup tests run dist/app.js)
+        run: npm run build
 
       - name: Migration, authorisation, reconciliation, purge and rollback tests
         if: success() || failure()
@@ -58,6 +66,14 @@ jobs:
         run: >-
           npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNNER_TEMP/lineage.json"
           src/__tests__/canonical-lineage.db.test.ts
+
+      - name: Startup policy and restricted role, with the built backend
+        if: success() || failure()
+        env:
+          CANONICAL_LINEAGE_DB_TESTS: '1'
+        run: >-
+          npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNNER_TEMP/startup-and-role.json"
+          src/__tests__/schema-startup.db.test.ts
 
       - name: The deployed backend's whole design workflow suite, on the migrated schema
         if: success() || failure()
@@ -68,12 +84,23 @@ jobs:
           npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNNER_TEMP/design-workflow.json"
           src/__tests__/design-workflow.db.test.ts
 
+      - name: The same suite again, with every service connected as the restricted role
+        if: success() || failure()
+        env:
+          DESIGN_WORKFLOW_DB_TESTS: '1'
+          DESIGN_WORKFLOW_MIGRATED_SCHEMA: '1'
+          DESIGN_WORKFLOW_RESTRICTED_ROLE: '1'
+        run: >-
+          npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNNER_TEMP/design-workflow-restricted.json"
+          src/__tests__/design-workflow.db.test.ts
+
       # Also fails when a suite produced no results or skipped its tests, so that a missing run can never look like a pass.
       - name: Report
         if: always()
         run: |
           status=0
-          for name in lineage design-workflow; do
+          echo "## PostgreSQL ${{ matrix.postgres }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          for name in lineage startup-and-role design-workflow design-workflow-restricted; do
             file="$RUNNER_TEMP/$name.json"
             if [ ! -s "$file" ]; then
               echo "### $name: no results (the suite did not run)" | tee -a "$GITHUB_STEP_SUMMARY"

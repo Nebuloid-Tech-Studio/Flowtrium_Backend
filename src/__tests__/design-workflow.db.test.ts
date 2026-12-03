@@ -26,6 +26,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
 
   let admin: Sequelize;
   let db: Sequelize;
+  /** The connection for schema changes: the same as `db`, unless the services run with the restricted role. */
+  let owner: Sequelize;
+  const restrictedRole = process.env.DESIGN_WORKFLOW_RESTRICTED_ROLE === '1' ? `design_workflow_app_${crypto.randomBytes(4).toString('hex')}` : null;
   let created = false;
   let server: Server;
   let base = '';
@@ -148,6 +151,30 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     if (process.env.DESIGN_WORKFLOW_MIGRATED_SCHEMA === '1') {
       (await import('./helpers/canonical-lineage')).applyStructure(database);
     }
+    owner = db;
+    // Opt-in: every service, route and job call below connects as the restricted production role.
+    if (restrictedRole) {
+      const password = crypto.randomBytes(12).toString('hex');
+      (await import('./helpers/canonical-lineage')).createApplicationRole(database, { user: restrictedRole, password });
+      await db.close();
+      owner = new Sequelize({
+        dialect: 'postgres',
+        host,
+        port: Number(process.env.DB_PORT) || 5432,
+        database,
+        username: process.env.DB_USER || 'postgres',
+        password: process.env.DB_PASSWORD || 'postgres',
+        logging: false,
+      });
+      jest.resetModules();
+      Object.assign(process.env, { DB_USER: restrictedRole, DB_PASSWORD: password });
+      db = (await import('../config/database')).default as unknown as Sequelize;
+      const [login] = await db.query<{ role: string; superuser: string }>(
+        `SELECT current_user::text AS "role", current_setting('is_superuser') AS "superuser"`,
+        { type: QueryTypes.SELECT },
+      );
+      expect(login).toEqual({ role: restrictedRole, superuser: 'off' });
+    }
     await (await import('../bootstrap')).bootstrapData();
 
     M = {
@@ -258,7 +285,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
   afterAll(async () => {
     await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
     await db?.close().catch(() => undefined);
+    if (restrictedRole) await owner?.close().catch(() => undefined);
     if (created) await admin.query(`DROP DATABASE "${database}" WITH (FORCE)`);
+    if (created && restrictedRole) await admin.query(`DROP ROLE IF EXISTS "${restrictedRole}"`);
     await admin?.close().catch(() => undefined);
     fs.rmSync(uploadDir, { recursive: true, force: true });
     process.env = originalEnv;
@@ -5335,12 +5364,12 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       await decidedDesign('reject');
       const snapshot = `SELECT "id", "name", "approvalStatus", "latestVersionNumber", "requiresApproval" FROM "task_deliverables" ORDER BY "id"`;
       const before = await db.query(snapshot, { type: QueryTypes.SELECT });
-      await db.query(
+      await owner.query(
         `ALTER TABLE "task_deliverables" DROP COLUMN IF EXISTS "withdrawnAt", DROP COLUMN IF EXISTS "withdrawnBy", DROP COLUMN IF EXISTS "withdrawnVersionNumber"`,
       );
       const migration = fs.readFileSync(path.resolve(__dirname, '../../migrations/add-design-withdrawal.sql'), 'utf8');
-      await db.query(migration);
-      await db.query(migration);
+      await owner.query(migration);
+      await owner.query(migration);
       const columns = await db.query<{ column_name: string; is_nullable: string }>(
         `SELECT column_name, is_nullable FROM information_schema.columns
           WHERE table_name = 'task_deliverables' AND column_name IN ('withdrawnAt', 'withdrawnBy', 'withdrawnVersionNumber')`,
