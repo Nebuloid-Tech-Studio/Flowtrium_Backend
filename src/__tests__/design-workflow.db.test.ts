@@ -144,6 +144,10 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     process.env.DB_NAME = database;
     db = (await import('../config/database')).default as unknown as Sequelize;
     await db.sync();
+    // Opt-in: the same suite, with this backend's unchanged services, on the schema after the canonical-lineage migration.
+    if (process.env.DESIGN_WORKFLOW_MIGRATED_SCHEMA === '1') {
+      (await import('./helpers/canonical-lineage')).applyStructure(database);
+    }
     await (await import('../bootstrap')).bootstrapData();
 
     M = {
