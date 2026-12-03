@@ -52,6 +52,7 @@ const DANGLING = [
 const V2 = '00000000-0000-4000-8000-0000000000a2';
 const ORG_B = '00000000-0000-4000-8000-0000000000b0';
 const PROJECT_B = '00000000-0000-4000-8000-0000000000b1';
+const PROJECT_C = '00000000-0000-4000-8000-0000000000b5';
 const TASK_B = '00000000-0000-4000-8000-0000000000b2';
 const DESIGN_B = '00000000-0000-4000-8000-0000000000b3';
 const VERSION_B = '00000000-0000-4000-8000-0000000000b4';
@@ -142,6 +143,57 @@ async function withBackend<T>(db: string, work: () => Promise<T>): Promise<T> {
     Object.assign(process.env, { DB_USER: ADMIN.user, DB_PASSWORD: ADMIN.password });
   }
 }
+
+/** What app.ts does to the schema at every start: a plain sync(), as the application's ordinary role. */
+const startBackend = (db: string, prepare?: () => Promise<void>): Promise<string> =>
+  withBackend(db, async () => {
+    await prepare?.();
+    return outcome(async () => (await import('../config/database')).default.sync());
+  });
+
+/** The compatibility prerequisite: the same backend, whose models also declare the six new columns. */
+async function declareNewColumns(): Promise<void> {
+  const { DataType } = await import('sequelize-typescript');
+  const { Task } = await import('../models/task.model');
+  const { TaskIntegration } = await import('../models/task-integration.model');
+  const date = { type: DataType.DATE, allowNull: true };
+  const integer = { type: DataType.INTEGER, allowNull: true };
+  Object.assign(Task.rawAttributes, { deletedAt: { ...date }, deletedBy: { ...integer } });
+  Object.assign(TaskIntegration.rawAttributes, {
+    referenceKind: { type: DataType.STRING(16), allowNull: true },
+    canonicalDeliverableId: { type: DataType.UUID, allowNull: true },
+    withdrawnAt: { ...date },
+    withdrawnBy: { ...integer },
+  });
+  for (const model of [Task, TaskIntegration]) (model as unknown as { refreshAttributes(): void }).refreshAttributes();
+}
+
+/** Every constraint and index in the schema, by name. */
+const schemaObjects = (db: string): string[] =>
+  sql(
+    db,
+    `SELECT conrelid::regclass::text || '.' || conname FROM pg_constraint WHERE connamespace = 'public'::regnamespace
+     UNION SELECT 'index ' || indexname FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1`,
+  ).split('\n');
+
+/** The full definition of everything this migration added. */
+const lineageObjects = (db: string): string =>
+  sql(
+    db,
+    `SELECT 'column ' || table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || COALESCE(column_default, '') AS o
+       FROM information_schema.columns WHERE table_schema = 'public'
+        AND ((table_name, column_name) IN (('tasks','deletedAt'), ('tasks','deletedBy'), ('task_integrations','referenceKind'),
+               ('task_integrations','canonicalDeliverableId'), ('task_integrations','withdrawnAt'), ('task_integrations','withdrawnBy'))
+          OR table_name ~ '^(lineage_|design_lineage_|design_review_decisions|design_revision_rounds|task_assignment_events|task_integration_quarantine)')
+     UNION ALL SELECT 'constraint ' || conrelid::regclass || '.' || conname || ' ' || pg_get_constraintdef(oid) || ' ' || convalidated
+       FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype <> 't'
+        AND (conname ~ '^(lineage_|design_lineage_|design_review_|design_revision_rounds_|task_assignment_events_|task_integration)' OR conname = 'tasks_deleted_shape')
+     UNION ALL SELECT 'index ' || indexrelid::regclass || ' ' || pg_get_indexdef(indexrelid) || ' ' || indisvalid || ' ' || COALESCE(obj_description(indexrelid, 'pg_class'), '')
+       FROM pg_index WHERE obj_description(indexrelid, 'pg_class') = 'flowtrium:canonical-lineage' OR indexrelid::regclass::text ~ '^design_re(view_decisions|vision_rounds)'
+     UNION ALL SELECT 'trigger ' || pg_get_triggerdef(oid) || ' ' || tgenabled FROM pg_trigger WHERE tgname ~ '^lineage_'
+     UNION ALL SELECT 'event trigger ' || evtname || ' ' || evtenabled FROM pg_event_trigger
+     ORDER BY 1`,
+  );
 
 /** 'ok', or the PostgreSQL error code, or the message. */
 async function outcome(work: () => Promise<unknown>): Promise<string> {
@@ -436,6 +488,12 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
       expect(count(MIGRATED, `pg_constraint WHERE NOT convalidated AND connamespace = 'public'::regnamespace`)).toBe(0);
     });
 
+    it('puts no trigger on an existing table that depends on a column, because every backend start retypes the columns', () => {
+      const triggers = `pg_trigger WHERE tgname LIKE 'lineage%' AND tgrelid IN ('tasks'::regclass, 'projects'::regclass, 'task_integrations'::regclass)`;
+      expect(count(MIGRATED, triggers)).toBe(3);
+      expect(count(MIGRATED, `${triggers} AND (tgattr::text <> '' OR tgqual IS NOT NULL)`)).toBe(0);
+    });
+
     it('refuses a second run of the structure and changes nothing', () => {
       const db = copyOf(MIGRATED);
       const before = contentHash(db);
@@ -554,6 +612,7 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
         db,
         clone('task_deliverable_versions', V1, { id: V2, versionNumber: 2, approvalStatus: 'PENDING_APPROVAL', decidedBy: null, decidedAt: null }) +
           clone('projects', PROJECT, { id: PROJECT_B, organizationId: ORG_B, projectCode: 'PRJ-B' }) +
+          clone('projects', PROJECT, { id: PROJECT_C, projectCode: 'PRJ-C' }) +
           clone('tasks', PARENT, { id: TASK_B, organizationId: ORG_B, projectId: PROJECT_B }) +
           clone('task_deliverables', DESIGN, { id: DESIGN_B, organizationId: ORG_B, taskId: TASK_B }) +
           clone('task_deliverable_versions', V1, { id: VERSION_B, organizationId: ORG_B, deliverableId: DESIGN_B }),
@@ -575,9 +634,12 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
       ['a source version of another design',
         () => integration({ referenceKind: 'CANONICAL', canonicalDeliverableId: DESIGN, sourceVersionId: COPY_V1 }), /23503/],
       ['a legacy copy that is not a design of the named parent', () => integration({ deliverableId: DESIGN }), /not a design of the named parent/],
+      ['a legacy copy redirected to a design of another task', () => `UPDATE task_integrations SET "deliverableId" = '${DESIGN}' WHERE id = '${LEGACY}'`, /not a design of the named parent/],
       ['a half-recorded withdrawal', () => `UPDATE task_integrations SET "withdrawnAt" = now() WHERE id = '${LEGACY}'`, /23514/],
       ['a half-recorded soft deletion', () => `UPDATE tasks SET "deletedAt" = now() WHERE id = '${SUB_A}'`, /23514/],
       ['a subtask in another project than its parent', () => `UPDATE tasks SET "projectId" = '${PROJECT_B}' WHERE id = '${ORIGIN}'`, /23503/],
+      ['a parent moved away from its subtasks', () => `UPDATE tasks SET "projectId" = '${PROJECT_C}' WHERE id = '${PARENT}'`, /23503/],
+      ['a project moved to another tenant than its tasks', () => `UPDATE projects SET "organizationId" = '${ORG_B}' WHERE id = '${PROJECT}'`, /23503/],
       ['a task in a project of another tenant', () => `UPDATE tasks SET "organizationId" = '${ORG_B}' WHERE id = '${PARENT}'`, /23503/],
 
       ['a decision on a version of another design', () => decision({ deliverableId: COPY, reviewTaskId: PARENT }), /23503/],
@@ -968,19 +1030,108 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
 
   // -------------------------------------------------------------------------------------- the deployed backend on this schema
   describe('the deployed backend (unchanged services, ordinary database role)', () => {
-    it('on startup, adds to the schema only what it adds without the migration', async () => {
-      const objects = (db: string): string[] =>
-        sql(
-          db,
-          `SELECT conrelid::regclass::text || '.' || conname FROM pg_constraint WHERE connamespace = 'public'::regnamespace
-           UNION SELECT 'index ' || indexname FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1`,
-        ).split('\n');
-      const addedBySync = async (db: string): Promise<string[]> => {
-        const before = new Set(objects(db));
-        await withBackend(db, async () => (await import('../config/database')).default.sync());
-        return objects(db).filter((name) => !before.has(name));
-      };
-      expect(await addedBySync(copyOf(MIGRATED))).toEqual(await addedBySync(copyOf(BASE)));
+    const changedByStart = async (db: string, prepare?: () => Promise<void>) => {
+      const before = schemaObjects(db);
+      expect(await startBackend(db, prepare)).toBe('ok');
+      const after = schemaObjects(db);
+      return { added: after.filter((o) => !before.includes(o)), removed: before.filter((o) => !after.includes(o)) };
+    };
+
+    it('on startup, adds to the schema only what it adds without the migration, once its models declare the new columns', async () => {
+      const migrated = copyOf(MIGRATED);
+      const [content, lineage] = [contentHash(migrated), lineageObjects(migrated)];
+      expect(await changedByStart(migrated, declareNewColumns)).toEqual(await changedByStart(copyOf(BASE)));
+      expect(contentHash(migrated)).toBe(content);
+      expect(lineageObjects(migrated)).toBe(lineage);
+    });
+
+    it('cannot start on the migrated schema while its models lack the columns, and loses nothing by trying', async () => {
+      const db = copyOf(MIGRATED);
+      const [content, lineage] = [contentHash(db), lineageObjects(db)];
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(await withBackend(db, async () => {
+          const sequelize = (await import('../config/database')).default;
+          return sequelize.sync().then(() => 'started', (error: Error) => error.message);
+        })).toMatch(/schema guard: refused to drop table (column|constraint) .*older than the database schema/);
+      }
+      expect(contentHash(db)).toBe(content);
+      expect(lineageObjects(db)).toBe(lineage);
+      // The rules still work, and so does a compatible backend.
+      refused(db, `UPDATE tasks SET "deletedAt" = now() WHERE id = '${SUB_A}'`, /23514/);
+      expect(await startBackend(db, declareNewColumns)).toBe('ok');
+      expect(reconcile(db, 'ci-1', approved(db))).toMatchObject({ ok: true });
+    });
+
+    it('would silently drop the new columns at startup if the schema guard were missing', async () => {
+      const db = copyOf(MIGRATED);
+      sql(db, 'DROP EVENT TRIGGER lineage_guard_schema');
+      expect(await startBackend(db)).toBe('ok');
+      expect(
+        count(db, `information_schema.columns WHERE table_schema = 'public' AND (table_name, column_name) IN
+          (('tasks','deletedAt'), ('tasks','deletedBy'), ('task_integrations','referenceKind'), ('task_integrations','canonicalDeliverableId'))`),
+      ).toBe(0);
+    });
+
+    it('starts with only the keys of part A in place, so they can be built before the backend is stopped', async () => {
+      const db = copyOf(BASE);
+      mustRun(db, 'parts/a-keys.sql');
+      expect(await changedByStart(db)).toEqual(await changedByStart(copyOf(BASE)));
+      applyStructure(db);
+      expect(count(db, 'pg_index WHERE NOT indisvalid')).toBe(0);
+    });
+
+    it('starts again after a structural rollback, as it does today', async () => {
+      const db = copyOf(MIGRATED);
+      mustRun(db, '03-rollback-structure.sql');
+      expect(await changedByStart(db)).toEqual(await changedByStart(copyOf(BASE)));
+    });
+
+    it('after activation, a compatible backend starts repeatedly without touching the lineage, its data or its rules', async () => {
+      const db = reconciled();
+      const [content, lineage] = [contentHash(db), lineageObjects(db)];
+      for (let start = 0; start < 2; start++) {
+        expect(await startBackend(db, declareNewColumns)).toBe('ok');
+        expect(contentHash(db)).toBe(content);
+        expect(lineageObjects(db)).toBe(lineage);
+      }
+      refused(db, 'DELETE FROM design_review_decisions', /history is kept/);
+      refused(db, `DELETE FROM tasks WHERE id = '${PARENT}'`, /23503/, APP);
+      refused(db, `SELECT issue_lineage_approval('x-1', '${RECONCILE}', '${'a'.repeat(32)}', interval '1 hour')`, /42501/, APP);
+      refused(db, `UPDATE task_integrations SET "canonicalDeliverableId" = NULL WHERE "referenceKind" = 'CANONICAL'`, /23514/, APP);
+    });
+
+    it('after activation, a backend that lacks the columns still cannot start or lose anything', async () => {
+      const db = reconciled();
+      const [content, lineage] = [contentHash(db), lineageObjects(db)];
+      expect(await startBackend(db)).not.toBe('ok');
+      expect(contentHash(db)).toBe(content);
+      expect(lineageObjects(db)).toBe(lineage);
+    });
+
+    it.each<[string, string]>([
+      ['a new column', 'ALTER TABLE task_integrations DROP COLUMN "referenceKind" CASCADE'],
+      ['a new constraint', 'ALTER TABLE task_integrations DROP CONSTRAINT task_integrations_reference_shape'],
+      ['a rule on tasks', 'DROP TRIGGER lineage_check_task_scope ON tasks'],
+      ['a history trigger', 'DROP TRIGGER lineage_protect_rows ON design_review_decisions'],
+      ['a history table', 'DROP TABLE task_assignment_events'],
+    ])('the schema guard refuses to drop %s, even for a superuser', (_name, statement) => {
+      const db = copyOf(MIGRATED);
+      const before = lineageObjects(db);
+      refused(db, statement, /schema guard: refused/);
+      expect(lineageObjects(db)).toBe(before);
+      sql(db, 'CREATE TABLE unrelated (id int); ALTER TABLE unrelated ADD COLUMN x int; ALTER TABLE unrelated DROP COLUMN x; DROP TABLE unrelated');
+    });
+
+    it('lets two sessions change a parent and its subtasks at once without ever separating them', async () => {
+      const db = copyOf(MIGRATED);
+      sql(db, clone('projects', PROJECT, { id: PROJECT_B, projectCode: 'PRJ-OTHER' }));
+      sql(db, clone('tasks', PARENT, { id: V2 })); // a parent without subtasks, in the first project
+      const addSubtask = `BEGIN; ${clone('tasks', SUB_A, { id: TASK_B, parentTaskId: V2 })} SELECT pg_sleep(3); COMMIT`;
+      const moveParent = `BEGIN; UPDATE tasks SET "projectId" = '${PROJECT_B}' WHERE id = '${V2}'; SELECT pg_sleep(4); COMMIT`;
+      const results = await Promise.all([psqlAsync(db, ['-c', addSubtask], APP), psqlAsync(db, ['-c', moveParent], APP)]);
+      expect(results.filter((r) => r.ok)).toHaveLength(1);
+      expect(results.find((r) => !r.ok)?.err).toMatch(/23503/);
+      expect(count(db, 'tasks c JOIN tasks p ON p.id = c."parentTaskId" WHERE c."projectId" <> p."projectId"')).toBe(0);
     });
 
     it('before activation, deletes a task with an integrated design exactly as it does today', async () => {

@@ -3,6 +3,15 @@
 -- application's role, and no privilege on them is granted here. That ownership is what the approval boundary
 -- rests on (see 05-verify-boundary.sql).
 -- Every CHECK over nullable columns ends in IS TRUE: a CHECK accepts UNKNOWN otherwise.
+--
+-- STARTUP COMPATIBILITY. The models' foreign keys are cyclic, so the backend's plain sequelize.sync() runs every model with
+-- alter: true at every start. On each registered model's table that retypes ordinary columns, DROPS every column the model
+-- does not declare, and drops and re-creates every foreign key that reaches the referenced table's id. Therefore:
+--   * triggers on those tables name no columns (no UPDATE OF, no WHEN): PostgreSQL refuses to retype such a column;
+--   * the two rules on tasks are constraint triggers, not composite foreign keys, which every start would drop;
+--   * lineage_guard_schema makes the database refuse to lose any object of this migration.
+-- Consequence: a backend whose models lack the six new columns keeps RUNNING on this schema but cannot START on it. Apply this
+-- part only with that backend stopped, and start one whose Task and TaskIntegration models declare them.
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -14,6 +23,9 @@ DECLARE spec record; n bigint;
 BEGIN
   IF current_setting('server_version_num')::int < 130000 THEN
     RAISE EXCEPTION 'preflight: PostgreSQL 13 or later is required';
+  END IF;
+  IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+    RAISE EXCEPTION 'preflight: run this as the database administrator (the schema guard needs a superuser)';
   END IF;
   SELECT COUNT(*) INTO n FROM pg_roles WHERE rolname IN ('lineage_migration_operator', 'lineage_purge_operator');
   IF n <> 2 THEN RAISE EXCEPTION 'preflight: run 00-roles.sql first'; END IF;
@@ -44,20 +56,58 @@ BEGIN
   SELECT COUNT(*) INTO n FROM tasks c JOIN tasks p ON p.id = c."parentTaskId"
    WHERE p."projectId" <> c."projectId" OR p."organizationId" <> c."organizationId";
   IF n > 0 THEN RAISE EXCEPTION 'preflight: % subtasks are in another project or tenant than their parent', n; END IF;
+  SELECT COUNT(*) INTO n FROM tasks t LEFT JOIN projects p ON p.id = t."projectId" AND p."organizationId" = t."organizationId" WHERE p.id IS NULL;
+  IF n > 0 THEN RAISE EXCEPTION 'preflight: % tasks are in a project of another tenant', n; END IF;
 END $$;
 
 -- ------------------------------------------------------------------ existing tables
--- The two task keys are checked at commit. The deployed schema already cascades project -> tasks and
--- parent -> subtasks; checking at commit makes the result independent of the order in which PostgreSQL fires
--- the cascade and this check.
 ALTER TABLE tasks
   ADD COLUMN "deletedAt" TIMESTAMPTZ NULL,
   ADD COLUMN "deletedBy" INTEGER NULL,
-  ADD CONSTRAINT tasks_deleted_shape CHECK (("deletedAt" IS NULL) = ("deletedBy" IS NULL)),
-  ADD CONSTRAINT tasks_parent_same_project_fk FOREIGN KEY ("parentTaskId", "projectId", "organizationId")
-    REFERENCES tasks (id, "projectId", "organizationId") DEFERRABLE INITIALLY DEFERRED NOT VALID,
-  ADD CONSTRAINT tasks_project_same_organization_fk FOREIGN KEY ("projectId", "organizationId")
-    REFERENCES projects (id, "organizationId") DEFERRABLE INITIALLY DEFERRED NOT VALID;
+  ADD CONSTRAINT tasks_deleted_shape CHECK (("deletedAt" IS NULL) = ("deletedBy" IS NULL));
+
+-- A task is in its project's tenant, and a subtask in its parent's project and tenant. The semantics of a deferred foreign key:
+-- checked at commit against the current rows, in both directions, holding the referenced row with the lock a foreign key takes.
+-- (The unique keys on tasks and projects from part A make those columns key columns, so that lock conflicts with changing them.)
+CREATE FUNCTION lineage_check_task_scope() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE t tasks%ROWTYPE;
+BEGIN
+  IF TG_TABLE_NAME = 'projects' THEN
+    IF NEW."organizationId" IS DISTINCT FROM OLD."organizationId"
+       AND EXISTS (SELECT 1 FROM tasks x JOIN projects p ON p.id = x."projectId"
+                    WHERE p.id = NEW.id AND x."organizationId" <> p."organizationId") THEN
+      RAISE EXCEPTION 'project refused: it has tasks of another tenant' USING ERRCODE = 'foreign_key_violation';
+    END IF;
+    RETURN NULL;
+  END IF;
+  IF TG_OP = 'UPDATE' AND (NEW."projectId", NEW."organizationId", NEW."parentTaskId")
+                          IS NOT DISTINCT FROM (OLD."projectId", OLD."organizationId", OLD."parentTaskId") THEN
+    RETURN NULL;
+  END IF;
+  SELECT * INTO t FROM tasks WHERE id = NEW.id;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM 1 FROM projects p WHERE p.id = t."projectId" AND p."organizationId" = t."organizationId" FOR KEY SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'task refused: its project belongs to another tenant' USING ERRCODE = 'foreign_key_violation';
+  END IF;
+  IF t."parentTaskId" IS NOT NULL THEN
+    PERFORM 1 FROM tasks p WHERE p.id = t."parentTaskId" AND p."projectId" = t."projectId"
+                             AND p."organizationId" = t."organizationId" FOR KEY SHARE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'task refused: its parent is in another project or tenant' USING ERRCODE = 'foreign_key_violation';
+    END IF;
+  END IF;
+  IF EXISTS (SELECT 1 FROM tasks c WHERE c."parentTaskId" = t.id
+               AND (c."projectId" <> t."projectId" OR c."organizationId" <> t."organizationId")) THEN
+    RAISE EXCEPTION 'task refused: it has subtasks in another project or tenant' USING ERRCODE = 'foreign_key_violation';
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER lineage_check_task_scope AFTER INSERT OR UPDATE ON tasks
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION lineage_check_task_scope();
+CREATE CONSTRAINT TRIGGER lineage_check_project_scope AFTER UPDATE ON projects
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION lineage_check_task_scope();
 
 -- NULL referenceKind is a legacy copy: existing rows and every row the deployed backend writes.
 --   legacy:    deliverableId = the copy on the parent;     sourceVersionId = the version that was copied
@@ -433,6 +483,10 @@ CREATE TRIGGER lineage_check_round BEFORE INSERT OR UPDATE ON design_revision_ro
 -- New legacy copies (the deployed backend still writes them) must be a design of the parent they name.
 CREATE FUNCTION lineage_check_legacy_copy() RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
+  IF TG_OP = 'UPDATE' AND (NEW."deliverableId", NEW."parentTaskId", NEW."organizationId", NEW."referenceKind")
+                          IS NOT DISTINCT FROM (OLD."deliverableId", OLD."parentTaskId", OLD."organizationId", OLD."referenceKind") THEN
+    RETURN NEW;
+  END IF;
   IF NEW."referenceKind" IS DISTINCT FROM 'CANONICAL' AND NOT EXISTS (
        SELECT 1 FROM task_deliverables d WHERE d.id = NEW."deliverableId" AND d."taskId" = NEW."parentTaskId"
                                            AND d."organizationId" = NEW."organizationId") THEN
@@ -440,8 +494,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
-CREATE TRIGGER lineage_check_legacy_copy
-  BEFORE INSERT OR UPDATE OF "deliverableId", "parentTaskId", "organizationId", "referenceKind" ON task_integrations
+CREATE TRIGGER lineage_check_legacy_copy BEFORE INSERT OR UPDATE ON task_integrations
   FOR EACH ROW EXECUTE FUNCTION lineage_check_legacy_copy();
 
 -- ------------------------------------------------------------------ restricted operations
@@ -541,5 +594,34 @@ REVOKE ALL ON FUNCTION lineage_require_operator(text), issue_lineage_approval(te
   consume_lineage_approval(text, text, text, text), supersede_design_decision(uuid, uuid, text, text, integer, timestamptz),
   lineage_manifest_fingerprint(uuid[], uuid[], uuid[], uuid[]), lineage_reference_counts(uuid[]), lineage_freeze_writes(),
   lineage_enforce_integration_keys(), lineage_purge_organization(uuid, text) FROM PUBLIC;
+
+-- ------------------------------------------------------------------ schema guard
+-- Refuses, for every role, any statement that would drop a column, constraint, trigger or table of this migration. The statement
+-- is rolled back whole, so nothing is lost. Objects that PostgreSQL rebuilds itself while retyping a column are not drops.
+-- 03-rollback-structure.sql removes this guard first; that is the only intended way around it.
+CREATE FUNCTION lineage_guard_schema() RETURNS event_trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE o record; tbl text; part text;
+BEGIN
+  FOR o IN SELECT * FROM pg_event_trigger_dropped_objects() WHERE address_names[1] = 'public' LOOP
+    tbl := o.address_names[2];
+    part := o.address_names[3];
+    IF (o.object_type = 'table' AND tbl IN ('lineage_operators','lineage_reconciliation_approvals','task_integration_quarantine',
+          'design_lineage_links','design_review_decisions','design_revision_rounds','task_assignment_events'))
+       OR (o.object_type = 'table column' AND (tbl, part) IN (('tasks','deletedAt'), ('tasks','deletedBy'),
+          ('task_integrations','referenceKind'), ('task_integrations','canonicalDeliverableId'),
+          ('task_integrations','withdrawnAt'), ('task_integrations','withdrawnBy')))
+       OR (o.object_type = 'table constraint' AND ((tbl = 'tasks' AND part = 'tasks_deleted_shape')
+          OR (tbl = 'task_integrations' AND part IN ('task_integrations_reference_shape','task_integrations_withdrawn_shape',
+              'task_integrations_canonical_design_fk','task_integrations_source_version_fk','task_integrations_parent_fk',
+              'task_integrations_subtask_fk','task_integrations_design_fk'))
+          OR part LIKE 'design\_review\_%' OR part LIKE 'design\_revision\_rounds\_%' OR part LIKE 'design\_lineage\_%'
+          OR part LIKE 'task\_assignment\_events\_%' OR part LIKE 'lineage\_%'))
+       OR (o.object_type = 'trigger' AND part LIKE 'lineage\_%') THEN
+      RAISE EXCEPTION 'schema guard: refused to drop % %; this backend is older than the database schema', o.object_type, o.object_identity
+        USING HINT = 'Start a backend whose models declare the canonical-lineage columns. See migrations/canonical-lineage/parts/b-structure.sql.';
+    END IF;
+  END LOOP;
+END $$;
+CREATE EVENT TRIGGER lineage_guard_schema ON sql_drop EXECUTE FUNCTION lineage_guard_schema();
 
 COMMIT;

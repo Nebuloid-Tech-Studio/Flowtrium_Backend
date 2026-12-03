@@ -19,18 +19,20 @@ BEGIN
     RAISE EXCEPTION 'rollback refused: the migration has been used; correct forward instead';
   END IF;
 END $$;
+DROP EVENT TRIGGER lineage_guard_schema;
 DROP TABLE task_assignment_events, design_lineage_links, design_revision_rounds, design_review_decisions, task_integration_quarantine,
   lineage_reconciliation_approvals, lineage_operators;
 DROP TRIGGER lineage_check_legacy_copy ON task_integrations;
+DROP TRIGGER lineage_check_task_scope ON tasks;
+DROP TRIGGER lineage_check_project_scope ON projects;
 DROP FUNCTION lineage_purge_organization(uuid, text), lineage_enforce_integration_keys(), lineage_freeze_writes(),
   lineage_reference_counts(uuid[]), lineage_manifest_fingerprint(uuid[], uuid[], uuid[], uuid[]),
   supersede_design_decision(uuid, uuid, text, text, integer, timestamptz), consume_lineage_approval(text, text, text, text),
   issue_lineage_approval(text, text, text, interval), lineage_require_operator(text), lineage_check_legacy_copy(),
+  lineage_check_task_scope(), lineage_guard_schema(),
   lineage_check_round(), lineage_check_decision(), lineage_protect_history(), lineage_session_is_member(text);
 ALTER TABLE task_integrations
   DROP CONSTRAINT task_integrations_source_version_fk, DROP CONSTRAINT task_integrations_canonical_design_fk;
-ALTER TABLE tasks
-  DROP CONSTRAINT tasks_project_same_organization_fk, DROP CONSTRAINT tasks_parent_same_project_fk;
 -- Only indexes that this migration created (they carry its comment). An equivalent index that was already there is kept.
 DO $$
 DECLARE i record;
