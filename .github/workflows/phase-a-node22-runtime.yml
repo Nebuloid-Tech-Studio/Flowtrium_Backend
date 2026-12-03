@@ -1,0 +1,142 @@
+name: Phase A production runtime validation
+
+# One explicitly authorized push; no Node 20 or PostgreSQL 16 duplication, no deployment.
+on:
+  push:
+    branches:
+      - validate/phase-a-node22-runtime
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    name: Node 22.23.2, npm 10.9.8, PostgreSQL 18.6
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DB_HOST: '127.0.0.1'
+      DB_PORT: '5432'
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify approved application and allowed validation-only changes
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          approved=6e66a68ff31130d1dd406c58388d8450439e1e27
+          test "$(git rev-parse "$approved^{tree}")" = cd8bc878a5b18ba94cab32d8c81548b8452ba266
+          git merge-base --is-ancestor "$approved" HEAD
+          git diff --exit-code "$approved" HEAD -- . ':!.github/workflows/phase-a-node22-runtime.yml' ':!ci/phase-a-node22/**'
+          for item in src migrations package.json package-lock.json; do
+            test "$(git rev-parse "HEAD:$item")" = "$(git rev-parse "$approved:$item")"
+          done
+          mkdir -p "$RUNNER_TEMP/phase-a-node22"
+          echo "RUNTIME_RESULTS=$RUNNER_TEMP/phase-a-node22" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.2'
+          check-latest: false
+          cache: npm
+      - name: Pin npm and verify exact runtime versions
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(node --version)" = v22.23.2
+          npm install --global npm@10.9.8 --no-audit --no-fund
+          test "$(npm --version)" = 10.9.8
+          server=$(PGPASSWORD=postgres psql -XAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres -c "SELECT split_part(current_setting('server_version'),' ',1)")
+          test "$server" = 18.6
+          node --version
+          npm --version
+          psql --version
+          pg_dump --version
+          printf 'PostgreSQL server: %s\n' "$server"
+      - name: Install exact locked dependency profile with engine enforcement
+        run: npm ci --include=dev --engine-strict --no-audit --no-fund
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Production build
+        env:
+          NODE_ENV: production
+        run: npm run build
+      - name: Unit and contract tests
+        if: success() || failure()
+        run: npx jest --ci --maxWorkers=2 --json --outputFile="$RUNTIME_RESULTS/unit-contract.json"
+      - name: Canonical lineage (186)
+        if: success() || failure()
+        env:
+          CANONICAL_LINEAGE_DB_TESTS: '1'
+        run: npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNTIME_RESULTS/lineage.json" src/__tests__/canonical-lineage.db.test.ts
+      - name: Startup and role (138)
+        if: success() || failure()
+        env:
+          CANONICAL_LINEAGE_DB_TESTS: '1'
+          DISPOSABLE_POSTGRES_SERVER: '1'
+        run: npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNTIME_RESULTS/startup-and-role.json" src/__tests__/schema-startup.db.test.ts
+      - name: Restricted-role modules (14)
+        if: success() || failure()
+        env:
+          CANONICAL_LINEAGE_DB_TESTS: '1'
+        run: npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNTIME_RESULTS/modules-restricted.json" src/__tests__/restricted-role-modules.db.test.ts
+      - name: Restricted-role live screens (60)
+        if: success() || failure()
+        env:
+          WORKZEN_LIVE_DB_TESTS: '1'
+          WORKZEN_LIVE_RESTRICTED_ROLE: '1'
+        run: npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNTIME_RESULTS/live-screens-restricted.json" src/__tests__/workzen-live.db.test.ts
+      - name: Design workflow (248)
+        if: success() || failure()
+        env:
+          DESIGN_WORKFLOW_DB_TESTS: '1'
+          DESIGN_WORKFLOW_MIGRATED_SCHEMA: '1'
+        run: npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNTIME_RESULTS/design-workflow.json" src/__tests__/design-workflow.db.test.ts
+      - name: Restricted-role design workflow (248)
+        if: success() || failure()
+        env:
+          DESIGN_WORKFLOW_DB_TESTS: '1'
+          DESIGN_WORKFLOW_MIGRATED_SCHEMA: '1'
+          DESIGN_WORKFLOW_RESTRICTED_ROLE: '1'
+        run: npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNTIME_RESULTS/design-workflow-restricted.json" src/__tests__/design-workflow.db.test.ts
+      - name: Current Google suites (237)
+        if: success() || failure()
+        run: >-
+          npx jest --ci --maxWorkers=2 --json --outputFile="$RUNTIME_RESULTS/google.json"
+          src/__tests__/google-chat.test.ts src/__tests__/google-calendar.test.ts src/__tests__/google-drive-phase3b.test.ts
+      - name: Preparation environment failure gates
+        if: success() || failure()
+        run: node ci/phase-a-node22/verify-environment.cjs
+      - name: Actual production-mode startup and operational readiness on synthetic legacy schema
+        if: success() || failure()
+        run: node ci/phase-a-node22/operational-readiness.cjs
+      - name: Verify mandatory exact counts and readiness results
+        if: always()
+        run: node ci/phase-a-node22/report.cjs
+      - name: Verify approved tracked application remains unchanged
+        if: always()
+        run: git diff --exit-code HEAD -- src migrations package.json package-lock.json
+      - name: Preserve runtime validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase-a-node22-runtime
+          path: ${{ runner.temp }}/phase-a-node22
+          if-no-files-found: error
