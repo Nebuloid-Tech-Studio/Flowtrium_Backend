@@ -21,7 +21,7 @@ Validation targets PostgreSQL 16.16 and 18.6. Run 47061512326 passed typecheck, 
 
 The read-only `node dist/scripts/check-schema.js` command shares schema and role inspection with actual startup. It reports **Schema compatibility**, **Database-role authorization** and **Startup readiness** separately. Exit 0 permits validating startup; exit 1 means a refusal or failed inspection; exit 2 means development synchronization would run, so the command leaves readiness unverified and performs no DDL. A compatible schema with a superuser fails authorization after C, while the existing administrator is allowed during A before C. Bootstrap, jobs, credentials against live providers and traffic remain the separate CI/smoke-test gates below. Driver errors and connection objects are never printed by this command.
 
-## 0. Session setup
+## 0. Session setup for later phases B to D (not Phase A)
 
 Run in one shell on the server. Nothing in this block changes anything except the last two commands, which create private folders.
 
@@ -54,71 +54,9 @@ sudo install -d -m 700 -o postgres -g postgres "$SQL"
 
 ## Phase A: safe startup release
 
-**A1. Baseline.** Stop on any difference.
+Use only [docs/PHASE_A_RELEASE.md](PHASE_A_RELEASE.md) for Phase A release preparation, the read-only production preflight, the complete proposed isolated-build deployment block, schema-preservation acceptance and recovery. Its exact target requires separate release-promotion and deployment approval.
 
-```bash
-git status --short                                   # expected: empty
-test "$(git rev-parse HEAD)" = "$BASELINE" && echo "baseline ok"
-git fetch origin
-git merge-base --is-ancestor "$BASELINE" "$RELEASE" && echo "release builds on the baseline"
-git diff --stat "$BASELINE" "$RELEASE" -- package-lock.json     # expected: empty, so node_modules stays
-git diff --name-only "$BASELINE" "$RELEASE" -- src | grep -v __tests__
-# expected exactly: src/app.ts, src/config/schema-startup.ts, src/scripts/check-schema.ts
-```
-
-**A2. Private backups.** All of it stays in the root-only folder.
-
-```bash
-sudo -u postgres pg_dump -Fc "$DB" | keep "flowtrium-before-A.dump"
-sudo cat "$KEEP/flowtrium-before-A.dump" | pg_restore --list | tail -1     # must print an entry, not an error
-keep env-before-A < .env
-sudo cp -a dist "$KEEP/dist-before-A"
-snapshot before-A
-```
-
-**A3. Where the settings come from.** `.env` never overrides a variable that PM2 already passes. Names only, and the two values that are not secret:
-
-```bash
-pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const p of JSON.parse(s)){const e={...p.pm2_env.env,...p.pm2_env};console.log(p.name,Object.keys(e).filter(k=>/^DB_/.test(k)),"NODE_ENV="+e.NODE_ENV,"DB_SCHEMA_MODE="+e.DB_SCHEMA_MODE)}})'
-grep -nE '^(NODE_ENV|DB_SCHEMA_MODE)=' .env || echo "neither is in .env"
-grep -cE '^DB_(HOST|PORT|NAME|USER|PASSWORD)=' .env
-```
-
-Stop if `flowtrium-backend` lists any `DB_` name from PM2, or if `NODE_ENV` is `development` or `test` anywhere. Both must be corrected at their source first.
-
-**A4. Build, and ask before starting.** The running process is not affected.
-
-```bash
-git merge --ff-only "$RELEASE" && test "$(git rev-parse HEAD)" = "$RELEASE" && npm run build
-DB_SCHEMA_MODE=validate node dist/scripts/check-schema.js
-```
-
-Expected: `PostgreSQL 18.6`, `login postgres (SUPERUSER)`, `Configured schema mode: validate`, `The schema fits this backend.` **On anything else do not restart**: each line names schema that the old startup would have created silently. Go back with A6.
-
-**A5. Configure and restart once.**
-
-```bash
-grep -q '^DB_SCHEMA_MODE=' .env || printf '\nDB_SCHEMA_MODE=validate\n' >> .env
-grep '^DB_SCHEMA_MODE=' .env                         # expected: one line, validate
-pm2 restart "$PM2_APP"
-sleep 10; pm2 logs "$PM2_APP" --lines 40 --nostream   # "Database schema validated (login postgres)", then "Server running on"
-curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$(grep -E '^PORT=' .env | cut -d= -f2 | grep . || echo 4000)/api/no-such-route"   # 401 or 404
-snapshot after-A
-compare before-A after-A                             # expected: IDENTICAL. No start adds a redundant constraint any more.
-```
-
-The setting is belt and braces. Without it the build validates anyway, and `sync`, `force`, `alter` or a misspelling stop the start.
-
-**A6. Back out.**
-
-```bash
-sudo cat "$KEEP/env-before-A" > .env
-rm -r dist && sudo cp -a "$KEEP/dist-before-A" dist && sudo chown -R "$(id -u):$(id -g)" dist
-git switch --detach "$BASELINE"
-pm2 restart "$PM2_APP"
-```
-
-The old backend then alters the schema at its start again, as it always did, including new redundant constraints. Prefer correcting forward.
+The former in-place build and automatic old-backend restart instructions are superseded and removed. Preserve the healthy process until the isolated replacement build and read-only readiness checks pass. Do not automatically restart the synchronizing baseline or restore a database during recovery. The shared session setup above and phases B to D below are not part of Phase A and require separate review/authorization.
 
 ## Phase B: restricted application role
 
