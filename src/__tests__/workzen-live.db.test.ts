@@ -6,6 +6,7 @@ import express from 'express';
 import { Server } from 'http';
 import { Sequelize } from 'sequelize';
 import { Role as AppRole } from '../types';
+import { RestrictedConnection, connectRestricted } from './helpers/canonical-lineage';
 
 // UNTESTED until CI runs it. Opt-in: needs WORKZEN_LIVE_DB_TESTS=1 and a LOCAL PostgreSQL server. It creates and removes
 // an isolated database and never syncs the application database. No .env file is loaded and no application startup
@@ -270,6 +271,8 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
   const originalEnv = { ...process.env };
   let admin: Sequelize;
   let db: Sequelize;
+  /** Opt-in with WORKZEN_LIVE_RESTRICTED_ROLE=1: the same suite, with every service connected as the restricted production role. */
+  let restricted: RestrictedConnection | null = null;
   let server: Server;
   let base: string;
   let created = false;
@@ -388,6 +391,10 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
     process.env.DB_NAME = database;
     db = (await import('../config/database')).default;
     await db.sync();
+    if (process.env.WORKZEN_LIVE_RESTRICTED_ROLE === '1') {
+      restricted = await connectRestricted(database, db);
+      db = restricted.db;
+    }
     const { bootstrapData } = await import('../bootstrap');
     await bootstrapData();
 
@@ -459,6 +466,7 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
     if (db) await db.close();
     if (created && /^flowtrium_live_test_[a-f0-9]{12}$/.test(database)) await admin.query(`DROP DATABASE "${database}"`);
+    if (restricted) await admin.query(`DROP ROLE IF EXISTS "${restricted.role}"`);
     if (admin) await admin.close();
   });
 
@@ -497,6 +505,7 @@ live('WorkZen live screens against PostgreSQL (fake WorkZen)', () => {
 
   afterEach(() => {
     for (const spy of spies.splice(0)) spy.mockRestore();
+    expect(restricted?.denied ?? []).toEqual([]);
     // Nothing secret may ever be logged: not a ticket, an approval nonce, a verifier, or a WorkZen token or message.
     const everything = logged.join('\n');
     for (const secret of [TICKET, NONCE, 'at-A', 'at-B', 'rt-at-A', WORKZEN_MESSAGE, ...fake.verifiers]) {

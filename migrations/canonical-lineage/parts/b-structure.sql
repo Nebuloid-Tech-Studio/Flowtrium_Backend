@@ -372,15 +372,25 @@ BEGIN
   VALUES (p_ref, p_scope, p_fingerprint, session_user, who, now(), now() + p_valid_for);
 END $$;
 
--- The activation is refused unless the approval boundary is real: the application writes through restricted roles only, and nobody
--- but them and registered operators is connected. A backend that still connects as postgres is caught by the second rule.
+-- The activation is refused unless the approval boundary is real: exactly one restricted role writes the workflow, and nobody but it
+-- and registered operators is connected to this database. A backend that still connects as postgres is caught by the second rule.
+-- It only looks: no session is ended, and sessions of other databases do not matter. Business writes are stopped separately, by the
+-- locks of lineage_freeze_writes(), which the reconciliation takes before this check and keeps until it commits.
 CREATE FUNCTION lineage_require_application_boundary() RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE apps name[]; found_here text;
 BEGIN
   SELECT array_agg(r.rolname ORDER BY r.rolname) INTO apps FROM pg_roles r
-   WHERE r.rolcanlogin AND NOT r.rolsuper AND has_table_privilege(r.oid, 'public.tasks', 'INSERT');
-  IF apps IS NULL THEN RAISE EXCEPTION 'activation refused: no restricted application role exists'; END IF;
+   WHERE r.rolcanlogin AND NOT r.rolsuper
+     AND (has_table_privilege(r.oid, 'public.tasks', 'INSERT, UPDATE, DELETE')
+       OR has_table_privilege(r.oid, 'public.task_deliverables', 'INSERT, UPDATE, DELETE')
+       OR has_table_privilege(r.oid, 'public.task_deliverable_versions', 'INSERT, UPDATE, DELETE'));
+  IF cardinality(apps) > 1 THEN
+    RAISE EXCEPTION 'activation refused: several logins can write the workflow (%); only the application may', array_to_string(apps, ', ');
+  END IF;
+  IF apps IS NULL OR NOT has_table_privilege(apps[1], 'public.tasks', 'INSERT') THEN
+    RAISE EXCEPTION 'activation refused: no restricted application role can write tasks';
+  END IF;
   SELECT string_agg(p, '; ') INTO found_here FROM unnest(apps) a CROSS JOIN LATERAL lineage_application_role_problems(a) p;
   IF found_here IS NOT NULL THEN RAISE EXCEPTION 'activation refused: %', found_here; END IF;
   FOR attempt IN 1..10 LOOP -- a session that is just ending may still be listed

@@ -37,19 +37,57 @@ const failedWith = (message: string) => ({ ok: false, err: expect.stringContaini
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('what decides between synchronising and validating', () => {
-  it.each<[NodeJS.ProcessEnv, string]>([
-    [{}, 'sync'],
-    [{ NODE_ENV: 'development' }, 'sync'],
-    [{ NODE_ENV: 'test' }, 'sync'],
-    [{ NODE_ENV: 'production' }, 'validate'],
-    [{ NODE_ENV: 'production', DB_SCHEMA_MODE: 'sync' }, 'sync'],
-    [{ DB_SCHEMA_MODE: ' Validate ' }, 'validate'],
-  ])('%j means %s', (env, mode) => {
-    expect(configuredSchemaMode(env)).toBe(mode);
+  const SOURCE = false;
+  const BUILD = true;
+
+  it.each<[NodeJS.ProcessEnv, boolean, string]>([
+    // Development and tests: unchanged.
+    [{}, SOURCE, 'sync'],
+    [{ NODE_ENV: 'development' }, SOURCE, 'sync'],
+    [{ NODE_ENV: 'test' }, SOURCE, 'sync'],
+    [{ NODE_ENV: 'development' }, BUILD, 'sync'],
+    [{ NODE_ENV: 'development', DB_SCHEMA_MODE: 'sync' }, BUILD, 'sync'],
+    // Production: validate, also when nothing or nothing useful is configured.
+    [{}, BUILD, 'validate'],
+    [{ DB_SCHEMA_MODE: '' }, BUILD, 'validate'],
+    [{ DB_SCHEMA_MODE: '   ' }, BUILD, 'validate'],
+    [{ NODE_ENV: '' }, BUILD, 'validate'],
+    [{ NODE_ENV: 'prod' }, BUILD, 'validate'],
+    [{ NODE_ENV: 'staging' }, SOURCE, 'validate'],
+    [{ NODE_ENV: 'production' }, BUILD, 'validate'],
+    [{ NODE_ENV: 'production' }, SOURCE, 'validate'],
+    [{ NODE_ENV: 'production', DB_SCHEMA_MODE: '' }, BUILD, 'validate'],
+    [{ DB_SCHEMA_MODE: ' Validate ' }, SOURCE, 'validate'],
+  ])('%j (build: %s) means %s', (env, isBuild, mode) => {
+    expect(configuredSchemaMode(env, isBuild)).toBe(mode);
   });
 
-  it('does not guess when the setting is misspelled', () => {
-    expect(() => configuredSchemaMode({ DB_SCHEMA_MODE: 'validated' })).toThrow('DB_SCHEMA_MODE must be');
+  it.each(['sync', 'SYNC ', 'force', 'alter', 'true', 'validated'])('production refuses DB_SCHEMA_MODE=%s', (value) => {
+    for (const NODE_ENV of ['production', '', undefined, 'staging']) {
+      expect(() => configuredSchemaMode({ NODE_ENV, DB_SCHEMA_MODE: value }, BUILD)).toThrow('DB_SCHEMA_MODE');
+    }
+  });
+
+  it.each(['force', 'alter', 'validated'])('development does not guess either: DB_SCHEMA_MODE=%s', (value) => {
+    expect(() => configuredSchemaMode({ DB_SCHEMA_MODE: value }, SOURCE)).toThrow('DB_SCHEMA_MODE must be');
+  });
+
+  it('has one way into the database schema: no other file of the backend synchronises, and nothing uses force or alter', () => {
+    const root = path.join(ROOT, 'src');
+    const files = fs
+      .readdirSync(root, { recursive: true, encoding: 'utf8' })
+      .filter((f) => f.endsWith('.ts') && !/^(__tests__|migrations)[\\/]/.test(f))
+      .map((f) => ({
+        file: f.split(path.sep).join('/'),
+        code: fs
+          .readFileSync(path.join(root, f), 'utf8')
+          .split('\n')
+          .filter((line) => !/^\s*(\*|\/\/|\/\*)/.test(line))
+          .join('\n'),
+      }));
+    const filesWith = (pattern: RegExp) => files.filter(({ code }) => pattern.test(code)).map(({ file }) => file);
+    expect(filesWith(/\.sync\(/)).toEqual(['config/schema-startup.ts']);
+    expect(filesWith(/\b(force|alter): true\b/)).toEqual([]);
   });
 });
 
@@ -58,6 +96,7 @@ live('backend startup and the restricted application role (PostgreSQL)', () => {
   const created: string[] = [];
   const running = new Set<ChildProcess>();
   const VALIDATE = { DB_SCHEMA_MODE: 'validate' };
+  const DEVELOPMENT = { NODE_ENV: 'test' }; // as "development", without printing every statement
 
   const copyOf = (template: string): string => {
     const name = `startup_${run}_${created.length}`;
@@ -140,8 +179,8 @@ live('backend startup and the restricted application role (PostgreSQL)', () => {
   beforeAll(async () => {
     if (!fs.existsSync(path.join(ROOT, 'dist/app.js'))) throw new Error('Run `npm run build` first: these tests start dist/app.js');
     sql('postgres', `CREATE DATABASE "${BASE}"`);
-    // Development as it always was: no settings, an administrator's login, an empty database.
-    expect(await startsWell(BASE, ADMIN)).not.toContain('Database schema validated');
+    // Development as it always was: an administrator's login and an empty database.
+    expect(await startsWell(BASE, ADMIN, DEVELOPMENT)).not.toContain('Database schema validated');
     sql('postgres', `CREATE DATABASE "${GRANTED}" TEMPLATE "${BASE}"`);
     createApplicationRole(GRANTED, APP);
     sql('postgres', `CREATE DATABASE "${MIGRATED}" TEMPLATE "${GRANTED}"`);
@@ -151,7 +190,7 @@ live('backend startup and the restricted application role (PostgreSQL)', () => {
   afterAll(() => {
     for (const child of running) child.kill('SIGKILL');
     for (const name of [...created, MIGRATED, GRANTED, BASE]) psql('postgres', ['-c', `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`]);
-    psql('postgres', ['-c', `DROP ROLE IF EXISTS ${APP.user}`]);
+    for (const role of [APP.user, `startup_ci_other_${run}`]) psql('postgres', ['-c', `DROP ROLE IF EXISTS ${role}`]);
     fs.rmSync(work, { recursive: true, force: true });
   });
 
@@ -159,7 +198,7 @@ live('backend startup and the restricted application role (PostgreSQL)', () => {
     it('1. validates the existing schema with the existing administrator login, and changes nothing in it', async () => {
       const db = copyOf(BASE);
       const before = schemaDump(db);
-      for (const settings of [VALIDATE, { NODE_ENV: 'production' }]) {
+      for (const settings of [VALIDATE, { NODE_ENV: 'production' }, {}]) {
         expect(await startsWell(db, ADMIN, settings)).toContain(`Database schema validated (login ${ADMIN.user})`);
       }
       expect(schemaDump(db)).toBe(before);
@@ -203,15 +242,44 @@ live('backend startup and the restricted application role (PostgreSQL)', () => {
     it('4. never synchronises a migrated schema, or with the restricted role, whatever is configured', async () => {
       const migrated = copyOf(MIGRATED);
       const before = schemaDump(migrated);
-      expect(await startsWell(migrated, APP, { DB_SCHEMA_MODE: 'sync' })).toContain('Database schema validated');
+      expect(await startsWell(migrated, APP, { ...DEVELOPMENT, DB_SCHEMA_MODE: 'sync' })).toContain('Database schema validated');
       expect(schemaDump(migrated)).toBe(before);
-      expect(await startsWell(copyOf(GRANTED), APP)).toContain('Database schema validated');
+      expect(await startsWell(copyOf(GRANTED), APP, DEVELOPMENT)).toContain('Database schema validated');
     });
 
     it('5. refuses to serve a migrated schema with an administrator login', async () => {
       const db = copyOf(MIGRATED);
       const reason = new RegExp(`requires a restricted application login[\\s\\S]*${ADMIN.user} is a superuser`);
-      for (const settings of [{}, { DB_SCHEMA_MODE: 'sync' }, VALIDATE]) await refusesToStart(db, ADMIN, reason, settings);
+      for (const settings of [{}, { ...DEVELOPMENT, DB_SCHEMA_MODE: 'sync' }, VALIDATE]) await refusesToStart(db, ADMIN, reason, settings);
+    });
+  });
+
+  describe('a production start can never alter the database', () => {
+    it.each<[string, NodeJS.ProcessEnv]>([
+      ['sync', { DB_SCHEMA_MODE: 'sync' }],
+      ['sync, declared as production', { NODE_ENV: 'production', DB_SCHEMA_MODE: 'sync' }],
+      ['force', { DB_SCHEMA_MODE: 'force' }],
+      ['alter', { NODE_ENV: 'production', DB_SCHEMA_MODE: 'alter' }],
+      ['a spelling mistake', { DB_SCHEMA_MODE: 'validat' }],
+    ])('refuses to start with %s, even as a superuser', async (_name, settings) => {
+      await refusesToStart(copyOf(BASE), ADMIN, /DB_SCHEMA_MODE/, settings);
+    });
+
+    it.each<[string, NodeJS.ProcessEnv]>([
+      ['no setting at all', {}],
+      ['an empty setting', { DB_SCHEMA_MODE: '' }],
+      ['an empty setting, declared as production', { NODE_ENV: 'production', DB_SCHEMA_MODE: '' }],
+    ])('with %s it reports a missing table instead of creating it, and keeps a column it does not know', async (_name, settings) => {
+      const db = copyOf(BASE);
+      sql(db, 'DROP TABLE notifications; ALTER TABLE tasks ADD COLUMN "fromTheFuture" integer');
+      await refusesToStart(db, ADMIN, /table notifications is missing/, settings);
+    });
+
+    it('does not fill an empty database', async () => {
+      const name = `startup_${run}_${created.length}`;
+      sql('postgres', `CREATE DATABASE "${name}"`);
+      created.push(name);
+      await refusesToStart(name, ADMIN, /table users is missing/);
     });
   });
 
@@ -263,7 +331,22 @@ live('backend startup and the restricted application role (PostgreSQL)', () => {
       expect(schemaDump(db).split('\n').sort()).toEqual(before);
     });
 
+    it('every table right is one of SELECT, INSERT, UPDATE and DELETE, without grant option, on every granted table', () => {
+      for (const db of [GRANTED, MIGRATED]) {
+        const rights = sql(
+          db,
+          `SELECT DISTINCT a.privilege_type || ':' || a.is_grantable::text FROM pg_class c, aclexplode(c.relacl) a
+            WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm') AND a.grantee = '${APP.user}'::regrole ORDER BY 1`,
+        );
+        expect(rights.split('\n')).toEqual(['DELETE:false', 'INSERT:false', 'SELECT:false', 'UPDATE:false']);
+        expect(sql(db, `SELECT COUNT(*) FROM pg_attribute WHERE attacl IS NOT NULL AND attacl::text LIKE '%${APP.user}%'`)).toBe('0');
+        expect(sql(db, `SELECT COUNT(*) FROM pg_shdepend WHERE refobjid = '${APP.user}'::regrole AND deptype = 'o'`)).toBe('0');
+      }
+    });
+
     it.each<[string, string, string]>([
+      ['a right for every future table', `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO ${APP.user}`, 'receives default privileges'],
+      ['a right for everyone on every future table', 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC', 'receives default privileges'],
       ['an extra right', `GRANT UPDATE ON admin_audit_logs TO ${APP.user}`, 'UPDATE on admin_audit_logs (not in the manifest)'],
       ['a missing right', `REVOKE INSERT ON tasks FROM ${APP.user}`, 'INSERT on tasks (missing)'],
       ['access to a table that nobody reviewed', `CREATE TABLE novelty (id integer); GRANT SELECT ON novelty TO ${APP.user}`, 'SELECT on novelty'],
@@ -327,6 +410,95 @@ live('backend startup and the restricted application role (PostgreSQL)', () => {
       expect(schemaDump(db)).toBe(before);
       expect(roleFile(copyOf(MIGRATED), '05-drop-role.sql')).toMatchObject(failedWith('requires a restricted application role'));
       expect(roleFile(db, '05-drop-role.sql', ADMIN.user)).toMatchObject(failedWith('not a restricted login role'));
+    });
+  });
+
+  describe('other databases on the same server', () => {
+    const OTHER = `startup_${run}_other_app`;
+    const OWNER: Login = { user: `startup_ci_other_${run}`, password: crypto.randomBytes(12).toString('hex') };
+    const HBA = process.env.DISPOSABLE_POSTGRES_SERVER === '1';
+    const read = (statement: string, as = APP) => psql(OTHER, ['-c', statement], as);
+    const isolation = () => roleFile(OTHER, '06-other-database.sql');
+
+    beforeAll(() => {
+      sql('postgres', `CREATE ROLE ${OWNER.user} LOGIN PASSWORD '${OWNER.password}'`);
+      sql('postgres', `CREATE DATABASE "${OTHER}" OWNER ${OWNER.user}`);
+      created.push(OTHER);
+      sql(OTHER, `CREATE SCHEMA private_app; GRANT ALL ON SCHEMA private_app TO ${OWNER.user}; GRANT CREATE ON SCHEMA public TO ${OWNER.user}`);
+      sql(
+        OTHER,
+        `CREATE TABLE public.salaries (person text, amount integer); INSERT INTO public.salaries VALUES ('synthetic', 1);
+         CREATE TABLE private_app.secrets (value text); INSERT INTO private_app.secrets VALUES ('synthetic secret');
+         CREATE FUNCTION public.ordinary() RETURNS integer LANGUAGE sql AS 'SELECT 1'`,
+        OWNER,
+      );
+    });
+
+    it.each<[string, string]>([
+      ['read a table', 'SELECT * FROM public.salaries'],
+      ['read a table in another schema', 'SELECT * FROM private_app.secrets'],
+      ['change data', 'UPDATE public.salaries SET amount = 2'],
+      ['delete data', 'DELETE FROM public.salaries'],
+      ['create a table', 'CREATE TABLE public.intruder (id integer)'],
+      ['become its owner', `SET ROLE ${OWNER.user}`],
+      ['drop it', `DROP DATABASE "${GRANTED}"`],
+    ])('the role cannot %s of another application', (_name, statement) => {
+      expect(read(statement)).toMatchObject(failedWith('42501'));
+    });
+
+    it('the check for other databases passes there, and changes nothing', () => {
+      const before = schemaDump(OTHER);
+      expect(isolation()).toMatchObject({ ok: true, err: expect.stringContaining('no access') });
+      expect(schemaDump(OTHER)).toBe(before);
+    });
+
+    it.each<[string, string, string]>([
+      ['a table that is open to everyone', 'GRANT SELECT ON public.salaries TO PUBLIC', 'salaries'],
+      ['a column that is open to everyone', 'GRANT SELECT (amount) ON public.salaries TO PUBLIC', 'salaries'],
+      ['a schema where everyone may create objects', 'GRANT CREATE ON SCHEMA public TO PUBLIC', 'create objects in schema public'],
+      ['a privileged function that is open to everyone', 'ALTER FUNCTION public.ordinary() SECURITY DEFINER', 'ordinary'],
+      ['rights for everyone on future tables', `ALTER DEFAULT PRIVILEGES FOR ROLE ${OWNER.user} GRANT SELECT ON TABLES TO PUBLIC`, 'future'],
+    ])('the check notices %s', (_name, change, message) => {
+      const name = `startup_${run}_${created.length}`;
+      sql('postgres', `CREATE DATABASE "${name}" TEMPLATE "${OTHER}"`);
+      created.push(name);
+      sql(name, change);
+      expect(roleFile(name, '06-other-database.sql')).toMatchObject(failedWith(message));
+    });
+
+    (HBA ? it : it.skip)('connection rules at the top keep the role out of every other database, and nobody else', async () => {
+      const file = sql('postgres', 'SHOW hba_file');
+      const original = sql('postgres', `SELECT replace(pg_read_file('${file}'), chr(9), ' ')`);
+      const write = async (text: string) => {
+        sql('postgres', `COPY (SELECT line FROM unnest(string_to_array($hba$${text}$hba$, chr(10))) WITH ORDINALITY x(line, n) ORDER BY n) TO '${file}'`);
+        expect(sql('postgres', 'SELECT COUNT(*) FROM pg_hba_file_rules WHERE error IS NOT NULL')).toBe('0');
+        sql('postgres', 'SELECT pg_reload_conf()');
+        await pause(700);
+      };
+      const rules = [
+        `host "${GRANTED}" "${APP.user}" all scram-sha-256`,
+        `host all "${APP.user}" all reject`,
+        `local all "${APP.user}" reject`,
+      ].join('\n');
+      const reaches = (db: string, as: Login) => psql(db, ['-c', 'SELECT 1'], as);
+      sql(OTHER, 'GRANT SELECT ON public.salaries TO PUBLIC'); // the worst case: the other application is careless
+      try {
+        // Without a rule, and with the rules below the general one, the careless grant is enough.
+        expect(read('SELECT * FROM public.salaries')).toMatchObject({ ok: true });
+        await write(`${original}\n${rules}`);
+        expect(read('SELECT * FROM public.salaries')).toMatchObject({ ok: true });
+        // With the rules first, only its own database is left.
+        await write(`${rules}\n${original}`);
+        expect(reaches(GRANTED, APP)).toMatchObject({ ok: true });
+        for (const db of [OTHER, 'postgres', BASE]) expect(reaches(db, APP)).toMatchObject(failedWith('rejects connection'));
+        expect(reaches(OTHER, OWNER)).toMatchObject({ ok: true });
+        for (const db of [OTHER, 'postgres', GRANTED]) expect(reaches(db, ADMIN)).toMatchObject({ ok: true });
+        expect(await startsWell(GRANTED, APP, VALIDATE)).toContain('Database schema validated');
+      } finally {
+        await write(original);
+        sql(OTHER, 'REVOKE SELECT ON public.salaries FROM PUBLIC');
+      }
+      expect(reaches(OTHER, APP)).toMatchObject({ ok: true });
     });
   });
 

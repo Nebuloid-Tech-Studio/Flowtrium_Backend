@@ -39,6 +39,15 @@ BEGIN
    WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
      AND has_table_privilege(r.oid, c.oid, 'TRUNCATE, REFERENCES, TRIGGER');
   IF found_here IS NOT NULL THEN RETURN NEXT format('%s may truncate, reference or add triggers to %s', p_role, found_here); END IF;
+  IF current_setting('server_version_num')::int >= 170000 THEN
+    SELECT string_agg(c.relname, ', ' ORDER BY c.relname) INTO found_here FROM pg_class c
+     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND has_table_privilege(r.oid, c.oid, 'MAINTAIN');
+    IF found_here IS NOT NULL THEN RETURN NEXT format('%s may maintain (and so lock) %s', p_role, found_here); END IF;
+  END IF;
+  -- Default privileges would open every future table without a review.
+  SELECT string_agg(DISTINCT pg_get_userbyid(d.defaclrole), ', ') INTO found_here FROM pg_default_acl d, aclexplode(d.defaclacl) a
+   WHERE d.defaclobjtype IN ('r', 'S') AND a.grantee IN (r.oid, 0);
+  IF found_here IS NOT NULL THEN RETURN NEXT format('%s receives default privileges on future tables or sequences of %s', p_role, found_here); END IF;
   SELECT string_agg(DISTINCT c.relname, ', ') INTO found_here FROM pg_class c, aclexplode(c.relacl) a
    WHERE c.relnamespace = 'public'::regnamespace AND a.grantee IN (r.oid, 0) AND a.is_grantable;
   IF found_here IS NOT NULL THEN RETURN NEXT format('%s may pass on its rights on %s', p_role, found_here); END IF;

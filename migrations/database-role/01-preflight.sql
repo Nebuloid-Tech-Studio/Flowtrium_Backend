@@ -33,6 +33,14 @@ SELECT p.oid::regprocedure AS function, p.proconfig, EXISTS (SELECT 1 FROM aclex
          WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS open_to_everyone
   FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
  WHERE p.prosecdef AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' ORDER BY 1;
+\echo '--- default privileges; expected: none for PUBLIC or the application'
+SELECT pg_get_userbyid(defaclrole) AS granted_by, defaclnamespace::regnamespace AS schema, defaclobjtype AS kind, defaclacl FROM pg_default_acl;
+\echo '--- other databases of this server: may everyone connect? the new role can reach each t until pg_hba.conf says otherwise'
+SELECT d.datname, pg_get_userbyid(d.datdba) AS owner, d.datallowconn, EXISTS (
+         SELECT 1 FROM aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) a WHERE a.grantee = 0 AND a.privilege_type = 'CONNECT') AS everyone_may_connect
+  FROM pg_database d WHERE d.datname <> current_database() ORDER BY 1;
+\echo '--- connection rules, in the order PostgreSQL uses them: the FIRST match decides'
+SELECT line_number, type, database, user_name, address, netmask, auth_method, error FROM pg_hba_file_rules ORDER BY line_number;
 \echo '--- tables without a manifest entry: the application will have no access to them'
 SELECT c.relname FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm')
    AND NOT EXISTS (SELECT 1 FROM application_manifest m WHERE m.tbl = c.relname) ORDER BY 1;

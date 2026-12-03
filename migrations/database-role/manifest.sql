@@ -22,7 +22,8 @@ INSERT INTO application_manifest SELECT unnest(ARRAY[
 -- Nothing creates these rows today; disconnecting WorkZen and removing an account or an organisation delete them.
 INSERT INTO application_manifest VALUES ('workzen_employee_mappings', 'SELECT, DELETE');
 
--- Ordinary working data.
+-- Ordinary working data. Reviewed table by table: each is created, changed and deleted by the application. The restricted-role test
+-- suites fail when a write that is granted here is not used, and 04-verify-role.sql when the role holds anything beyond these four rights.
 INSERT INTO application_manifest SELECT unnest(ARRAY[
   'access_requests', 'attendance_sessions', 'chat_direct_conversations', 'chat_reads', 'departments', 'design_file_expirations',
   'device_agents', 'invitations', 'notifications', 'organization_entitlements', 'organization_holidays', 'organization_integrations',

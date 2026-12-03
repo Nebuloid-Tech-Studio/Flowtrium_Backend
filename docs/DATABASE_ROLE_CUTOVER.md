@@ -1,208 +1,307 @@
-# Database role cutover
+# Production runbook: safe startup, restricted database role, canonical lineage
 
-Moves the production backend from the `postgres` superuser to a restricted login. **Nothing here has been run. Each phase needs its own explicit approval.**
+**Nothing here has been run. Each phase needs its own explicit approval, and each ends in a state that can stay.**
 
-It affects one database (`flowtrium`) and one PM2 process (`flowtrium-backend`). It does not change the `postgres` role, its password, any ownership, or any other database.
+| Phase | What changes | What does not | Back out by |
+|---|---|---|---|
+| A | The backend validates the schema at startup instead of altering it | database, login, features | previous build and `.env` |
+| B | The backend connects as `flowtrium_app` instead of the superuser `postgres` | schema, data, features, `postgres` itself | previous `.env`, then drop the role |
+| C | Canonical-lineage structure: new tables, columns, rules | business rows, features | `03-rollback-structure.sql`, while unused |
+| D | Canonical workflow release and activation | | none after activation: forward only |
 
-## Why
+Phases A, B and C activate no canonical workflow. Users notice nothing except one short restart in A and one in B.
 
-On 2026-12-03 a read-only check of production found PostgreSQL 18.6, `DB_USER=postgres`, a superuser, for all four connections. A superuser bypasses every database right. The history protection and the migration approvals of the canonical-lineage schema therefore protect nothing until this cutover is done.
+**Why this order.**
+- A before B: the previous backend alters tables at every start, which the restricted role may not do. A works with today's schema and today's login.
+- B before C: on the migrated schema the backend refuses to start as a superuser, because the history protection would mean nothing.
+- C before D: the canonical backend needs C's tables. The phase A backend is tested on C's schema: it keeps serving while C is applied, restarts on it, and passes the whole design workflow suite there as the restricted role.
+- The frontend is unchanged in A, B and C: no API changes. In D the backend goes first. The D release must state whether the current frontend works with it, with tests; until then D is not planned in detail.
 
-## Order
+Tested on PostgreSQL 16.16 and 18.6. Production: PostgreSQL 18.6, database `flowtrium`, login `postgres` (verified 2026-12-03).
 
-| Phase | What | Back out by |
-|---|---|---|
-| 1 | Release the backend that validates the schema (`DB_SCHEMA_MODE=validate`), still as `postgres` | previous build and the old `.env` |
-| 2 | Create the role, set its password, grant the manifest; the backend is not touched | `05-drop-role.sql` |
-| 3 | Switch `.env` to the new role and restart once | the saved `.env` and one restart |
-| 4 | Canonical-lineage structure (`migrations/canonical-lineage/01-structure.sql`) | `03-rollback-structure.sql`, while unused |
-| 5 | Activation (`02-reconcile.sql`), a later phase with its own backend release | none: forward only |
+## 0. Session setup
 
-No phase depends on a later one. Phase 1 works on today's schema and today's login. After phase 4 the backend refuses to start as a superuser, so phase 3 cannot be skipped. The previous backend, which synchronises the schema at startup, must not be started after phase 3: the restricted role may not alter tables.
-
-## Variables
-
-Run on the server, from the released backend directory. Check each value first.
+Run in one shell on the server. Nothing in this block changes anything except the last two commands, which create private folders.
 
 ```bash
-cd ~/floatrium/Flowtrium_Backend      # confirm with: pm2 describe flowtrium-backend | grep -E 'exec cwd|script path'
-APP_ROLE=flowtrium_app                # provisional; the preflight refuses a name that is taken
+set -u
+cd ~/floatrium/Flowtrium_Backend            # must match the next command's "exec cwd"
+pm2 describe flowtrium-backend | grep -E 'exec cwd|script path|status|restarts'
+
+BASELINE=0dc2dea2292159cfb49a80218893da1533c890d8
+RELEASE=<approved full commit SHA>          # from the approval, never from memory
+APP_ROLE=flowtrium_app                      # provisional; the preflight refuses a name that is taken
 DB=flowtrium
 PM2_APP=flowtrium-backend
-ROLE_SQL=migrations/database-role
 PW_FILE=/root/.flowtrium_app.pw
+KEEP=/root/flowtrium-cutover                # private: root only
+SQL=/var/lib/postgresql/flowtrium-sql       # private: postgres only, because psql runs as postgres
+
 as_admin() { sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d "$DB" "$@"; }
+keep()     { sudo sh -c "umask 077; cat > '$KEEP/$1'"; }
+# The structure without owners and rights, plus every constraint by table. Two snapshots are compared, never edited.
+snapshot() {
+  sudo -u postgres pg_dump --schema-only --no-owner --no-privileges "$DB" | grep -vE '^\\(un)?restrict |^-- Dumped' | keep "schema-$1.sql"
+  as_admin -At -c "SELECT conrelid::regclass || ' ' || contype || ' ' || conname FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1" | keep "constraints-$1.txt"
+}
+compare()  { sudo diff "$KEEP/schema-$1.sql" "$KEEP/schema-$2.sql" && sudo diff "$KEEP/constraints-$1.txt" "$KEEP/constraints-$2.txt" && echo "IDENTICAL: $1 and $2"; }
+
+sudo install -d -m 700 "$KEEP"
+sudo install -d -m 700 -o postgres -g postgres "$SQL"
 ```
 
-`psql -f` reads the files as the `postgres` system user. If that user cannot read the directory, copy `migrations/database-role` to a directory it can read; the files include one another, so keep them together.
+## Phase A: safe startup release
 
-## Phase 1: validate instead of synchronise
-
-1. Build the release in the usual way, but do not restart yet.
-2. Ask whether it would start. This reads the catalogs only:
-
-   ```bash
-   DB_SCHEMA_MODE=validate node dist/scripts/check-schema.js
-   ```
-
-   Expected: `PostgreSQL 18.6`, `login postgres (SUPERUSER)`, `The schema fits this backend.` **Stop on anything else**: every listed problem is missing schema that the old startup would have created silently. It needs a reviewed migration first.
-3. Back up the settings, set the mode, restart once:
-
-   ```bash
-   umask 077
-   cp -p .env ".env.before-validate-$(date +%Y%m%d%H%M)"
-   grep -q '^DB_SCHEMA_MODE=' .env && echo "already set, edit by hand" || printf '\nDB_SCHEMA_MODE=validate\n' >> .env
-   pm2 restart "$PM2_APP"
-   pm2 logs "$PM2_APP" --lines 40 --nostream
-   ```
-
-   Expected in the log: `Database schema validated (login postgres)`, then `Server running on`.
-
-## Phase 2: create the role
-
-The backend keeps running as `postgres` throughout.
-
-1. **Preflight**, read-only. Keep the output.
-
-   ```bash
-   as_admin -v app_role="$APP_ROLE" -f "$ROLE_SQL/01-preflight.sql"
-   ```
-
-   Stop if it does not end with `preflight passed`, or if it shows:
-   - a right on a table or sequence for PUBLIC;
-   - `public_may_create = t`. Removing that right (`REVOKE CREATE ON SCHEMA public FROM PUBLIC`) is a separate decision, because it affects every login;
-   - an owner other than `postgres`;
-   - a privileged function that is open to everyone or has no fixed `search_path`;
-   - a table without a manifest entry that the backend needs.
-
-2. **Connection rules.** The backend connects over TCP. A rule that matches database `flowtrium`, user `flowtrium_app` and the host in `DB_HOST` must use `scram-sha-256`:
-
-   ```bash
-   as_admin -c "SELECT line_number, type, database, user_name, address, auth_method, error FROM pg_hba_file_rules ORDER BY line_number" \
-            -c "SHOW password_encryption"
-   ```
-
-   A `trust` rule for that address, or a missing rule, is a stop: changing `pg_hba.conf` affects other databases and needs its own approval.
-
-3. **Create the role, without a password.** Nobody can log in with it yet.
-
-   ```bash
-   as_admin -v app_role="$APP_ROLE" -f "$ROLE_SQL/02-create-role.sql"
-   ```
-
-4. **Password.** Generated on the server, never shown, never an argument of a program, and kept out of the PostgreSQL log:
-
-   ```bash
-   sudo sh -c "umask 077; openssl rand -hex 32 | tr -d '\n' > $PW_FILE"
-   sudo sh -c "{ echo \"SET log_statement = 'none'; SET log_min_duration_statement = -1; SET log_min_error_statement = 'panic'; SET pg_stat_statements.track = 'none';\"
-                 printf \"ALTER ROLE $APP_ROLE PASSWORD '%s';\\n\" \"\$(cat $PW_FILE)\"; } | sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d $DB"
-   ```
-
-   If an audit extension such as pgaudit is installed, stop and settle its logging first.
-
-5. **Grants and verification.** The grants are one transaction and refuse a role that could do more than the manifest.
-
-   ```bash
-   as_admin -v app_role="$APP_ROLE" -f "$ROLE_SQL/03-grants.sql"
-   as_admin -v app_role="$APP_ROLE" -f "$ROLE_SQL/04-verify-role.sql"
-   ```
-
-   Expected: `granted to flowtrium_app` and `role flowtrium_app verified`.
-
-6. **Ask the released build with the new login.** This starts nothing. Use the `DB_HOST` and `DB_PORT` of `.env`.
-
-   ```bash
-   sudo cat "$PW_FILE" | ( read -r DB_PASSWORD || true; export DB_PASSWORD DB_USER="$APP_ROLE" DB_SCHEMA_MODE=validate; node dist/scripts/check-schema.js )
-   ```
-
-   Expected: `login flowtrium_app` without `(SUPERUSER)`, and `The schema fits this backend.`
-
-Back out: `as_admin -v app_role="$APP_ROLE" -f "$ROLE_SQL/05-drop-role.sql"`, then `sudo rm "$PW_FILE"`.
-
-## Phase 3: switch the backend
-
-Choose a quiet time. One restart drops the old connection pool and opens the new one; requests fail for the few seconds it takes. There is no mixed state, because the pool belongs to the process.
-
-1. **Where the settings come from.** `.env` does not override variables that PM2 already passes to the process. This prints names only:
-
-   ```bash
-   pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const p of JSON.parse(s))console.log(p.name,Object.keys(p.pm2_env).concat(Object.keys(p.pm2_env.env||{})).filter(k=>/^(DB_|NODE_ENV)/.test(k)))})'
-   ```
-
-   If `flowtrium-backend` lists a `DB_` name, stop: that value wins and must be changed where PM2 gets it.
-
-2. **Write the new `.env`** next to the old one, then swap:
-
-   ```bash
-   umask 077
-   SAVED=".env.before-role-$(date +%Y%m%d%H%M)"
-   cp -p .env "$SAVED"
-   { grep -vE '^(DB_USER|DB_PASSWORD|DB_SCHEMA_MODE)=' "$SAVED"; printf '\nDB_USER=%s\nDB_PASSWORD=' "$APP_ROLE"; sudo cat "$PW_FILE"; printf '\nDB_SCHEMA_MODE=validate\n'; } > .env.new
-   grep -cE '^(DB_USER|DB_PASSWORD|DB_SCHEMA_MODE)=.+' .env.new     # expected: 3
-   chmod --reference="$SAVED" .env.new && chown --reference="$SAVED" .env.new && mv .env.new .env
-   ```
-
-3. **Restart once, and only this process:**
-
-   ```bash
-   pm2 restart "$PM2_APP"
-   pm2 logs "$PM2_APP" --lines 60 --nostream
-   ```
-
-   Expected: `Database schema validated (login flowtrium_app)`, `Bootstrap completed`, `Server running on`, and no `permission denied`.
-
-4. **Identity.** Every connection of the backend must use the new role:
-
-   ```bash
-   as_admin -c "SELECT usename, client_addr, COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND usename IS NOT NULL GROUP BY 1, 2"
-   ```
-
-   A remaining `postgres` row is another program on this database. Identify it before phase 5: the activation refuses while it is connected.
-
-5. **Health.** Use the port in `.env`:
-
-   ```bash
-   curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:${PORT:-4000}/api/no-such-route"     # 401 or 404: the application answers
-   pm2 describe "$PM2_APP" | grep -E 'status|restarts'
-   ```
-
-6. **Smoke tests**, by a person, with test data in a test project:
-   - sign in as Owner, Manager and Employee; sign out;
-   - open Dashboard, Projects, Tasks, Approvals, Files, Reports;
-   - create a project, add a member, create a task and a subtask, assign them, comment;
-   - upload a design, submit it, request a change, submit again, approve;
-   - check that the notification arrives and can be marked as read;
-   - change a role's permissions and change them back; send an invitation and cancel it;
-   - if connected: the Google and WorkZen status pages;
-   - delete the test task and the test project.
-
-7. **Watch for denied access for at least a day**, so that the hourly and daily jobs have run:
-
-   ```bash
-   pm2 logs "$PM2_APP" --lines 2000 --nostream | grep -iE 'permission denied|42501' || echo none
-   ```
-
-   A denied statement means the manifest misses a right. Add it to `manifest.sql` with a reason, review it, and run `03-grants.sql` and `04-verify-role.sql` again; no restart is needed. Never solve it with `GRANT ALL`.
-
-8. When everything is settled, remove the password file: `sudo rm "$PW_FILE"`. The `.env` backups contain the `postgres` password: keep them at mode 600 and delete them after the rollback period.
-
-## Going back
-
-**Before phase 4 or 5 (nothing canonical is in place):**
+**A1. Baseline.** Stop on any difference.
 
 ```bash
-cp -p "$SAVED" .env && pm2 restart "$PM2_APP"
+git status --short                                   # expected: empty
+test "$(git rev-parse HEAD)" = "$BASELINE" && echo "baseline ok"
+git fetch origin
+git merge-base --is-ancestor "$BASELINE" "$RELEASE" && echo "release builds on the baseline"
+git diff --stat "$BASELINE" "$RELEASE" -- package-lock.json     # expected: empty, so node_modules stays
+git diff --name-only "$BASELINE" "$RELEASE" -- src | grep -v __tests__
+# expected exactly: src/app.ts, src/config/schema-startup.ts, src/scripts/check-schema.ts
 ```
 
-`$SAVED` already contains `DB_SCHEMA_MODE=validate` from phase 1; keep it. Data written meanwhile is ordinary data and stays. Removing the role is optional: `05-drop-role.sql` refuses while it is connected.
+**A2. Private backups.** All of it stays in the root-only folder.
 
-**After phase 4, before activation:** first remove the structure with `migrations/canonical-lineage/03-rollback-structure.sql`, with writes stopped. It refuses as soon as anything has used it. Then go back as above. Without that step a superuser login is refused at startup.
+```bash
+sudo -u postgres pg_dump -Fc "$DB" | keep "flowtrium-before-A.dump"
+sudo cat "$KEEP/flowtrium-before-A.dump" | pg_restore --list | tail -1     # must print an entry, not an error
+keep env-before-A < .env
+sudo cp -a dist "$KEEP/dist-before-A"
+snapshot before-A
+```
 
-**After activation: forward only.** Do not return to `postgres` and do not start an older backend. A missing right is added through the manifest. A lost or leaked password is replaced as in phase 2 step 4, followed by a new `.env` and one restart. If the backend cannot run, keep it stopped and correct forward; the history stays protected while it is down.
+**A3. Where the settings come from.** `.env` never overrides a variable that PM2 already passes. Names only, and the two values that are not secret:
+
+```bash
+pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const p of JSON.parse(s)){const e={...p.pm2_env.env,...p.pm2_env};console.log(p.name,Object.keys(e).filter(k=>/^DB_/.test(k)),"NODE_ENV="+e.NODE_ENV,"DB_SCHEMA_MODE="+e.DB_SCHEMA_MODE)}})'
+grep -nE '^(NODE_ENV|DB_SCHEMA_MODE)=' .env || echo "neither is in .env"
+grep -cE '^DB_(HOST|PORT|NAME|USER|PASSWORD)=' .env
+```
+
+Stop if `flowtrium-backend` lists any `DB_` name from PM2, or if `NODE_ENV` is `development` or `test` anywhere. Both must be corrected at their source first.
+
+**A4. Build, and ask before starting.** The running process is not affected.
+
+```bash
+git merge --ff-only "$RELEASE" && test "$(git rev-parse HEAD)" = "$RELEASE" && npm run build
+DB_SCHEMA_MODE=validate node dist/scripts/check-schema.js
+```
+
+Expected: `PostgreSQL 18.6`, `login postgres (SUPERUSER)`, `Configured schema mode: validate`, `The schema fits this backend.` **On anything else do not restart**: each line names schema that the old startup would have created silently. Go back with A6.
+
+**A5. Configure and restart once.**
+
+```bash
+grep -q '^DB_SCHEMA_MODE=' .env || printf '\nDB_SCHEMA_MODE=validate\n' >> .env
+grep '^DB_SCHEMA_MODE=' .env                         # expected: one line, validate
+pm2 restart "$PM2_APP"
+sleep 10; pm2 logs "$PM2_APP" --lines 40 --nostream   # "Database schema validated (login postgres)", then "Server running on"
+curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$(grep -E '^PORT=' .env | cut -d= -f2 | grep . || echo 4000)/api/no-such-route"   # 401 or 404
+snapshot after-A
+compare before-A after-A                             # expected: IDENTICAL. No start adds a redundant constraint any more.
+```
+
+The setting is belt and braces. Without it the build validates anyway, and `sync`, `force`, `alter` or a misspelling stop the start.
+
+**A6. Back out.**
+
+```bash
+sudo cat "$KEEP/env-before-A" > .env
+rm -r dist && sudo cp -a "$KEEP/dist-before-A" dist && sudo chown -R "$(id -u):$(id -g)" dist
+git switch --detach "$BASELINE"
+pm2 restart "$PM2_APP"
+```
+
+The old backend then alters the schema at its start again, as it always did, including new redundant constraints. Prefer correcting forward.
+
+## Phase B: restricted application role
+
+**B1. Read-only preflight.** Keep the output. Stop if it does not end with `preflight passed`.
+
+```bash
+sudo cp -r migrations/database-role migrations/canonical-lineage "$SQL/" && sudo chown -R postgres:postgres "$SQL"
+as_admin -v app_role="$APP_ROLE" -f "$SQL/database-role/01-preflight.sql" 2>&1 | tee >(keep preflight-B.txt)
+for other in $(sudo -u postgres psql -XAt -d postgres -c "SELECT datname FROM pg_database WHERE datallowconn AND datname NOT IN ('$DB')"); do
+  echo "== $other"; sudo -u postgres psql -X -v ON_ERROR_STOP=1 -v app_role=public -d "$other" -f "$SQL/database-role/06-other-database.sql"
+done
+```
+
+Read it as follows:
+
+| Finding | Meaning |
+|---|---|
+| Rights for PUBLIC on Flowtrium tables, or default privileges | Stop. The grants in B4 refuse such a role too. |
+| `public_may_create = t` | Stop. Removing it concerns every login and is a separate decision. |
+| Tables not owned by `postgres` | Stop and explain them first. Ownership is not transferred. |
+| A table without a manifest entry | Expected only for tables this backend does not use. |
+| `everyone_may_connect = t` for other databases | Normal default. B3 closes it for this one role. |
+| `isolation: ...` for another database | Something there is open to everyone. It is not changed for Flowtrium's sake: tell its owner. B3 keeps `flowtrium_app` out regardless. |
+
+**B2. Create the role without a password, then set one.** The password is generated on the server, never displayed, never an argument of a program, and kept out of the PostgreSQL log. If pgaudit or another audit extension is installed, stop and settle its logging first.
+
+```bash
+sudo -u postgres pg_dumpall --globals-only | keep globals-before-B.sql     # contains password hashes: root only
+as_admin -v app_role="$APP_ROLE" -f "$SQL/database-role/02-create-role.sql"
+sudo sh -c "umask 077; openssl rand -hex 32 | tr -d '\n' > $PW_FILE"
+sudo sh -c "{ echo \"SET log_statement = 'none'; SET log_min_duration_statement = -1; SET log_min_error_statement = 'panic'; SET pg_stat_statements.track = 'none';\"
+              printf \"ALTER ROLE $APP_ROLE PASSWORD '%s';\\n\" \"\$(cat $PW_FILE)\"; } | sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d $DB"
+```
+
+**B3. Connection rules (own approval: this edits `pg_hba.conf`).** PostgreSQL uses the first rule that matches. These lines go **above every other rule**, name only `flowtrium_app`, and therefore change nothing for any other login or database:
+
+```text
+# Flowtrium backend: its own database from this server, and nothing else.
+host    flowtrium    flowtrium_app    127.0.0.1/32    scram-sha-256
+host    flowtrium    flowtrium_app    ::1/128         scram-sha-256
+host    all          flowtrium_app    all             reject
+local   all          flowtrium_app                    reject
+```
+
+If `DB_HOST` is not this server, replace the two addresses by the backend's. Why rules and not `REVOKE CONNECT ... FROM PUBLIC`: that would change the other databases for everyone. Rules placed below a general `host all all` line have no effect; CI tests both positions.
+
+```bash
+HBA=$(sudo -u postgres psql -XAt -c 'SHOW hba_file')
+sudo cat "$HBA" | keep pg_hba-before-B.conf
+sudoedit "$HBA"                                       # insert the block at the top
+sudo -u postgres psql -X -c "SELECT line_number, type, database, user_name, address, auth_method, error FROM pg_hba_file_rules ORDER BY line_number LIMIT 12"
+# only when the four rules come first and no row has an error:
+sudo -u postgres psql -X -c "SELECT pg_reload_conf()"  # no restart; existing sessions continue
+```
+
+Back out: restore the saved file (`sudo sh -c "cat $KEEP/pg_hba-before-B.conf > $HBA"`) and reload again.
+
+**B4. Grants, verification, isolation.** The backend still runs as `postgres`.
+
+```bash
+as_admin -v app_role="$APP_ROLE" -f "$SQL/database-role/03-grants.sql"          # granted to flowtrium_app
+as_admin -v app_role="$APP_ROLE" -f "$SQL/database-role/04-verify-role.sql"     # role flowtrium_app verified
+try() { sudo sh -c "PGPASSWORD=\$(cat $PW_FILE) psql -X -h 127.0.0.1 -U $APP_ROLE -d '$1' -c 'SELECT current_user, current_database()'"; }
+try "$DB"                                             # works
+for other in postgres $(sudo -u postgres psql -XAt -d postgres -c "SELECT datname FROM pg_database WHERE datallowconn AND datname NOT IN ('$DB', 'postgres')"); do try "$other"; done
+                                                      # every one: pg_hba.conf rejects connection
+sudo cat "$PW_FILE" | ( read -r DB_PASSWORD || true; export DB_PASSWORD DB_USER="$APP_ROLE" DB_SCHEMA_MODE=validate; node dist/scripts/check-schema.js )
+                                                      # login flowtrium_app, no (SUPERUSER), "The schema fits this backend."
+```
+
+**B5. Switch the backend.** Choose a quiet time. The connection pool belongs to the process, so one restart replaces all connections; requests fail for a few seconds.
+
+```bash
+keep env-before-B < .env
+umask 077
+{ grep -vE '^(DB_USER|DB_PASSWORD|DB_SCHEMA_MODE)=' .env; printf '\nDB_USER=%s\nDB_PASSWORD=' "$APP_ROLE"; sudo cat "$PW_FILE"; printf '\nDB_SCHEMA_MODE=validate\n'; } > .env.new
+grep -cE '^(DB_USER|DB_PASSWORD|DB_SCHEMA_MODE)=.+' .env.new      # expected: 3
+chmod --reference=.env .env.new && chown --reference=.env .env.new && mv .env.new .env
+snapshot before-B
+pm2 restart "$PM2_APP"
+sleep 10; pm2 logs "$PM2_APP" --lines 60 --nostream                # "Database schema validated (login flowtrium_app)", "Server running on"
+```
+
+**B6. Verify.**
+
+```bash
+as_admin -c "SELECT usename, client_addr, COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND usename IS NOT NULL GROUP BY 1, 2"
+                                                      # flowtrium_app only. Another login is another program: identify it.
+curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$(grep -E '^PORT=' .env | cut -d= -f2 | grep . || echo 4000)/api/no-such-route"   # 401 or 404
+pm2 describe "$PM2_APP" | grep -E 'status|restarts'    # online, restarts not climbing
+snapshot after-B
+compare before-B after-B                              # expected: IDENTICAL
+pm2 logs "$PM2_APP" --lines 2000 --nostream | grep -iE 'permission denied|42501' || echo "nothing denied"
+```
+
+**B7. Smoke tests by a person**, in a test project with test accounts. The right column says what CI could not cover.
+
+| Module | Do | Only testable here |
+|---|---|---|
+| Sign-in | Owner, Manager, Employee: sign in, refresh, sign out; reset a password | e-mail delivery |
+| Projects and tasks | Create project, member, milestone, task, subtask; assign, comment, change status | |
+| Design approvals | Upload, submit, request changes, submit again, approve; open the file | Drive copy appears within 5 minutes |
+| Files, folders, export | Upload, new version, move, rename, delete; run an export | Drive storage |
+| Notifications, calendar, search, reports, dashboard | Open each; mark a notification as read | |
+| Attendance and devices | Check in and out; add and revoke a test device | real desktop agent |
+| Administration | Department, holiday, schedule, template, role permissions (change and change back), invitation (send, cancel) | invitation e-mail |
+| Google Drive, Chat, Calendar | Status page; list calendars; open Messages; send one test message | token refresh, real API |
+| WorkZen and tracking | Status page, Tracking screen, one attendance event arriving | real webhook, token refresh |
+| Live screens, if licensed | Link, start, view and stop one session with a consenting colleague | real ticket and stream |
+| Licensing (Super Admin) | Open organisations, requests and the audit log | |
+| Support | Nothing: its routes are not part of this backend | |
+
+Delete the test project at the end. Repeat the last command of B6 after an hour and after a day, when the hourly and daily jobs have run.
+
+**B8. A right is missing.** Sign: `permission denied` or `42501` in the log, and one feature failing.
+
+1. Users blocked? Go back first (B9). It takes one restart.
+2. Find the statement: `sudo grep -A2 'permission denied' /var/log/postgresql/postgresql-18-main.log | tail`.
+3. Add exactly that right to `migrations/database-role/manifest.sql` with its reason, reviewed and tested like code.
+4. Copy the folder to `$SQL` again and repeat `03-grants.sql` and `04-verify-role.sql`. The right works at once, without a restart.
+
+Never `GRANT ALL`, never make the role an owner or a superuser.
+
+**B9. Back out, before phase C.**
+
+```bash
+sudo cat "$KEEP/env-before-B" > .env && pm2 restart "$PM2_APP"       # back to postgres, still validating
+as_admin -v app_role="$APP_ROLE" -f "$SQL/database-role/05-drop-role.sql"     # optional; refuses while the role is connected
+```
+
+Data written meanwhile is ordinary data and stays. The four connection rules are harmless without the role.
+
+**B10. Close.** `sudo rm "$PW_FILE"` once everything is settled; `.env` holds the password. `$KEEP` holds the old `.env` and password hashes: delete it after the agreed retention. The `postgres` password, role and ownership are unchanged.
+
+## Phase C: canonical-lineage structure
+
+Only after B has run without a denied statement for the agreed time. Additive; no business row changes; the backend keeps running. `lock_timeout` is 5 seconds, so a busy moment makes it stop without effect: repeat.
+
+```bash
+test "$(sudo grep -c . "$KEEP/constraints-after-B.txt")" -gt 0 && echo "phase B evidence present"
+sudo -u postgres pg_dump -Fc "$DB" | keep "flowtrium-before-C.dump"
+snapshot before-C
+for f in 00-roles.sql 01-structure.sql 04-operator-grants.sql; do as_admin -f "$SQL/canonical-lineage/$f" || break; done
+as_admin -v app_role="$APP_ROLE" -f "$SQL/canonical-lineage/05-verify-boundary.sql"    # boundary verified for flowtrium_app
+as_admin -v app_role="$APP_ROLE" -f "$SQL/database-role/04-verify-role.sql"            # still exactly the manifest
+snapshot after-C
+compare before-C after-C      # expected: only ADDED lines: 7 tables, 6 columns, their rules, keys, functions and triggers
+pm2 restart "$PM2_APP"        # proves now, while going back is easy, that it starts on the new schema
+```
+
+If `01-structure.sql` stops in part A, C or D, the message names the index; its header explains how to continue. Part B is one transaction: all or nothing.
+
+**Back out, while unused:** `pm2 stop "$PM2_APP"`, then `as_admin -f "$SQL/canonical-lineage/03-rollback-structure.sql"`, then `pm2 start "$PM2_APP"` and `snapshot rolled-back; compare before-C rolled-back`. It refuses as soon as an approval, decision, round, event, link, canonical reference or soft deletion exists. Going back to `postgres` after C requires this first, because the backend refuses a superuser on that schema.
+
+## Phase D: canonical workflow and activation (not yet releasable)
+
+Needs a backend and a frontend that do not exist yet. Fixed already, because the database enforces it:
+
+1. The D backend's tables are added to the manifest with SELECT and INSERT at most on history, and granted before it starts.
+2. Business writes are stopped for the activation window (announce it; it lasts minutes).
+3. A named operator with a personal login reads the fingerprint, issues an approval and runs `02-reconcile.sql`. Never `postgres`.
+
+What the **database** enforces during activation, whatever people do:
+
+- an approval for exactly the reviewed state, used once, at most 72 hours old;
+- exactly one login other than superusers can write the workflow, and it fails none of the role checks;
+- no login other than that one and registered operators is connected to this database. Sessions of other databases do not matter, and no session is ever ended;
+- all writes in the database wait while the reconciliation runs; anything inconsistent undoes the whole transaction, including the use of the approval.
+
+What remains **procedure**, because no database can enforce it:
+
+- who is made an operator, and that issuer and executor are different people if you want that;
+- that nobody with the `postgres` password or root on the server interferes, before, during or after;
+- announcing the window, and closing administrator sessions and backups. If one is open, the activation refuses: close it yourself and repeat with the same approval.
+
+**After activation: forward only.** Do not return to `postgres`, to an older backend, or to a dump taken before activation.
+
+- The backend does not start or misbehaves: correct it forward. The history stays protected while it is stopped.
+- A right is missing: B8.
+- The password leaked: repeat the password part of B2, write `.env`, restart once.
+- The data of the reconciliation is questioned: the quarantine table holds the removed rows verbatim, and decisions are superseded, never rewritten.
 
 ## What the role may do
 
-The manifest is `migrations/database-role/manifest.sql`. Anything not listed is denied.
+`migrations/database-role/manifest.sql` is the complete list; everything else is denied.
 
 | Rights | Tables |
 |---|---|
@@ -213,14 +312,12 @@ The manifest is `migrations/database-role/manifest.sql`. Anything not listed is 
 | SELECT, INSERT, UPDATE, DELETE | 36 tables of ordinary working data |
 | none | all canonical-lineage tables, and every table nobody has reviewed |
 
-Besides that: `CONNECT` and `TEMPORARY` on this database (Sequelize's `findOrCreate` uses a temporary function), `USAGE` on schema `public`, and `USAGE` on the sequences behind the id columns it fills.
+Besides that: `CONNECT` and `TEMPORARY` on this database (Sequelize's `findOrCreate` uses a temporary function), `USAGE` on schema `public`, `USAGE` on the sequences behind the id columns it fills. No TRUNCATE, REFERENCES, TRIGGER or MAINTAIN, no grant option, no ownership, no membership, no default privileges.
 
-It is not a superuser, owns nothing, is a member of no role, and cannot create, alter, truncate or drop anything in the schema, pass on rights, switch off triggers, or issue or use an approval.
-
-Rules for later migrations: run them as `postgres`, add every new table of the application to the manifest in the same change, and run `03-grants.sql` and `04-verify-role.sql` after the migration and before the new backend starts. There are no default privileges on purpose.
+Every later migration runs as `postgres`, adds its tables to the manifest in the same change, and is followed by `03-grants.sql` and `04-verify-role.sql` before the new backend starts.
 
 ## Known limits
 
-- The role can still connect to other databases on the server if those allow everyone (`CONNECT` is granted to PUBLIC by default). It has no rights on their tables unless they grant some to everyone. Changing that concerns the other databases and is out of scope.
-- Whoever controls the server or the `postgres` login can bypass all of this. Keep `postgres` for administration only.
+- Whoever holds the `postgres` password or root on the server can bypass all of this. After phase B, use `postgres` for administration only.
 - The application can still change and delete ordinary working data; that is its job. Only the canonical history is protected against it.
+- `postgres` can still reach every database; that is unchanged and out of scope.

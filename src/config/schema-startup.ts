@@ -13,12 +13,26 @@ import type { Sequelize } from 'sequelize-typescript';
  */
 export type SchemaMode = 'sync' | 'validate';
 
-/** DB_SCHEMA_MODE decides. Without it, NODE_ENV=production validates and everything else synchronises, as before. */
-export function configuredSchemaMode(env: NodeJS.ProcessEnv = process.env): SchemaMode {
-  const value = env.DB_SCHEMA_MODE?.trim().toLowerCase();
-  if (!value) return env.NODE_ENV === 'production' ? 'validate' : 'sync';
-  if (value === 'sync' || value === 'validate') return value;
-  throw new Error('DB_SCHEMA_MODE must be "sync" or "validate"');
+/** True for the build (dist/*.js), which is what production runs. `npm run dev` and Jest run the TypeScript source. */
+const IS_BUILD = __filename.endsWith('.js');
+
+/**
+ * Synchronising is for development only, and development has to be evident: NODE_ENV is "development" or "test", or the TypeScript
+ * source runs with no NODE_ENV (`npm run dev`). Everything else is production, including a build with no settings at all.
+ * In production a missing or empty DB_SCHEMA_MODE validates, and "sync", "force", "alter" or any other value stops the start.
+ */
+export function configuredSchemaMode(env: NodeJS.ProcessEnv = process.env, isBuild: boolean = IS_BUILD): SchemaMode {
+  const value = (env.DB_SCHEMA_MODE ?? '').trim().toLowerCase();
+  const declared = (env.NODE_ENV ?? '').trim().toLowerCase();
+  const development = declared === 'development' || declared === 'test' || (declared === '' && !isBuild);
+  if (value === 'validate') return 'validate';
+  if (value === '') return development ? 'sync' : 'validate';
+  if (value === 'sync' && development) return 'sync';
+  throw new Error(
+    value === 'sync'
+      ? 'DB_SCHEMA_MODE=sync is refused in production: it would alter the database. Use DB_SCHEMA_MODE=validate and apply migrations.'
+      : 'DB_SCHEMA_MODE must be "validate", or "sync" in development',
+  );
 }
 
 interface ColumnRow {

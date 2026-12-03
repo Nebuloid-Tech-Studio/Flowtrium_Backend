@@ -71,9 +71,28 @@ jobs:
         if: success() || failure()
         env:
           CANONICAL_LINEAGE_DB_TESTS: '1'
+          # One test rewrites pg_hba.conf of this container and restores it.
+          DISPOSABLE_POSTGRES_SERVER: '1'
         run: >-
           npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNNER_TEMP/startup-and-role.json"
           src/__tests__/schema-startup.db.test.ts
+
+      - name: Every other module, as the restricted role
+        if: success() || failure()
+        env:
+          CANONICAL_LINEAGE_DB_TESTS: '1'
+        run: >-
+          npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNNER_TEMP/modules-restricted.json"
+          src/__tests__/restricted-role-modules.db.test.ts
+
+      - name: The live-screens suite, as the restricted role
+        if: success() || failure()
+        env:
+          WORKZEN_LIVE_DB_TESTS: '1'
+          WORKZEN_LIVE_RESTRICTED_ROLE: '1'
+        run: >-
+          npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNNER_TEMP/live-screens-restricted.json"
+          src/__tests__/workzen-live.db.test.ts
 
       - name: The deployed backend's whole design workflow suite, on the migrated schema
         if: success() || failure()
@@ -100,7 +119,7 @@ jobs:
         run: |
           status=0
           echo "## PostgreSQL ${{ matrix.postgres }}" | tee -a "$GITHUB_STEP_SUMMARY"
-          for name in lineage startup-and-role design-workflow design-workflow-restricted; do
+          for name in lineage startup-and-role modules-restricted live-screens-restricted design-workflow design-workflow-restricted; do
             file="$RUNNER_TEMP/$name.json"
             if [ ! -s "$file" ]; then
               echo "### $name: no results (the suite did not run)" | tee -a "$GITHUB_STEP_SUMMARY"

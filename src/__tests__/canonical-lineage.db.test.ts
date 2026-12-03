@@ -895,6 +895,30 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
       expect(reconcile(db, 'ci-1', print)).toMatchObject({ ok: true });
     });
 
+    it('is refused when another login can also write the workflow, even a harmless-looking one', () => {
+      const db = copyOf(MIGRATED);
+      const writer = 'lineage_ci_second_writer';
+      sql('postgres', `CREATE ROLE ${writer} LOGIN`);
+      try {
+        sql(db, `GRANT UPDATE ON task_deliverable_versions TO ${writer}`);
+        refusedActivation(db, /several logins can write the workflow \(.*lineage_ci_second_writer/);
+        sql(db, `REVOKE ALL ON task_deliverable_versions FROM ${writer}`);
+      } finally {
+        sql(db, `DROP OWNED BY ${writer}`);
+        sql('postgres', `DROP ROLE ${writer}`);
+      }
+      expect(reconcile(db, 'ci-1', sql(db, 'SELECT fingerprint FROM lineage_reconciliation_approvals'))).toMatchObject({ ok: true });
+    });
+
+    it('ignores the sessions of other databases, and ends nobody', async () => {
+      const db = copyOf(MIGRATED);
+      const print = approved(db);
+      const elsewhere = psqlAsync('postgres', ['-c', `SELECT pg_sleep(5); SELECT 'still here'`], ADMIN);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expect(reconcile(db, 'ci-1', print)).toMatchObject({ ok: true });
+      expect(await elsewhere).toMatchObject({ ok: true, out: expect.stringContaining('still here') });
+    });
+
     it('is not disturbed by the connections of the restricted application', async () => {
       const db = copyOf(MIGRATED);
       const print = approved(db);

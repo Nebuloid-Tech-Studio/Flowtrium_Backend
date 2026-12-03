@@ -1,5 +1,7 @@
 import { spawn, spawnSync } from 'child_process';
+import crypto from 'crypto';
 import path from 'path';
+import type { Sequelize } from 'sequelize';
 
 // Runs the real migration files with the real psql client, the way an administrator would, against a LOCAL server only.
 
@@ -89,6 +91,57 @@ export function createApplicationRole(database: string, login: Login): void {
 
 export const grantApplicationRole = (database: string, login: Login): void =>
   mustRun(database, '../database-role/03-grants.sql', [`app_role=${login.user}`]);
+
+export interface RestrictedConnection {
+  /** The application's own connection object, freshly loaded and logged in as the restricted role. */
+  db: Sequelize;
+  role: string;
+  /** Every statement PostgreSQL refused for lack of a right, also when the application caught the error. */
+  denied: string[];
+  /** Every successful write as `table:INSERT`, `table:UPDATE` or `table:DELETE`. */
+  writes: Set<string>;
+}
+
+/**
+ * Replaces an administrator's connection by the restricted role with the reviewed grants. Everything the test imports afterwards uses
+ * it. The caller restores process.env and, after dropping the database, the role.
+ */
+export async function connectRestricted(database: string, current: { close(): Promise<void> }): Promise<RestrictedConnection> {
+  const login: Login = { user: `restricted_ci_${crypto.randomBytes(6).toString('hex')}`, password: crypto.randomBytes(12).toString('hex') };
+  createApplicationRole(database, login);
+  await current.close();
+  jest.resetModules();
+  Object.assign(process.env, { DB_USER: login.user, DB_PASSWORD: login.password });
+  const db = (await import('../../config/database')).default as unknown as Sequelize;
+  const denied: string[] = [];
+  const writes = new Set<string>();
+
+  const run = db.query.bind(db) as unknown as (...args: unknown[]) => Promise<unknown>;
+  (db as unknown as { query: unknown }).query = async (...args: unknown[]) => {
+    const text = typeof args[0] === 'string' ? args[0] : String((args[0] as { query?: string } | undefined)?.query ?? '');
+    try {
+      const result = await run(...args);
+      for (const [, table] of text.matchAll(/\bINSERT INTO "(\w+)"/g)) {
+        writes.add(`${table}:INSERT`);
+        if (/\bDO UPDATE SET\b/.test(text)) writes.add(`${table}:UPDATE`);
+      }
+      for (const [, table] of text.matchAll(/\bUPDATE "(\w+)" SET\b/g)) writes.add(`${table}:UPDATE`);
+      for (const [, table] of text.matchAll(/\bDELETE FROM "(\w+)"/g)) writes.add(`${table}:DELETE`);
+      return result;
+    } catch (error) {
+      const failure = error as { message?: string; original?: { code?: string } };
+      if (failure.original?.code === '42501') denied.push(`${failure.message} <- ${text.slice(0, 200)}`);
+      throw error;
+    }
+  };
+
+  const [who] = (await db.query(`SELECT current_user::text AS "role", current_setting('is_superuser') AS "superuser"`))[0] as Array<{
+    role: string;
+    superuser: string;
+  }>;
+  if (who.role !== login.user || who.superuser !== 'off') throw new Error(`expected the restricted role, connected as ${who.role}`);
+  return { db, role: login.user, denied, writes };
+}
 
 /** Roles, the whole structural migration and the operator grants. */
 export function applyStructure(database: string): void {
