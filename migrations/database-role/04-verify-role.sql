@@ -12,14 +12,18 @@ DECLARE app name := current_setting('flowtrium.app_role'); found_here text;
 BEGIN
   SELECT string_agg(p, '; ') INTO found_here FROM pg_temp.application_role_problems(app) p;
   IF found_here IS NOT NULL THEN RAISE EXCEPTION 'role verification failed: %', found_here; END IF;
+  -- A wanted right must cover the whole table. An unwanted right must be absent even on a single column.
+  -- These inquiries include effective inherited and PUBLIC grants; inspecting relacl alone does not.
   SELECT string_agg(format('%s on %s (%s)', right_name, relname, CASE WHEN wanted THEN 'missing' ELSE 'not in the manifest' END), ', ')
     INTO found_here
     FROM (SELECT c.relname, p.right_name, COALESCE(m.privileges LIKE '%' || p.right_name || '%', false) AS wanted,
-                 has_table_privilege(app, c.oid, p.right_name) AS held
+                 has_table_privilege(app, c.oid, p.right_name) AS held,
+                 CASE WHEN p.right_name = 'DELETE' THEN has_table_privilege(app, c.oid, p.right_name)
+                      ELSE has_any_column_privilege(app, c.oid, p.right_name) END AS any_held
             FROM pg_class c CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE')) p(right_name)
             LEFT JOIN application_manifest m ON m.tbl = c.relname
            WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm')) x
-   WHERE wanted <> held;
+   WHERE (wanted AND NOT held) OR (NOT wanted AND any_held);
   IF found_here IS NOT NULL THEN RAISE EXCEPTION 'role verification failed: %', found_here; END IF;
   RAISE NOTICE 'role % verified', app;
 END $$;

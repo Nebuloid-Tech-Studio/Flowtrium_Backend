@@ -459,7 +459,7 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
     for (const who of [OPERATOR, PURGER, UNREGISTERED]) {
       sql('postgres', `CREATE ROLE ${who.user} LOGIN PASSWORD '${who.password}'`);
     }
-    sql('postgres', `GRANT lineage_migration_operator TO ${OPERATOR.user}, ${UNREGISTERED.user}; GRANT lineage_purge_operator TO ${PURGER.user}`);
+    sql('postgres', `GRANT lineage_migration_operator TO ${OPERATOR.user}; GRANT lineage_purge_operator TO ${PURGER.user}`);
 
     sql('postgres', `CREATE DATABASE "${BASE}"`);
     await buildFixture();
@@ -793,7 +793,14 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
       ['a shared superuser login', ADMIN, /superuser login does not identify an operator/],
     ])('refuses issuance by %s', (_name, who, reason) => {
       const db = copyOf(MIGRATED);
-      refused(db, issue('ci-1', 'a'.repeat(32)), reason, who);
+      // An unregistered operator really can write columns through the group. Confine that unsafe fixture to this refusal test;
+      // keeping it as a writer in every other database would correctly block the activation boundary now.
+      if (who === UNREGISTERED) sql('postgres', `GRANT lineage_migration_operator TO ${who.user}`);
+      try {
+        refused(db, issue('ci-1', 'a'.repeat(32)), reason, who);
+      } finally {
+        if (who === UNREGISTERED) sql('postgres', `REVOKE lineage_migration_operator FROM ${who.user}`);
+      }
       expect(count(db, 'lineage_reconciliation_approvals')).toBe(0);
     });
 
@@ -908,6 +915,59 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
         sql('postgres', `DROP ROLE ${writer}`);
       }
       expect(reconcile(db, 'ci-1', sql(db, 'SELECT fingerprint FROM lineage_reconciliation_approvals'))).toMatchObject({ ok: true });
+    });
+
+    it.each<[string, string]>([
+      ['column-only UPDATE', 'GRANT UPDATE ("approvalStatus") ON task_deliverable_versions TO WRITER'],
+      ['column-only INSERT', 'GRANT INSERT (title) ON tasks TO WRITER'],
+      ['PUBLIC column UPDATE', 'GRANT UPDATE ("approvalStatus") ON task_deliverable_versions TO PUBLIC'],
+      ['PUBLIC column INSERT', 'GRANT INSERT (title) ON tasks TO PUBLIC'],
+      ['inherited column UPDATE from a NOLOGIN role',
+        'GRANT UPDATE ("approvalStatus") ON task_deliverable_versions TO WRITER_GROUP; GRANT WRITER_GROUP TO WRITER WITH INHERIT TRUE, SET FALSE'],
+      ['column INSERT reachable only by SET ROLE',
+        'GRANT INSERT (title) ON tasks TO WRITER_GROUP; GRANT WRITER_GROUP TO WRITER WITH INHERIT FALSE, SET TRUE'],
+      ['ownership reachable only by SET ROLE, even after revoking its own grants',
+        'ALTER TABLE task_deliverable_versions OWNER TO WRITER_GROUP; REVOKE ALL ON task_deliverable_versions FROM WRITER_GROUP; GRANT WRITER_GROUP TO WRITER WITH INHERIT FALSE, SET TRUE'],
+      ['a callable SECURITY DEFINER writer',
+        `CREATE FUNCTION public.extra_writer() RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public
+           AS 'UPDATE public.task_deliverable_versions SET "updatedAt" = "updatedAt"';
+         REVOKE ALL ON FUNCTION public.extra_writer() FROM PUBLIC; GRANT EXECUTE ON FUNCTION public.extra_writer() TO WRITER`],
+      ['a SECURITY DEFINER writer callable through PUBLIC',
+        `CREATE FUNCTION public.extra_writer() RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public
+           AS 'UPDATE public.task_deliverable_versions SET "updatedAt" = "updatedAt"'`],
+      ['an unregistered operator with inherited column writes', 'GRANT lineage_migration_operator TO WRITER WITH INHERIT TRUE, SET FALSE'],
+    ])('refuses an additional effective writer: %s', (_name, setup) => {
+      const db = copyOf(MIGRATED);
+      const writer = `lineage_ci_column_writer_${run}`;
+      const group = `lineage_ci_column_group_${run}`;
+      sql('postgres', `CREATE ROLE ${writer} LOGIN NOINHERIT; CREATE ROLE ${group} NOLOGIN`);
+      try {
+        sql(db, setup.replace(/WRITER_GROUP/g, group).replace(/WRITER/g, writer));
+        // This is an authorization test, not a session test: the extra login is not connected during activation.
+        refusedActivation(db, new RegExp(`several logins can write the workflow \\(.*${writer}`));
+      } finally {
+        // The ownership scenario must restore the table first: DROP OWNED would otherwise try to drop protected history.
+        sql(db, `ALTER TABLE task_deliverable_versions OWNER TO ${ADMIN.user}`);
+        sql(db, `DROP OWNED BY ${writer}, ${group}`);
+        sql('postgres', `DROP ROLE ${writer}; DROP ROLE ${group}`);
+      }
+    });
+
+    it('does not count a NOLOGIN privilege holder when a login can neither inherit it nor SET ROLE to it', () => {
+      const db = copyOf(MIGRATED);
+      const reader = `lineage_ci_nonwriter_${run}`;
+      const group = `lineage_ci_unreachable_${run}`;
+      sql('postgres', `CREATE ROLE ${reader} LOGIN; CREATE ROLE ${group} NOLOGIN`);
+      try {
+        sql(db, `GRANT UPDATE ("approvalStatus") ON task_deliverable_versions TO ${group};
+                 GRANT ${group} TO ${reader} WITH INHERIT FALSE, SET FALSE`);
+        expect(sql(db, `SELECT has_any_column_privilege('${reader}', 'task_deliverable_versions', 'UPDATE')`)).toBe('f');
+        expect(sql(db, `SELECT pg_has_role('${reader}', '${group}', 'SET')`)).toBe('f');
+        expect(reconcile(db, 'ci-1', approved(db))).toMatchObject({ ok: true });
+      } finally {
+        sql(db, `DROP OWNED BY ${reader}, ${group}`);
+        sql('postgres', `DROP ROLE ${reader}; DROP ROLE ${group}`);
+      }
     });
 
     it('ignores the sessions of other databases, and ends nobody', async () => {

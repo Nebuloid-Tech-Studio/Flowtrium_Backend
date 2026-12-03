@@ -409,7 +409,14 @@ live('every other module as the restricted application role (PostgreSQL)', () =>
     await statuses.ensureAssignedTaskStatus();
     expect(await driveSync.syncPendingDesigns()).toMatchObject({ failed: 0 });
     await retention.retentionReport();
-    await retention.runRetentionCleanup();
+    const previousCleanup = process.env.DESIGN_RETENTION_CLEANUP_ENABLED;
+    try {
+      process.env.DESIGN_RETENTION_CLEANUP_ENABLED = 'true'; // disposable fixture only; keep the production safety switch intact
+      await expect(retention.runRetentionCleanup({ organizationId: org })).resolves.toMatchObject({ failed: 0 });
+    } finally {
+      if (previousCleanup === undefined) delete process.env.DESIGN_RETENTION_CLEANUP_ENABLED;
+      else process.env.DESIGN_RETENTION_CLEANUP_ENABLED = previousCleanup;
+    }
     await liveScreens.runLiveScreensMaintenance();
   });
 

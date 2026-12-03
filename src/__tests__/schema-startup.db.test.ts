@@ -120,6 +120,22 @@ live('backend startup and the restricted application role (PostgreSQL)', () => {
     ...extra,
   });
 
+  /** Runs only the read-only command, with the same settings as a real startup. */
+  function ask(db: string, login: Login = APP, extra: NodeJS.ProcessEnv = VALIDATE) {
+    const before = schemaDump(db);
+    const check = spawnSync('node', [path.join(ROOT, 'dist/scripts/check-schema.js')], {
+      cwd: work,
+      env: backendEnv(db, login, extra),
+      encoding: 'utf8',
+    });
+    const text = check.stdout + check.stderr;
+    // CI's administrator has the same synthetic name and password; its permitted login label is not a password disclosure.
+    if (login.password !== login.user) expect(text).not.toContain(login.password);
+    expect(text).not.toMatch(/Bootstrap completed|Server running on/);
+    expect(schemaDump(db)).toBe(before);
+    return { status: check.status, text };
+  }
+
   async function freePort(): Promise<number> {
     const server = net.createServer();
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -294,21 +310,74 @@ live('backend startup and the restricted application role (PostgreSQL)', () => {
       const db = copyOf(GRANTED);
       sql(db, change);
       await refusesToStart(db, APP, reason, VALIDATE);
+      expect(ask(db)).toEqual({ status: 1, text: expect.stringMatching(reason) });
     });
 
     it('can be asked beforehand, without starting anything', () => {
-      const ask = (db: string) => {
-        const check = spawnSync('node', [path.join(ROOT, 'dist/scripts/check-schema.js')], {
-          cwd: work,
-          env: backendEnv(db, APP, VALIDATE),
-          encoding: 'utf8',
-        });
-        return { status: check.status, text: check.stdout + check.stderr };
-      };
       expect(ask(MIGRATED)).toEqual({ status: 0, text: expect.stringContaining('The schema fits this backend.') });
       const db = copyOf(GRANTED);
       sql(db, 'ALTER TABLE tasks DROP COLUMN description');
       expect(ask(db)).toEqual({ status: 1, text: expect.stringContaining('column tasks.description is missing') });
+    });
+  });
+
+  describe('the read-only readiness command and actual startup agree', () => {
+    it.each<[string, string, Login, NodeJS.ProcessEnv, boolean]>([
+      ['today, no settings', BASE, ADMIN, {}, true],
+      ['today, explicit production validation', BASE, ADMIN, { NODE_ENV: 'production', ...VALIDATE }, true],
+      ['today, unknown NODE_ENV', BASE, ADMIN, { NODE_ENV: 'prod' }, true],
+      ['restricted, before migration', GRANTED, APP, VALIDATE, true],
+      ['restricted, a development sync request without CREATE', GRANTED, APP, { ...DEVELOPMENT, DB_SCHEMA_MODE: 'sync' }, true],
+      ['migrated, restricted and no settings', MIGRATED, APP, {}, true],
+      ['migrated, restricted with a development sync request', MIGRATED, APP, { ...DEVELOPMENT, DB_SCHEMA_MODE: 'sync' }, true],
+      ['migrated, superuser', MIGRATED, ADMIN, VALIDATE, false],
+      ['migrated, superuser with a development sync request', MIGRATED, ADMIN, { ...DEVELOPMENT, DB_SCHEMA_MODE: 'sync' }, false],
+    ])('%s', async (_name, template, login, settings, allowed) => {
+      const db = copyOf(template);
+      const check = ask(db, login, settings);
+      expect(check.text).toContain('Schema compatibility: PASS');
+      expect(check.text).toContain(`Database-role authorization: ${allowed ? 'PASS' : 'FAIL'}`);
+      expect(check.status).toBe(allowed ? 0 : 1);
+      expect(check.text).toContain(`Startup readiness: ${allowed ? 'PASS' : 'FAIL'}`);
+      if (allowed) await startsWell(db, login, settings);
+      else await refusesToStart(db, login, /requires a restricted application login/, settings);
+    });
+
+    it.each(['sync', 'force', 'alter', 'validat'])('both refuse production DB_SCHEMA_MODE=%s without changing anything', async (mode) => {
+      const db = copyOf(BASE);
+      const settings = { NODE_ENV: 'production', DB_SCHEMA_MODE: mode };
+      expect(ask(db, ADMIN, settings)).toEqual({ status: 1, text: expect.stringContaining('DB_SCHEMA_MODE') });
+      await refusesToStart(db, ADMIN, /DB_SCHEMA_MODE/, settings);
+    });
+
+    it('both refuse a canonical login with a column-only boundary violation', async () => {
+      const db = copyOf(MIGRATED);
+      sql(db, `GRANT REFERENCES (id) ON tasks TO ${APP.user}`);
+      const check = ask(db);
+      expect(check.status).toBe(1);
+      expect(check.text).toContain('Schema compatibility: PASS');
+      expect(check.text).toContain('Database-role authorization: FAIL');
+      await refusesToStart(db, APP, /may truncate, reference or add triggers/, VALIDATE);
+    });
+
+    it('does not certify or perform development DDL, and the normal development startup can still initialise an empty database', async () => {
+      const db = `startup_${run}_${created.length}`;
+      sql('postgres', `CREATE DATABASE "${db}"`);
+      created.push(db);
+      const check = ask(db, ADMIN, DEVELOPMENT);
+      expect(check.status).toBe(2);
+      expect(check.text).toContain('Schema compatibility: FAIL');
+      expect(check.text).toContain('Startup readiness: UNVERIFIED');
+      expect(check.text).toContain('Set DB_SCHEMA_MODE=validate');
+      await startsWell(db, ADMIN, DEVELOPMENT);
+    });
+
+    it('does not print connection details when authentication fails', () => {
+      const password = 'preflight-invalid-password-never-print';
+      const check = ask(GRANTED, APP, { ...VALIDATE, DB_PASSWORD: password });
+      expect(check.status).toBe(1);
+      expect(check.text).toContain('Could not inspect the database');
+      expect(check.text).not.toContain(password);
     });
   });
 
@@ -348,6 +417,19 @@ live('backend startup and the restricted application role (PostgreSQL)', () => {
       ['a right for every future table', `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO ${APP.user}`, 'receives default privileges'],
       ['a right for everyone on every future table', 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC', 'receives default privileges'],
       ['an extra right', `GRANT UPDATE ON admin_audit_logs TO ${APP.user}`, 'UPDATE on admin_audit_logs (not in the manifest)'],
+      ['column-only UPDATE', `GRANT UPDATE (action) ON admin_audit_logs TO ${APP.user}`, 'UPDATE on admin_audit_logs (not in the manifest)'],
+      ['column-only INSERT', `GRANT INSERT (id) ON workzen_employee_mappings TO ${APP.user}`, 'INSERT on workzen_employee_mappings (not in the manifest)'],
+      ['column-only SELECT on an unreviewed table', `CREATE TABLE novelty (secret text); GRANT SELECT (secret) ON novelty TO ${APP.user}`, 'SELECT on novelty'],
+      ['column-only REFERENCES', `GRANT REFERENCES (id) ON tasks TO ${APP.user}`, 'may truncate, reference or add triggers to tasks'],
+      ['a column grant option', `GRANT SELECT (id) ON tasks TO ${APP.user} WITH GRANT OPTION`, 'may pass on its rights on tasks'],
+      ['column-only UPDATE from PUBLIC', 'GRANT UPDATE (action) ON admin_audit_logs TO PUBLIC', 'UPDATE on admin_audit_logs (not in the manifest)'],
+      ['column-only INSERT from PUBLIC', 'GRANT INSERT (id) ON workzen_employee_mappings TO PUBLIC', 'INSERT on workzen_employee_mappings (not in the manifest)'],
+      ['column-only SELECT from PUBLIC', 'CREATE TABLE novelty (secret text); GRANT SELECT (secret) ON novelty TO PUBLIC', 'SELECT on novelty'],
+      ['column-only REFERENCES from PUBLIC', 'GRANT REFERENCES (id) ON tasks TO PUBLIC', 'may truncate, reference or add triggers to tasks'],
+      ['only part of an expected SELECT right', `REVOKE SELECT ON tasks FROM ${APP.user}; GRANT SELECT (id) ON tasks TO ${APP.user}`, 'SELECT on tasks (missing)'],
+      ['a privileged function borrowing the trusted name with another signature',
+        'CREATE FUNCTION public.supersede_design_decision() RETURNS integer LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS \'SELECT 1\'',
+        'privileged functions supersede_design_decision'],
       ['a missing right', `REVOKE INSERT ON tasks FROM ${APP.user}`, 'INSERT on tasks (missing)'],
       ['access to a table that nobody reviewed', `CREATE TABLE novelty (id integer); GRANT SELECT ON novelty TO ${APP.user}`, 'SELECT on novelty'],
       ['ownership', `ALTER TABLE tasks OWNER TO ${APP.user}`, `${APP.user} owns `],
@@ -355,6 +437,21 @@ live('backend startup and the restricted application role (PostgreSQL)', () => {
       const db = copyOf(GRANTED);
       sql(db, change);
       expect(roleFile(db, '04-verify-role.sql')).toMatchObject(failedWith(message));
+    });
+
+    it.each([true, false])('rejects membership-based column writes (INHERIT %s), including SET ROLE without inheritance', (inherit) => {
+      const db = copyOf(GRANTED);
+      const group = `startup_ci_column_group_${run}`;
+      sql('postgres', `CREATE ROLE ${group} NOLOGIN`);
+      try {
+        sql(db, `GRANT UPDATE (action) ON admin_audit_logs TO ${group}; GRANT ${group} TO ${APP.user} WITH INHERIT ${inherit}, SET TRUE`);
+        expect(sql(db, `SELECT has_any_column_privilege('${APP.user}', 'admin_audit_logs', 'UPDATE')`)).toBe(inherit ? 't' : 'f');
+        expect(roleFile(db, '04-verify-role.sql')).toMatchObject(failedWith(`is a member of ${group}`));
+      } finally {
+        sql(db, `DROP OWNED BY ${group}`);
+        sql('postgres', `DROP ROLE ${group}`);
+      }
+      expect(roleFile(db, '04-verify-role.sql')).toMatchObject({ ok: true });
     });
 
     it('a new table is closed to the application until it is in the manifest', () => {

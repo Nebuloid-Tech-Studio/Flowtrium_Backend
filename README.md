@@ -57,7 +57,7 @@ Flowtrium Backend — The core backend infrastructure powering workforce managem
 - `sync`: Sequelize creates the schema from the models. To create a new, empty database from a build, start it once with `NODE_ENV=development`. For development and tests only: it also drops columns the models do not declare.
 - `validate`: read-only. The backend starts only if everything its models use exists. Use this in production, where schema changes are reviewed SQL in `migrations/`.
 
-`node dist/scripts/check-schema.js` answers, without changing anything, whether a build would start on the configured database. Production should use a restricted database login: see [docs/DATABASE_ROLE_CUTOVER.md](docs/DATABASE_ROLE_CUTOVER.md).
+`node dist/scripts/check-schema.js` uses the same read-only schema and canonical-role inspection as startup, and prints separate schema compatibility, database-role authorization and readiness verdicts. Exit 0 permits validating startup; exit 1 refuses it (including a superuser on canonical structure); exit 2 leaves readiness unverified because development synchronization would run, which this command never performs. It does not exercise bootstrap, jobs or external providers. Before the canonical structure exists, the approved compatibility phase may still validate as the existing administrator. Production should use a restricted database login: see [docs/DATABASE_ROLE_CUTOVER.md](docs/DATABASE_ROLE_CUTOVER.md).
 
 ## Project Structure
 

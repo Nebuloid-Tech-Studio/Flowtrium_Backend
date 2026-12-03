@@ -13,6 +13,9 @@ import type { Sequelize } from 'sequelize-typescript';
  */
 export type SchemaMode = 'sync' | 'validate';
 
+/** Safe to show to an operator: contains only the supported configuration choices, never connection details. */
+export class SchemaConfigurationError extends Error {}
+
 /** True for the build (dist/*.js), which is what production runs. `npm run dev` and Jest run the TypeScript source. */
 const IS_BUILD = __filename.endsWith('.js');
 
@@ -28,7 +31,7 @@ export function configuredSchemaMode(env: NodeJS.ProcessEnv = process.env, isBui
   if (value === 'validate') return 'validate';
   if (value === '') return development ? 'sync' : 'validate';
   if (value === 'sync' && development) return 'sync';
-  throw new Error(
+  throw new SchemaConfigurationError(
     value === 'sync'
       ? 'DB_SCHEMA_MODE=sync is refused in production: it would alter the database. Use DB_SCHEMA_MODE=validate and apply migrations.'
       : 'DB_SCHEMA_MODE must be "validate", or "sync" in development',
@@ -96,42 +99,69 @@ interface DatabaseFacts {
   role: string;
   mayCreate: boolean;
   canonical: boolean;
+  database: string;
+  server: string;
+  superuser: boolean;
 }
 
-/** Prepares the schema as configured. Throws, having changed nothing, when this backend must not run on this database. */
-export async function prepareSchema(sequelize: Sequelize): Promise<SchemaMode> {
-  const configured = configuredSchemaMode();
+export interface SchemaReadiness extends DatabaseFacts {
+  configuredMode: SchemaMode;
+  effectiveMode: SchemaMode;
+  roleProblems: string[];
+  schemaProblems: string[];
+}
+
+/** Shared, read-only inspection for actual startup and the operational preflight. Never synchronises or starts a job. */
+export async function inspectSchemaReadiness(sequelize: Sequelize): Promise<SchemaReadiness> {
+  const configuredMode = configuredSchemaMode();
   const [facts] = await sequelize.query<DatabaseFacts>(
     `SELECT current_user::text AS "role", has_schema_privilege('public', 'CREATE') AS "mayCreate",
-            EXISTS (SELECT 1 FROM pg_event_trigger WHERE evtname = 'lineage_guard_schema') AS "canonical"`,
+            EXISTS (SELECT 1 FROM pg_event_trigger WHERE evtname = 'lineage_guard_schema') AS "canonical",
+            current_database()::text AS "database", current_setting('server_version') AS "server",
+            current_setting('is_superuser') = 'on' AS "superuser"`,
     { type: QueryTypes.SELECT },
   );
 
   // The canonical-lineage schema protects its history and approvals by database rights. With an administrator's login those rights
   // mean nothing, so the backend refuses to serve.
+  let roleProblems: string[] = [];
   if (facts.canonical) {
     const problems = await sequelize.query<{ problem: string }>(
       'SELECT p AS "problem" FROM public.lineage_application_role_problems(current_user) p',
       { type: QueryTypes.SELECT },
     );
-    if (problems.length > 0) {
-      throw new Error(
-        `This database requires a restricted application login (DB_USER): ${problems.map((p) => p.problem).join('; ')}. ` +
-          'See docs/DATABASE_ROLE_CUTOVER.md.',
-      );
-    }
+    roleProblems = problems.map((p) => p.problem);
+  }
+
+  return {
+    ...facts,
+    configuredMode,
+    effectiveMode: configuredMode === 'sync' && facts.mayCreate && !facts.canonical ? 'sync' : 'validate',
+    roleProblems,
+    schemaProblems: await findSchemaProblems(sequelize),
+  };
+}
+
+/** Prepares the schema as configured. Production and the preflight use the same role and schema validation above. */
+export async function prepareSchema(sequelize: Sequelize): Promise<SchemaMode> {
+  const readiness = await inspectSchemaReadiness(sequelize);
+  if (readiness.roleProblems.length > 0) {
+    throw new Error(
+      `This database requires a restricted application login (DB_USER): ${readiness.roleProblems.join('; ')}. ` +
+        'See docs/DATABASE_ROLE_CUTOVER.md.',
+    );
   }
 
   // A login that may not create tables, and a schema under migration control, are never synchronised, whatever is configured.
-  if (configured === 'sync' && facts.mayCreate && !facts.canonical) {
+  if (readiness.effectiveMode === 'sync') {
     await sequelize.sync();
     return 'sync';
   }
 
-  const problems = await findSchemaProblems(sequelize);
+  const problems = readiness.schemaProblems;
   if (problems.length > 0) {
     throw new Error(`The database schema does not fit this backend. Nothing was changed. Apply its migrations first:\n- ${problems.join('\n- ')}`);
   }
-  console.log(`Database schema validated (login ${facts.role})`);
+  console.log(`Database schema validated (login ${readiness.role})`);
   return 'validate';
 }

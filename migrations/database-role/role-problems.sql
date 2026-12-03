@@ -37,7 +37,8 @@ BEGIN
 
   SELECT string_agg(c.relname, ', ' ORDER BY c.relname) INTO found_here FROM pg_class c
    WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
-     AND has_table_privilege(r.oid, c.oid, 'TRUNCATE, REFERENCES, TRIGGER');
+     AND (has_table_privilege(r.oid, c.oid, 'TRUNCATE, TRIGGER')
+       OR has_any_column_privilege(r.oid, c.oid, 'REFERENCES'));
   IF found_here IS NOT NULL THEN RETURN NEXT format('%s may truncate, reference or add triggers to %s', p_role, found_here); END IF;
   IF current_setting('server_version_num')::int >= 170000 THEN
     SELECT string_agg(c.relname, ', ' ORDER BY c.relname) INTO found_here FROM pg_class c
@@ -48,8 +49,11 @@ BEGIN
   SELECT string_agg(DISTINCT pg_get_userbyid(d.defaclrole), ', ') INTO found_here FROM pg_default_acl d, aclexplode(d.defaclacl) a
    WHERE d.defaclobjtype IN ('r', 'S') AND a.grantee IN (r.oid, 0);
   IF found_here IS NOT NULL THEN RETURN NEXT format('%s receives default privileges on future tables or sequences of %s', p_role, found_here); END IF;
-  SELECT string_agg(DISTINCT c.relname, ', ') INTO found_here FROM pg_class c, aclexplode(c.relacl) a
-   WHERE c.relnamespace = 'public'::regnamespace AND a.grantee IN (r.oid, 0) AND a.is_grantable;
+  SELECT string_agg(c.relname, ', ' ORDER BY c.relname) INTO found_here FROM pg_class c
+   WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm')
+     AND (has_table_privilege(r.oid, c.oid, 'DELETE WITH GRANT OPTION, TRUNCATE WITH GRANT OPTION, TRIGGER WITH GRANT OPTION')
+       OR has_any_column_privilege(r.oid, c.oid,
+            'SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION, REFERENCES WITH GRANT OPTION'));
   IF found_here IS NOT NULL THEN RETURN NEXT format('%s may pass on its rights on %s', p_role, found_here); END IF;
 
   -- History is never erased, and approvals, operators, quarantine and lineage links are never written, by the application.
@@ -64,7 +68,8 @@ BEGIN
 
   -- supersede_design_decision() is the one privileged function meant for the application; its own rules protect the history.
   SELECT string_agg(p.proname, ', ' ORDER BY p.proname) INTO found_here FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-   WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND p.prosecdef AND p.proname <> 'supersede_design_decision'
+   WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND p.prosecdef
+     AND p.oid IS DISTINCT FROM to_regprocedure('public.supersede_design_decision(uuid,uuid,text,text,integer,timestamptz)')
      AND has_function_privilege(r.oid, p.oid, 'EXECUTE');
   IF found_here IS NOT NULL THEN RETURN NEXT format('%s can execute the privileged functions %s', p_role, found_here); END IF;
 

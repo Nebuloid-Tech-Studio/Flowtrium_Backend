@@ -17,7 +17,9 @@ Phases A, B and C activate no canonical workflow. Users notice nothing except on
 - C before D: the canonical backend needs C's tables. The phase A backend is tested on C's schema: it keeps serving while C is applied, restarts on it, and passes the whole design workflow suite there as the restricted role.
 - The frontend is unchanged in A, B and C: no API changes. In D the backend goes first. The D release must state whether the current frontend works with it, with tests; until then D is not planned in detail.
 
-Tested on PostgreSQL 16.16 and 18.6. Production: PostgreSQL 18.6, database `flowtrium`, login `postgres` (verified 2026-12-03).
+Validation targets PostgreSQL 16.16 and 18.6. Run 47061512326 passed typecheck, build and every suite except one module-fixture failure on both versions: retention cleanup was called without its opt-in switch. This correction enables it only inside that disposable test and adds privilege/readiness regressions; its results must be accepted before release. Production: PostgreSQL 18.6, database `flowtrium`, login `postgres` (verified 2026-12-03).
+
+The read-only `node dist/scripts/check-schema.js` command shares schema and role inspection with actual startup. It reports **Schema compatibility**, **Database-role authorization** and **Startup readiness** separately. Exit 0 permits validating startup; exit 1 means a refusal or failed inspection; exit 2 means development synchronization would run, so the command leaves readiness unverified and performs no DDL. A compatible schema with a superuser fails authorization after C, while the existing administrator is allowed during A before C. Bootstrap, jobs, credentials against live providers and traffic remain the separate CI/smoke-test gates below. Driver errors and connection objects are never printed by this command.
 
 ## 0. Session setup
 
@@ -282,7 +284,7 @@ Needs a backend and a frontend that do not exist yet. Fixed already, because the
 What the **database** enforces during activation, whatever people do:
 
 - an approval for exactly the reviewed state, used once, at most 72 hours old;
-- exactly one login other than superusers can write the workflow, and it fails none of the role checks;
+- exactly one non-superuser application login can write the workflow, apart from registered operators bound to active users and holding operator membership; that application login fails none of the role checks;
 - no login other than that one and registered operators is connected to this database. Sessions of other databases do not matter, and no session is ever ended;
 - all writes in the database wait while the reconciliation runs; anything inconsistent undoes the whole transaction, including the use of the approval.
 
@@ -291,6 +293,8 @@ What remains **procedure**, because no database can enforce it:
 - who is made an operator, and that issuer and executor are different people if you want that;
 - that nobody with the `postgres` password or root on the server interferes, before, during or after;
 - announcing the window, and closing administrator sessions and backups. If one is open, the activation refuses: close it yourself and repeat with the same approval.
+
+Writer enumeration checks column-level INSERT/UPDATE, table DELETE/TRUNCATE, inherited/PUBLIC rights, ownership, and every execution role reachable through SET ROLE, including NOLOGIN roles. NOINHERIT alone is not isolation; a membership with both INHERIT FALSE and SET FALSE supplies no such rights. Unregistered operator members are writers, not an exception. Callable user-defined SECURITY DEFINER functions are conservatively treated as potential indirect writers: the check cannot prove arbitrary bodies read-only. Review and restrict an unexpected function rather than weakening the boundary. Superuser/root authority remains the explicit procedural limit above.
 
 **After activation: forward only.** Do not return to `postgres`, to an older backend, or to a dump taken before activation.
 
@@ -302,6 +306,8 @@ What remains **procedure**, because no database can enforce it:
 ## What the role may do
 
 `migrations/database-role/manifest.sql` is the complete list; everything else is denied.
+
+Verification requires full-table coverage of expected rights and rejects unexpected effective column-level SELECT, INSERT or UPDATE, REFERENCES on any column, and column grant options. PUBLIC grants count too. Any application-role membership remains forbidden, with or without inheritance: SET ROLE must not provide an alternate authority. No grant has been added for this correction.
 
 | Rights | Tables |
 |---|---|

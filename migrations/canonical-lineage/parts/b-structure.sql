@@ -378,13 +378,44 @@ END $$;
 -- locks of lineage_freeze_writes(), which the reconciliation takes before this check and keeps until it commits.
 CREATE FUNCTION lineage_require_application_boundary() RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE apps name[]; found_here text;
+DECLARE apps name[]; operators name[]; found_here text;
 BEGIN
-  SELECT array_agg(r.rolname ORDER BY r.rolname) INTO apps FROM pg_roles r
+  -- Operators are an explicit, separate authority: they intentionally have column writes and privileged helpers.
+  -- Membership alone is insufficient; registration must still belong to an active application user.
+  SELECT array_agg(r.rolname) INTO operators FROM pg_roles r
+    JOIN lineage_operators o ON o."loginRole" = r.rolname::text AND o."revokedAt" IS NULL
+    JOIN users u ON u.id = o."userId" AND u.status::text = 'ACTIVE'
    WHERE r.rolcanlogin AND NOT r.rolsuper
-     AND (has_table_privilege(r.oid, 'public.tasks', 'INSERT, UPDATE, DELETE')
-       OR has_table_privilege(r.oid, 'public.task_deliverables', 'INSERT, UPDATE, DELETE')
-       OR has_table_privilege(r.oid, 'public.task_deliverable_versions', 'INSERT, UPDATE, DELETE'));
+     AND (pg_has_role(r.oid, 'lineage_migration_operator', 'MEMBER') OR pg_has_role(r.oid, 'lineage_purge_operator', 'MEMBER'));
+
+  -- Enumerate LOGIN identities, but test every execution role they can use. NOLOGIN roles may supply inherited rights,
+  -- and NOINHERIT does not prevent SET ROLE. pg_has_role(..., 'SET') respects SET FALSE, unlike a membership-only walk.
+  -- has_any_column_privilege includes inherited and PUBLIC rights, including column-only INSERT and UPDATE.
+  WITH execution_roles AS (
+    SELECT login.rolname AS login_name, acting.oid AS acting_oid
+      FROM pg_roles login CROSS JOIN pg_roles acting
+     WHERE login.rolcanlogin AND NOT login.rolsuper
+       AND (operators IS NULL OR login.rolname <> ALL (operators))
+       AND (login.oid = acting.oid OR pg_has_role(login.oid, acting.oid,
+            CASE WHEN current_setting('server_version_num')::int >= 160000 THEN 'SET' ELSE 'MEMBER' END))
+            -- Before PostgreSQL 16, every membership allowed SET ROLE; SET FALSE did not exist.
+  )
+  SELECT array_agg(DISTINCT e.login_name ORDER BY e.login_name) INTO apps FROM execution_roles e
+   WHERE EXISTS (
+     SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+       AND c.relname IN ('tasks','task_deliverables','task_deliverable_versions','task_integrations',
+                        'design_review_decisions','design_revision_rounds','task_assignment_events','design_lineage_links',
+                        'lineage_operators','lineage_reconciliation_approvals','task_integration_quarantine')
+       AND (has_any_column_privilege(e.acting_oid, c.oid, 'INSERT, UPDATE')
+         OR has_table_privilege(e.acting_oid, c.oid, 'DELETE, TRUNCATE')
+         OR pg_has_role(e.acting_oid, c.relowner, 'USAGE')) -- owners can restore privileges they revoked from themselves
+   ) OR EXISTS (
+     -- Arbitrary SECURITY DEFINER bodies cannot be proven read-only from their ACL. Fail closed on callable user-defined
+     -- privileged functions instead of overlooking an indirect writer. Registered operators above are the only exception.
+     SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE p.prosecdef AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+        AND has_schema_privilege(e.acting_oid, n.oid, 'USAGE') AND has_function_privilege(e.acting_oid, p.oid, 'EXECUTE')
+   );
   IF cardinality(apps) > 1 THEN
     RAISE EXCEPTION 'activation refused: several logins can write the workflow (%); only the application may', array_to_string(apps, ', ');
   END IF;
@@ -397,7 +428,7 @@ BEGIN
     PERFORM pg_stat_clear_snapshot();
     SELECT string_agg(DISTINCT s.usename::text, ', ') INTO found_here FROM pg_stat_activity s
      WHERE s.datname = current_database() AND s.pid <> pg_backend_pid() AND s.usename IS NOT NULL AND s.usename <> ALL (apps)
-       AND NOT EXISTS (SELECT 1 FROM lineage_operators o WHERE o."loginRole" = s.usename::text AND o."revokedAt" IS NULL);
+       AND (operators IS NULL OR s.usename <> ALL (operators));
     EXIT WHEN found_here IS NULL;
     PERFORM pg_sleep(0.2);
   END LOOP;
