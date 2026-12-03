@@ -176,23 +176,29 @@ const schemaObjects = (db: string): string[] =>
      UNION SELECT 'index ' || indexname FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1`,
   ).split('\n');
 
-/** The full definition of everything this migration added. */
+/**
+ * The full definition of everything this migration added. Catalog columns are cast to text explicitly: PostgreSQL has no
+ * unique || operator for its internal "char" type (tgenabled, evtenabled).
+ */
 const lineageObjects = (db: string): string =>
   sql(
     db,
-    `SELECT 'column ' || table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable || ' ' || COALESCE(column_default, '') AS o
+    `SELECT o FROM (
+     SELECT 'column ' || table_name::text || '.' || column_name::text || ' ' || data_type::text || ' ' || is_nullable::text
+            || ' ' || COALESCE(column_default::text, '') AS o
        FROM information_schema.columns WHERE table_schema = 'public'
         AND ((table_name, column_name) IN (('tasks','deletedAt'), ('tasks','deletedBy'), ('task_integrations','referenceKind'),
                ('task_integrations','canonicalDeliverableId'), ('task_integrations','withdrawnAt'), ('task_integrations','withdrawnBy'))
           OR table_name ~ '^(lineage_|design_lineage_|design_review_decisions|design_revision_rounds|task_assignment_events|task_integration_quarantine)')
-     UNION ALL SELECT 'constraint ' || conrelid::regclass || '.' || conname || ' ' || pg_get_constraintdef(oid) || ' ' || convalidated
+     UNION ALL SELECT 'constraint ' || conrelid::regclass::text || '.' || conname::text || ' ' || pg_get_constraintdef(oid) || ' ' || convalidated::text
        FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND contype <> 't'
         AND (conname ~ '^(lineage_|design_lineage_|design_review_|design_revision_rounds_|task_assignment_events_|task_integration)' OR conname = 'tasks_deleted_shape')
-     UNION ALL SELECT 'index ' || indexrelid::regclass || ' ' || pg_get_indexdef(indexrelid) || ' ' || indisvalid || ' ' || COALESCE(obj_description(indexrelid, 'pg_class'), '')
+     UNION ALL SELECT 'index ' || indexrelid::regclass::text || ' ' || pg_get_indexdef(indexrelid) || ' ' || indisvalid::text
+            || ' ' || COALESCE(obj_description(indexrelid, 'pg_class'), '')
        FROM pg_index WHERE obj_description(indexrelid, 'pg_class') = 'flowtrium:canonical-lineage' OR indexrelid::regclass::text ~ '^design_re(view_decisions|vision_rounds)'
-     UNION ALL SELECT 'trigger ' || pg_get_triggerdef(oid) || ' ' || tgenabled FROM pg_trigger WHERE tgname ~ '^lineage_'
-     UNION ALL SELECT 'event trigger ' || evtname || ' ' || evtenabled FROM pg_event_trigger
-     ORDER BY 1`,
+     UNION ALL SELECT 'trigger ' || pg_get_triggerdef(oid) || ' ' || tgenabled::text FROM pg_trigger WHERE tgname ~ '^lineage_'
+     UNION ALL SELECT 'event trigger ' || evtname::text || ' ' || evtevent::text || ' ' || evtfoid::regproc::text || ' ' || evtenabled::text FROM pg_event_trigger
+     ) objects ORDER BY o COLLATE "C"`,
   );
 
 /** 'ok', or the PostgreSQL error code, or the message. */
@@ -492,6 +498,19 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
       const triggers = `pg_trigger WHERE tgname LIKE 'lineage%' AND tgrelid IN ('tasks'::regclass, 'projects'::regclass, 'task_integrations'::regclass)`;
       expect(count(MIGRATED, triggers)).toBe(3);
       expect(count(MIGRATED, `${triggers} AND (tgattr::text <> '' OR tgqual IS NOT NULL)`)).toBe(0);
+    });
+
+    it('is compared by an inventory that covers every kind of object, and notices a disabled rule', () => {
+      const db = copyOf(MIGRATED);
+      const before = lineageObjects(db);
+      for (const kind of ['column', 'constraint', 'index', 'trigger', 'event trigger']) {
+        expect(before).toMatch(new RegExp(`^${kind} `, 'm'));
+      }
+      sql(db, 'ALTER TABLE tasks DISABLE TRIGGER lineage_check_task_scope');
+      const withoutRule = lineageObjects(db);
+      expect(withoutRule).not.toBe(before);
+      sql(db, 'ALTER EVENT TRIGGER lineage_guard_schema DISABLE');
+      expect(lineageObjects(db)).not.toBe(withoutRule);
     });
 
     it('refuses a second run of the structure and changes nothing', () => {
@@ -1086,6 +1105,14 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
       expect(await changedByStart(db)).toEqual(await changedByStart(copyOf(BASE)));
     });
 
+    it('can be rolled back after a compatible backend has started, and the old backend then starts again', async () => {
+      const db = copyOf(MIGRATED);
+      expect(await startBackend(db, declareNewColumns)).toBe('ok');
+      mustRun(db, '03-rollback-structure.sql');
+      expect(lineageObjects(db)).toBe(lineageObjects(BASE));
+      expect(await startBackend(db)).toBe('ok');
+    });
+
     it('after activation, a compatible backend starts repeatedly without touching the lineage, its data or its rules', async () => {
       const db = reconciled();
       const [content, lineage] = [contentHash(db), lineageObjects(db)];
@@ -1103,7 +1130,7 @@ live('canonical design lineage: migration, authorisation, reconciliation and rol
     it('after activation, a backend that lacks the columns still cannot start or lose anything', async () => {
       const db = reconciled();
       const [content, lineage] = [contentHash(db), lineageObjects(db)];
-      expect(await startBackend(db)).not.toBe('ok');
+      expect(await startBackend(db)).toBe('P0001'); // the schema guard
       expect(contentHash(db)).toBe(content);
       expect(lineageObjects(db)).toBe(lineage);
     });
