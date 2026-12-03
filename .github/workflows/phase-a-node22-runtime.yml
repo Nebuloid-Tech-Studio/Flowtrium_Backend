@@ -1,6 +1,6 @@
-name: Phase A production runtime validation
+name: Phase A focused Node 22 CI resolution
 
-# One explicitly authorized push; no Node 20 or PostgreSQL 16 duplication, no deployment.
+# Rerun only the two failed test files. Reuse and verify the immutable original evidence.
 on:
   push:
     branches:
@@ -8,12 +8,13 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   runtime:
     name: Node 22.23.2, npm 10.9.8, PostgreSQL 18.6
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:18.6
@@ -49,7 +50,10 @@ jobs:
           for item in src migrations package.json package-lock.json; do
             test "$(git rev-parse "HEAD:$item")" = "$(git rev-parse "$approved:$item")"
           done
-          mkdir -p "$RUNNER_TEMP/phase-a-node22"
+          for item in jest.config.js jest.live-db.config.js tsconfig.json ci/phase-a-node22/database-environment.cjs ci/phase-a-node22/verify-environment.cjs ci/phase-a-node22/operational-readiness.cjs ci/phase-a-node22/report.cjs; do
+            test "$(git rev-parse "HEAD:$item")" = "$(git rev-parse "50fca93a67b2c5f873d3c2b77a20c30ad1534a3b:$item")"
+          done
+          mkdir -p "$RUNNER_TEMP/phase-a-node22/prior"
           echo "RUNTIME_RESULTS=$RUNNER_TEMP/phase-a-node22" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
@@ -72,71 +76,38 @@ jobs:
           printf 'PostgreSQL server: %s\n' "$server"
       - name: Install exact locked dependency profile with engine enforcement
         run: npm ci --include=dev --engine-strict --no-audit --no-fund
-      - name: Typecheck
-        run: npm run typecheck
-      - name: Production build
+      - name: Download existing evidence without rerunning successful jobs
+        uses: actions/download-artifact@v4
+        with:
+          name: phase-a-node22-runtime
+          run-id: 47100443533
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/phase-a-node22/prior
+      - name: Retrieve provenance for the existing completed run
         env:
-          NODE_ENV: production
-        run: npm run build
-      - name: Unit and contract tests
-        if: success() || failure()
-        run: npx jest --ci --maxWorkers=2 --json --outputFile="$RUNTIME_RESULTS/unit-contract.json"
-      - name: Canonical lineage (186)
-        if: success() || failure()
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/runs/47100443533 > "$RUNTIME_RESULTS/prior-run.json"
+          gh api 'repos/${{ github.repository }}/actions/runs/47100443533/jobs?filter=latest&per_page=100' > "$RUNTIME_RESULTS/prior-jobs.json"
+      - name: Verify reusable evidence and exact failed test inventory
+        run: node ci/phase-a-node22/report-focused.cjs --verify-prior
+      - name: Rerun only failed Chat and Calendar test suites (118 tests)
         env:
-          CANONICAL_LINEAGE_DB_TESTS: '1'
-        run: npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNTIME_RESULTS/lineage.json" src/__tests__/canonical-lineage.db.test.ts
-      - name: Startup and role (138)
-        if: success() || failure()
-        env:
-          CANONICAL_LINEAGE_DB_TESTS: '1'
-          DISPOSABLE_POSTGRES_SERVER: '1'
-        run: npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNTIME_RESULTS/startup-and-role.json" src/__tests__/schema-startup.db.test.ts
-      - name: Restricted-role modules (14)
-        if: success() || failure()
-        env:
-          CANONICAL_LINEAGE_DB_TESTS: '1'
-        run: npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNTIME_RESULTS/modules-restricted.json" src/__tests__/restricted-role-modules.db.test.ts
-      - name: Restricted-role live screens (60)
-        if: success() || failure()
-        env:
-          WORKZEN_LIVE_DB_TESTS: '1'
-          WORKZEN_LIVE_RESTRICTED_ROLE: '1'
-        run: npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNTIME_RESULTS/live-screens-restricted.json" src/__tests__/workzen-live.db.test.ts
-      - name: Design workflow (248)
-        if: success() || failure()
-        env:
-          DESIGN_WORKFLOW_DB_TESTS: '1'
-          DESIGN_WORKFLOW_MIGRATED_SCHEMA: '1'
-        run: npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNTIME_RESULTS/design-workflow.json" src/__tests__/design-workflow.db.test.ts
-      - name: Restricted-role design workflow (248)
-        if: success() || failure()
-        env:
-          DESIGN_WORKFLOW_DB_TESTS: '1'
-          DESIGN_WORKFLOW_MIGRATED_SCHEMA: '1'
-          DESIGN_WORKFLOW_RESTRICTED_ROLE: '1'
-        run: npx jest --ci --runInBand -c jest.live-db.config.js --json --outputFile="$RUNTIME_RESULTS/design-workflow-restricted.json" src/__tests__/design-workflow.db.test.ts
-      - name: Current Google suites (237)
-        if: success() || failure()
+          JWT_ACCESS_SECRET: ci-test-access-secret-not-a-real-secret
+          JWT_REFRESH_SECRET: ci-test-refresh-secret-not-a-real-secret
         run: >-
-          npx jest --ci --maxWorkers=2 --json --outputFile="$RUNTIME_RESULTS/google.json"
-          src/__tests__/google-chat.test.ts src/__tests__/google-calendar.test.ts src/__tests__/google-drive-phase3b.test.ts
-      - name: Preparation environment failure gates
-        if: success() || failure()
-        run: node ci/phase-a-node22/verify-environment.cjs
-      - name: Actual production-mode startup and operational readiness on synthetic legacy schema
-        if: success() || failure()
-        run: node ci/phase-a-node22/operational-readiness.cjs
-      - name: Verify mandatory exact counts and readiness results
+          npx jest --ci --maxWorkers=2 --json --outputFile="$RUNTIME_RESULTS/focused.json"
+          --runTestsByPath src/__tests__/google-chat.test.ts src/__tests__/google-calendar.test.ts
+      - name: Verify mandatory acceptance from explicit original and focused evidence
         if: always()
-        run: node ci/phase-a-node22/report.cjs
+        run: node ci/phase-a-node22/report-focused.cjs
       - name: Verify approved tracked application remains unchanged
         if: always()
         run: git diff --exit-code HEAD -- src migrations package.json package-lock.json
-      - name: Preserve runtime validation evidence
+      - name: Preserve original and focused evidence with provenance
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: phase-a-node22-runtime
+          name: phase-a-node22-focused-resolution
           path: ${{ runner.temp }}/phase-a-node22
           if-no-files-found: error

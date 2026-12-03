@@ -1,0 +1,20 @@
+{
+  "runId": 47100443533,
+  "headSha": "50fca93a67b2c5f873d3c2b77a20c30ad1534a3b",
+  "applicationSha": "6e66a68ff31130d1dd406c58388d8450439e1e27",
+  "node": "v22.23.2",
+  "npm": "10.9.8",
+  "postgres": "18.6",
+  "files": {
+    "design-workflow-restricted.json": "32195c2c340bae7dffdb82c62411b77fe9afff09cb018b17aeed2d2a505afe1e",
+    "design-workflow.json": "a3b96578ee7c455353882b8d7c96f044a3191d10b5a02ca3c19112960e67c4e0",
+    "environment-gates.json": "933b92fe955a9939df686de6f3163ed5e47daf00715fec1c4b6f43e04074cab4",
+    "google.json": "5a8e241477d063125091101ba413e82c2f0546f4eacfd7e9ccd59f84f3d9b8d5",
+    "lineage.json": "bc00b88549f0bd611a0eb8b43f6a1c8cc474a29d69be7dbd4a814ca003c09afa",
+    "live-screens-restricted.json": "f927c8dbb0c549811196d9b2e6b6a976d1263c37d845f414be3589241706d794",
+    "modules-restricted.json": "8a842ceb898d085c277c42c4f65f3be3cb0fbe26f7486f9f8e72fccbe2307b02",
+    "operational-readiness.json": "e0b5f719a043011f9854f344db81cc0f6fbf14887b4d6e0efbfcb9edf20f41b8",
+    "startup-and-role.json": "46ce6325b3994b6eddbcaed69fca96974781382b50646065438c4d1ca492ae3f",
+    "unit-contract.json": "60cb5828559eaf8d82e86c0f727fad153b94e3162a58f1c3a5d4cc30bfdf3e4a"
+  }
+}
