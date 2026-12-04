@@ -44,10 +44,11 @@ export async function sendPushToUsers(userIds: number[], payload: { title: strin
       });
       if (!response.ok) console.error('Expo push gateway returned', response.status);
       const result = await response.json().catch(() => null) as { data?: { status?: string; details?: { error?: string } }[] } | null;
-      const invalid = (result?.data ?? []).filter(ticket => ticket.status === 'error' && ticket.details?.error === 'DeviceNotRegistered');
-      if (invalid.length) {
-        const invalidTokens = invalid.map((_, index) => batch[index]?.to).filter((token): token is string => Boolean(token));
-        if (invalidTokens.length) await DevicePushToken.update({ enabled: false }, { where: { token: invalidTokens } });
+      const invalidTokens = (result?.data ?? [])
+        .map((ticket, index) => ticket.status === 'error' && ticket.details?.error === 'DeviceNotRegistered' ? batch[index]?.to : null)
+        .filter((token): token is string => Boolean(token));
+      if (invalidTokens.length) {
+        await DevicePushToken.update({ enabled: false }, { where: { token: invalidTokens } });
       }
     } catch (error) {
       // Push delivery is best-effort and must never fail the business action that created the notification.
