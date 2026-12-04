@@ -1,0 +1,120 @@
+      at download (src/controllers/task-attachment.controller.ts:101:15)
+
+    console.log
+      [DeliverableDownload] request received: {"taskId":"t-1","deliverableId":"d-1","versionId":"v-1","isPreview":true,"userId":1,"orgId":"org-1"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:210:13)
+
+    console.log
+      [DeliverableDownload] streaming drive file: {"mimeType":"image/jpeg","fileName":"design.jpg","disposition":"inline"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:230:15)
+
+    console.log
+      [DeliverableDownload] request received: {"taskId":"t-1","deliverableId":"d-1","versionId":"v-1","isPreview":false,"userId":1,"orgId":"org-1"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:210:13)
+
+    console.log
+      [DeliverableDownload] streaming drive file: {"mimeType":"image/jpeg","fileName":"design.jpg","disposition":"attachment"}
+
+      at downloadVersion (src/controllers/task-deliverable.controller.ts:230:15)
+
+    console.log
+      [AttachmentDownload] request received: {"taskId":"t-1","attachmentId":"a-1","isPreview":true,"userId":1,"orgId":"org-1"}
+
+      at download (src/controllers/task-attachment.controller.ts:83:13)
+
+    console.log
+      [AttachmentDownload] streaming drive file: {"mimeType":"image/webp","fileName":"photo.webp","disposition":"inline"}
+
+      at download (src/controllers/task-attachment.controller.ts:101:15)
+
+PASS src/__tests__/google-chat.test.ts (44.848 s)
+  ● Console
+
+    console.error
+      [GoogleDrive] [GoogleChat] auto_join membership_create failed failed: {
+        "name": "Error",
+        "message": "You do not have permission to add members to this space."
+      }
+
+      49 | export function logGoogleApiError(operation: string, err: unknown): void {
+      50 |   const details = extractGaxiosDetails(err);
+    > 51 |   console.error(`[GoogleDrive] ${operation} failed:`, JSON.stringify(details, null, 2));
+         |           ^
+      52 | }
+      53 |
+      54 | function getOAuth2Client(): OAuth2Client {
+
+      at logGoogleApiError (src/services/google-drive.service.ts:51:11)
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:738:22)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:814:5)
+
+    console.error
+      [GoogleChat] auto_join context: {"orgId":"org-1","userId":1,"email":"employee@example.com","existingMemberUserId":2,"spaceId":"SPACE-1"}
+
+      737 |     const details = extractGaxiosDetails(err);
+      738 |     logGoogleApiError('[GoogleChat] auto_join membership_create failed', err);
+    > 739 |     console.error(
+          |             ^
+      740 |       `[GoogleChat] auto_join context: ${JSON.stringify({
+      741 |         orgId,
+      742 |         userId,
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:739:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:814:5)
+
+    console.error
+      [GoogleChat] auto_join skipped: {"orgId":"org-1","userId":1,"email":"employee@example.com","spaceId":"SPACE-1","reason":"Organization Google Chat space exists, but no connected organization member is available to add this user"}
+
+      725 |       reason: 'Organization Google Chat space exists, but no connected organization member is available to add this user',
+      726 |     };
+    > 727 |     console.error(
+          |             ^
+      728 |       `[GoogleChat] auto_join skipped: ${JSON.stringify(details)}`,
+      729 |     );
+      730 |     return { status: 'no_member_available', reason: details.reason };
+
+      at Object.autoJoinOrganizationSpace (src/services/google-chat.service.ts:727:13)
+      at Object.<anonymous> (src/__tests__/google-chat.test.ts:917:5)
+
+PASS src/__tests__/workzen-live-contract.test.ts
+PASS src/__tests__/notification-messages.test.ts
+PASS src/__tests__/google-chat-mentions.test.ts
+PASS src/__tests__/workzen-adapter-contract.test.ts
+PASS src/__tests__/subtask-assignment.test.ts
+PASS src/__tests__/task-revision-repair.test.ts
+PASS src/__tests__/task-design-rejection.test.ts
+PASS src/__tests__/verification-guard.test.ts
+PASS src/__tests__/notification-parent-context.test.ts
+PASS src/__tests__/subtask-approval.test.ts
+PASS src/__tests__/workzen-webhook.test.ts
+PASS src/__tests__/design-approval-rights.test.ts
+PASS src/__tests__/approval-list-rules.test.ts
+PASS src/__tests__/design-retention-rules.test.ts
+PASS src/__tests__/design-reopen-rules.test.ts
+PASS src/__tests__/review-obligation-cache.test.ts
+PASS src/__tests__/workzen-foundation.test.ts
+PASS src/__tests__/approval-obligation-rules.test.ts
+PASS src/__tests__/oauth-state.test.ts
+PASS src/__tests__/task-list-and-reminder-rules.test.ts
+PASS src/__tests__/workzen-attendance.test.ts
+PASS src/__tests__/task-hierarchy.test.ts
+PASS src/__tests__/subtask-deadline-rules.test.ts
+PASS src/__tests__/design-status.test.ts
+PASS src/__tests__/task-status-rules.test.ts
+PASS src/__tests__/notification-redaction.test.ts
+PASS src/__tests__/organization-chat-space.test.ts
+PASS src/__tests__/task-start-work.test.ts
+PASS src/__tests__/project-summary-rules.test.ts
+PASS src/__tests__/workzen-matching.test.ts
+PASS src/__tests__/crypto.test.ts
+PASS src/__tests__/attendance.test.ts
+PASS src/__tests__/google-calendar.test.ts (31.587 s)
+
+Test Suites: 7 skipped, 36 passed, 36 of 43 total
+Tests:       663 skipped, 757 passed, 1420 total
+Snapshots:   0 total
+Time:        105.044 s
+Ran all test suites.
