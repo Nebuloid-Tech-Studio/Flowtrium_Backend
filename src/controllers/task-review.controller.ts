@@ -25,6 +25,7 @@ export async function approve(req: AuthRequest, res: Response, next: NextFunctio
       req.user!.userId,
       req.user!.orgId,
       req.params.taskId as string,
+      (req.body?.remark as string | undefined)?.trim() || null,
     );
     sendSuccess(res, data, 'Task approved');
   } catch (err) {

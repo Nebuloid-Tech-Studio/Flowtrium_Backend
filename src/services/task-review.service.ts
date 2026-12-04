@@ -726,6 +726,8 @@ export async function approveTask(
   userId: number,
   organizationId: string,
   taskId: string,
+  /** Optional approval remark, kept as an ordinary comment on the task. */
+  remark: string | null = null,
 ): Promise<Record<string, unknown>> {
   const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
   const task = ctx.task!;
@@ -814,6 +816,9 @@ export async function approveTask(
         tx,
       );
     }
+    if (remark) {
+      await TaskComment.create({ organizationId, taskId: task.id, userId, comment: remark }, { transaction: tx });
+    }
   });
 
   const { invalidateReviewObligations } = await import('./approval-obligations');
@@ -843,7 +848,12 @@ export async function sendTaskBackInTransaction(
 ): Promise<void> {
   const { organizationId, task, userId, reason } = args;
   const assigned = await getAssignedStatus(organizationId);
-  await task.update({ statusId: assigned.id, updatedBy: userId }, { transaction: tx });
+  // Reopening a completed task starts a fresh work and approval cycle: its progress, left at 100 when it completed,
+  // is reset. A send-back that was never completed keeps whatever progress it already had.
+  await task.update(
+    { statusId: assigned.id, updatedBy: userId, ...(args.reopened ? { progress: 0 } : {}) },
+    { transaction: tx },
+  );
   await createActivityLog(
     organizationId,
     task.id,

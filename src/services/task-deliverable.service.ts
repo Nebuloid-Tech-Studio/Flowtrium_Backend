@@ -661,6 +661,8 @@ function decisionFlagsFor(
   userId: number,
   deliverable: TaskDeliverable,
   row: TaskDeliverableVersion,
+  /** True when this design is an integrated copy of a subtask's design, viewed on the main task (not the subtask). */
+  isIntegratedCopy = false,
 ): DecisionFlags {
   // A withdrawn design is not decided, revised or changed by anyone; its assignee may only replace it with a new version.
   const withdrawn = deliverable.withdrawnAt !== null;
@@ -696,8 +698,17 @@ function decisionFlagsFor(
     isLatest &&
     !withdrawn &&
     row.approvalStatus === DeliverableApprovalState.PENDING_APPROVAL;
-  // The parent task's assignee revises a rejected or sent-back subtask design: upload, submit, return, remove.
-  const mayRevise = taskAuthorization.mayReviseSubtaskDesign(ctx, row.approvalStatus);
+  // The parent task's assignee revises a rejected or sent-back subtask design: upload, submit, return, remove. Viewed
+  // on the subtask itself, this is the subtask's own rejected record; viewed on the main task, it is the integrated
+  // copy's own record — what was actually rejected up there, which the subtask's own record never carries.
+  const mayRevise = ctx.task?.parentTaskId
+    ? taskAuthorization.mayReviseSubtaskDesign(ctx, row.approvalStatus)
+    : isIntegratedCopy &&
+      ctx.isAssignee &&
+      !ctx.projectCompleted &&
+      !ctx.projectArchived &&
+      (row.approvalStatus === DeliverableApprovalState.REJECTED ||
+        row.approvalStatus === DeliverableApprovalState.CHANGES_REQUESTED);
   const canRevise = mayRevise && isLatest && !withdrawn;
   const canReturn = canRevise;
   const canRemove =
@@ -724,13 +735,16 @@ async function latestDecisionFlags(
   const flags = new Map<string, DecisionFlags>();
   if (deliverables.length === 0) return flags;
   const dc = await decisionContextFor(ctx, userRole, userId, organizationId);
+  // Whether each design is an integrated copy of a subtask's design, so a rejection of the copy itself (viewed on the
+  // main task) is told apart from a rejection of the subtask's own record (viewed on the subtask).
+  const integrators = ctx.task ? await integratorsFor(organizationId, ctx.task.id) : new Map<string, DesignIntegration>();
   const versions = await TaskDeliverableVersion.findAll({
     where: { organizationId, deliverableId: { [Op.in]: deliverables.map((d) => d.id) } },
   });
   for (const version of versions) {
     const deliverable = deliverables.find((d) => d.id === version.deliverableId);
     if (deliverable && version.versionNumber === deliverable.latestVersionNumber) {
-      flags.set(version.id, decisionFlagsFor(dc, ctx, userId, deliverable, version));
+      flags.set(version.id, decisionFlagsFor(dc, ctx, userId, deliverable, version, integrators.has(deliverable.id)));
     }
   }
   return flags;
@@ -850,7 +864,7 @@ export async function listVersions(
     .filter((row) => canSeeVersion(row, access))
     .map((row) => ({
       ...(toVersionJson(row, taskId) as Record<string, unknown>),
-      ...decisionFlagsFor(dc, ctx, userId, deliverable, row),
+      ...decisionFlagsFor(dc, ctx, userId, deliverable, row, access.integratedBy !== null),
     }));
   await markExpiredFiles(organizationId, versions);
   return versions;
@@ -1303,6 +1317,8 @@ export async function approveVersion(
   taskId: string,
   deliverableId: string,
   versionId: string,
+  /** Optional approval remark, kept in the same decisionComment field a rejection or a request for changes uses. */
+  comment: string | null = null,
 ): Promise<Record<string, unknown>> {
   return applyDecision(
     userRole,
@@ -1312,7 +1328,7 @@ export async function approveVersion(
     deliverableId,
     versionId,
     DeliverableApprovalState.APPROVED,
-    null,
+    comment,
     TaskActivityAction.DELIVERABLE_APPROVED,
   );
 }
@@ -1895,10 +1911,28 @@ export async function returnDesignToContributor(
   userRole: Role,
   userId: number,
   organizationId: string,
-  subtaskId: string,
-  deliverableId: string,
+  taskId: string,
+  designId: string,
 ): Promise<Record<string, unknown>> {
-  const ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId: subtaskId });
+  let ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId });
+  let subtaskId = taskId;
+  let deliverableId = designId;
+  // Called from the main task with an integrated copy: resolve to the subtask whose design it actually is, the same
+  // way a revision request already does, so Return to Contributor also works directly from the parent task's page.
+  // Eligibility is then judged by the copy's own status (what was actually rejected up there), not the subtask's own
+  // record, which the parent-level decision never touches.
+  let givenStatus: string | null = null;
+  if (!ctx.task?.parentTaskId) {
+    const { designOrigins } = await import('./revision-ledger');
+    const givenDesign = await TaskDeliverable.findOne({ where: { id: designId, taskId, organizationId } });
+    const origin = givenDesign ? (await designOrigins(organizationId, taskId, [givenDesign])).get(givenDesign.id) : undefined;
+    if (origin && givenDesign) {
+      givenStatus = givenDesign.approvalStatus;
+      subtaskId = origin.subtaskId;
+      deliverableId = origin.deliverableId;
+      ctx = await taskAuthorization.resolve({ userRole, userId, organizationId, taskId: subtaskId });
+    }
+  }
   // The parent task's assignee is not a viewer of the subtask: only the design-level revision rule applies.
   if (!ctx.parentAssignee) {
     throw new Error('Forbidden');
@@ -1907,8 +1941,9 @@ export async function returnDesignToContributor(
     throw new Error(WITHDRAW_PROJECT_CLOSED);
   }
   const { record } = await loadVisibleDeliverable(ctx, subtaskId, deliverableId);
-  if (!taskAuthorization.mayReviseSubtaskDesign(ctx, record.approvalStatus)) {
-    throw new Error(record.approvalStatus ? RETURN_NOT_REVISABLE : 'Forbidden');
+  const statusToCheck = givenStatus ?? record.approvalStatus;
+  if (!taskAuthorization.mayReviseSubtaskDesign(ctx, statusToCheck)) {
+    throw new Error(statusToCheck ? RETURN_NOT_REVISABLE : 'Forbidden');
   }
 
   const { lockOpenProject } = await import('./project-lock');
@@ -1952,7 +1987,20 @@ export async function returnDesignToContributor(
       transaction: tx,
     });
     const latest = versions.find((v) => v.versionNumber === deliverable.latestVersionNumber) ?? null;
-    if (!latest || !taskAuthorization.mayReviseSubtaskDesign(ctx, latest.approvalStatus)) {
+    if (!latest) {
+      throw new Error(RETURN_NOT_REVISABLE);
+    }
+    // Re-check under lock against the same status the pre-check used: the copy's own, when this came from the parent.
+    let lockedStatusToCheck = latest.approvalStatus;
+    if (givenStatus !== null) {
+      const copyDesign = await TaskDeliverable.findOne({
+        where: { id: designId, taskId, organizationId },
+        transaction: tx,
+        lock: tx.LOCK.UPDATE,
+      });
+      lockedStatusToCheck = copyDesign ? copyDesign.approvalStatus : null;
+    }
+    if (!taskAuthorization.mayReviseSubtaskDesign(ctx, lockedStatusToCheck)) {
       throw new Error(RETURN_NOT_REVISABLE);
     }
     // The contributor is the person who first submitted this design, from the submission record.
@@ -1996,7 +2044,12 @@ export async function returnDesignToContributor(
     const assigned = await getAssignedStatus(organizationId);
     const fromAssigneeId = subtask.assigneeId;
     await changeAssignee(subtask, originalContributorId, userId, tx);
-    await subtask.update({ statusId: assigned.id, updatedBy: userId }, { transaction: tx });
+    // Reopening a completed subtask starts a fresh work and approval cycle: its progress, left at 100 when it
+    // completed, is reset. Returning a subtask that was never completed keeps whatever progress it already had.
+    await subtask.update(
+      { statusId: assigned.id, updatedBy: userId, ...(reopened ? { progress: 0 } : {}) },
+      { transaction: tx },
+    );
     await TaskComment.create(
       {
         organizationId,

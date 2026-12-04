@@ -4936,6 +4936,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(byOwner.status).toBe(200);
       expect(await statusOf(done.taskId)).toBe(statusIds.Assigned);
       expect(await designStatus(done.d.id)).toBe(DeliverableApprovalState.CHANGES_REQUESTED);
+      // A fresh work cycle starts at 0%, not at the 100% the completed task left behind; its history is kept, not erased.
+      expect((await M.Task.findByPk(done.taskId)).progress).toBe(0);
+      expect(await M.ActivityLog.count({ where: { taskId: done.taskId, action: 'COMPLETED' } })).toBe(1);
     });
 
     it('is atomic: when the design change fails after the task was reopened, the task stays completed and the design stays approved', async () => {
@@ -5356,10 +5359,12 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     it('the parent assignee returns a completed subtask through a controlled reopening, and the return is logged as a reopening', async () => {
       const { TaskActivityLog } = await import('../models/task-activity-log.model');
       const { subId, d } = await subtaskUnderParent('reject');
-      await M.Task.update({ statusId: statusIds.Completed }, { where: { id: subId } });
+      await M.Task.update({ statusId: statusIds.Completed, progress: 100 }, { where: { id: subId } });
       const result = await designs.returnDesignToContributor(...actor('employee'), subId, d.id);
       expect(result.contributorId).toBe(ids.colleague);
       expect(await statusOf(subId)).toBe(statusIds.Assigned);
+      // A fresh work cycle on the reopened subtask starts at 0%, not the 100% it completed at.
+      expect((await M.Task.findByPk(subId)).progress).toBe(0);
       const logs = await TaskActivityLog.findAll({ where: { taskId: subId } });
       expect(logs.some((l) => l.details !== null && 'type' in l.details && l.details.type === 'SUBTASK_RETURNED' && 'reopened' in l.details && l.details.reopened === true)).toBe(true);
     });
@@ -5703,6 +5708,33 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       ]);
     });
 
+    it("the main task's current assignee returns an integrated design to its original contributor directly from the parent, without a subtask-only route", async () => {
+      const { RETURN_ALREADY } = await import('../services/design-withdrawal-rules');
+      const { parentId, subId, d, copyId } = await rejectedAbove('Direct return');
+      // The subtask's own assignee is not the main task's assignee, and may not call this from the parent.
+      await expect(designs.returnDesignToContributor(...actor('recipient'), parentId, copyId)).rejects.toThrow('Forbidden');
+
+      const result = await designs.returnDesignToContributor(...actor('employee'), parentId, copyId);
+      expect(result).toMatchObject({ subtaskId: subId, deliverableId: d.id, contributorId: ids.recipient });
+      expect(await statusOf(subId)).toBe(statusIds.Assigned);
+      expect((await M.Task.findByPk(subId)).assigneeId).toBe(ids.recipient);
+      // No duplicate subtask or design was created for this.
+      expect(await M.Task.count({ where: { parentTaskId: parentId } })).toBe(1);
+      expect(await M.Deliverable.count({ where: { taskId: parentId } })).toBe(1);
+      // A second return for the same rejection is refused.
+      await expect(designs.returnDesignToContributor(...actor('employee'), parentId, copyId)).rejects.toThrow(RETURN_ALREADY);
+    });
+
+    it('canReturn and canRevise flags are true on the parent page for a copy rejected there, and false on the unaffected subtask record', async () => {
+      const { parentId, subId, copyId, d } = await rejectedAbove('Flag check');
+      const onParent = (await list('employee', parentId)).find((x: any) => x.id === copyId);
+      expect(onParent?.latestVersion).toMatchObject({ canReturn: true, canRevise: true });
+      const onSubtask = (await list('employee', subId)).find((x: any) => x.id === d.id);
+      expect(onSubtask?.latestVersion).toMatchObject({ canReturn: false, canRevise: false });
+      const asOutsider = (await list('colleague', parentId)).find((x: any) => x.id === copyId);
+      expect(asOutsider?.latestVersion).toMatchObject({ canReturn: false, canRevise: false });
+    });
+
     it('reopening a completed task lets its assignee add a version to a design that stayed approved, with no rejection or revision request of its own', async () => {
       const taskId = await newTask('employee', 'Two designs reopened');
       const a = await draft('employee', taskId, 'Design A');
@@ -5765,6 +5797,31 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         [1, ids.recipient],
         [2, ids.employee],
       ]);
+    });
+
+    it("version numbers never collide when the main task's assignee both personally corrects an integrated design and later delegates another correction on it", async () => {
+      const { parentId, subId, d, copyId } = await rejectedAbove('Mixed correction');
+
+      // The main assignee corrects it personally first, leaving an unsubmitted draft of their own.
+      const personal = await upload('employee', parentId, copyId, 'personal-v2.png');
+      expect(personal).toMatchObject({ versionNumber: 2, uploadedBy: ids.employee, approvalStatus: 'DRAFT' });
+
+      // They then delegate a correction instead, reusing the original subtask rather than creating a new one.
+      await designs.returnDesignToContributor(...actor('employee'), parentId, copyId);
+      const delegated = await upload('recipient', subId, d.id, 'delegated-v2.png');
+      await submit('recipient', subId);
+      await approve('employee', subId, { id: d.id, versionId: delegated.id });
+      await reviews.approveTask(...actor('employee'), subId);
+      const added = await integration.integrateSubtaskDesign(...actor('employee'), subId, d.id, delegated.id);
+      expect(added.deliverableId).toBe(copyId);
+
+      // The delegated correction takes a version number past the personal draft left behind, so it is unambiguously
+      // the one that gets submitted; the stray personal draft costs the design no place in the sequence.
+      await submit('employee', parentId);
+      const pending = (await list('owner', parentId)).find((x: any) => x.id === copyId).latestVersion;
+      expect(pending).toMatchObject({ versionNumber: 3, uploadedBy: ids.recipient, submittedBy: ids.employee });
+      expect(await M.Deliverable.count({ where: { taskId: parentId } })).toBe(1);
+      expect(await M.Task.count({ where: { parentTaskId: parentId } })).toBe(1);
     });
 
     it('subtask: the Owner asks for changes twice after the parent assignee approved, and hands it on each time: one design, versions 1 to 3', async () => {

@@ -176,7 +176,12 @@ export const createDeliverableVersionValidation = [
 ];
 
 export const approveVersionValidation = [
-  rejectUnknownFields([]),
+  body('comment')
+    .optional({ values: 'falsy' })
+    .trim()
+    .isLength({ max: 2000 }).withMessage('Comment must be at most 2000 characters'),
+
+  rejectUnknownFields(['comment']),
 ];
 
 export const requestChangesVersionValidation = [

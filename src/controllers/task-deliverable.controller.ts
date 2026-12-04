@@ -161,6 +161,7 @@ export async function approve(req: AuthRequest, res: Response, next: NextFunctio
       req.params.taskId as string,
       req.params.deliverableId as string,
       req.params.versionId as string,
+      (req.body?.comment as string | undefined)?.trim() || null,
     );
     sendSuccess(res, version, 'Deliverable version approved');
   } catch (err) {

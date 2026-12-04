@@ -14,6 +14,7 @@ on:
       - hotfix/2026-11-26-task-review-sync
       - hotfix/subtask-assignment-notifications
       - feature/same-subtask-revisions
+      - feature/2026-12-04-workflow-notifications
       - hotfix/2026-12-04-design-status
       - hotfix/2026-12-04-task-upload-authority
   pull_request:
