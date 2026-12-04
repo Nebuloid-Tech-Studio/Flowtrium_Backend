@@ -5619,6 +5619,129 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       ]);
     });
 
+    it('subtask: the Owner asks for changes twice after the parent assignee approved, and hands it on each time: one design, versions 1 to 3', async () => {
+      const parentId = await newTask('employee', 'Three rounds parent');
+      const sub = await subtasks.createSubtask(...actor('employee'), parentId, { title: 'Three rounds sub', assigneeId: ids.recipient });
+      const d = await draft('recipient', sub.id, 'Three rounds art');
+      await submit('recipient', sub.id);
+      await approve('employee', sub.id, d);
+      await reviews.approveTask(...actor('employee'), sub.id);
+      const { deliverableId: onParent } = await integration.integrateSubtaskDesign(...actor('employee'), sub.id, d.id, d.versionId);
+      await submit('employee', parentId);
+      const current = async () => M.Version.findOne({ where: { deliverableId: onParent }, order: [['versionNumber', 'DESC']] });
+      await designs.requestChangesVersion(...actor('owner'), parentId, onParent, (await current()).id, 'Round 1');
+
+      let previous: Who = 'recipient';
+      for (const [round, who] of [[1, 'colleague'], [2, 'recipient']] as Array<[number, Who]>) {
+        const asked = await revise('owner', parentId, { deliverableId: onParent, versionId: (await current()).id, assigneeId: ids[who] });
+        expect(asked.status).toBe(201);
+        expect(asked.body.data).toMatchObject({ taskId: sub.id, assigneeId: ids[who], round, created: true });
+        expect(await statusOf(sub.id)).toBe(statusIds.Assigned);
+        await expect(upload(previous, sub.id, d.id, 'late.png')).rejects.toThrow('Forbidden');
+
+        const next = await upload(who, sub.id, d.id, `round-${round + 1}.png`);
+        await submit(who, sub.id);
+        // The approval of the earlier version does not carry over.
+        await expect(integration.integrateSubtaskDesign(...actor('employee'), sub.id, d.id, next.id)).rejects.toThrow('Approve this design');
+        await approve('employee', sub.id, { id: d.id, versionId: next.id });
+        await reviews.approveTask(...actor('employee'), sub.id);
+        const add = () => integration.integrateSubtaskDesign(...actor('employee'), sub.id, d.id, next.id);
+        const twice = await Promise.allSettled([add(), add()]);
+        expect(twice.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+        await submit('employee', parentId);
+        if (round === 1) await designs.requestChangesVersion(...actor('owner'), parentId, onParent, (await current()).id, 'Round 2');
+        previous = who;
+      }
+
+      expect(await M.Deliverable.count({ where: { taskId: parentId } })).toBe(1);
+      expect(await M.Task.count({ where: { parentTaskId: parentId } })).toBe(1);
+      expect(await numbers(d.id)).toEqual([1, 2, 3]);
+      expect(await numbers(onParent)).toEqual([1, 2, 3]);
+      // The two versions sent back stay on record and hold nothing up.
+      await approve('owner', parentId, { id: onParent, versionId: (await current()).id });
+      await reviews.approveTask(...actor('owner'), parentId);
+      expect(await statusOf(parentId)).toBe(statusIds.Completed);
+      const told = (await history('owner', parentId)).designs;
+      expect(told).toEqual((await history('owner', sub.id)).designs);
+      expect(told).toHaveLength(1);
+      expect(told[0].versions.map((v: any) => [v.versionNumber, v.madeBy.id, v.decisions.map((x: any) => `${x.stage} ${x.decision}`)])).toEqual([
+        [1, ids.recipient, ['SUBTASK APPROVED', 'PARENT CHANGES_REQUESTED']],
+        [2, ids.colleague, ['SUBTASK APPROVED', 'PARENT CHANGES_REQUESTED']],
+        [3, ids.recipient, ['SUBTASK APPROVED', 'PARENT APPROVED']],
+      ]);
+    });
+
+    it('a design integrated before this release takes its corrected version on the same parent design', async () => {
+      const old = await rejectedAbove('Integrated earlier');
+      // Earlier rows did not share the id of the version they created.
+      await owner.query('UPDATE "task_integrations" SET "id" = gen_random_uuid() WHERE "deliverableId" = :id', { replacements: { id: old.copyId } });
+      expect((await revise('employee', old.parentId, { deliverableId: old.copyId })).body.data).toMatchObject({ taskId: old.subId, created: true });
+      const v2 = await upload('recipient', old.subId, old.d.id, 'earlier-v2.png');
+      await submit('recipient', old.subId);
+      await approve('employee', old.subId, { id: old.d.id, versionId: v2.id });
+      const added = await integration.integrateSubtaskDesign(...actor('employee'), old.subId, old.d.id, v2.id);
+      expect(added.deliverableId).toBe(old.copyId);
+      expect(await M.Deliverable.count({ where: { taskId: old.parentId } })).toBe(1);
+      expect(await numbers(old.copyId)).toEqual([1, 2]);
+    });
+
+    it('a second parent copy made before this release does not trap the parent: its assignee removes the rejected one', async () => {
+      const old = await rejectedAbove('Copied twice');
+      const second = await M.Deliverable.create({
+        organizationId: orgA,
+        taskId: old.parentId,
+        name: 'Copied twice art',
+        requiresApproval: true,
+        approvalStatus: null,
+        latestVersionNumber: null,
+        sortOrder: 5,
+        createdBy: ids.employee,
+      });
+      const copy = await upload('employee', old.parentId, second.id, 'second-copy.png');
+      expect((await api('employee', 'POST', `/api/tasks/${old.parentId}/deliverables/${old.copyId}/withdraw`)).status).toBe(200);
+      await submit('employee', old.parentId);
+      await approve('owner', old.parentId, { id: second.id, versionId: copy.id });
+      await reviews.approveTask(...actor('owner'), old.parentId);
+      expect(await statusOf(old.parentId)).toBe(statusIds.Completed);
+    });
+
+    it('a removed design is not revised, and the person given a revision is told once', async () => {
+      const { WITHDRAWN_NO_REVISION } = await import('../services/design-withdrawal-rules');
+      const removed = await rejectedTask('Removed design');
+      expect((await api('employee', 'POST', `/api/tasks/${removed.taskId}/deliverables/${removed.d.id}/withdraw`)).status).toBe(200);
+      const refused = await revise('manager', removed.taskId, { deliverableId: removed.d.id, versionId: removed.d.versionId });
+      expect(refused.status).toBe(400);
+      expect(refused.body.message).toBe(WITHDRAWN_NO_REVISION);
+      expect(await requestsOn(removed.taskId)).toEqual([]);
+
+      const { taskId, d } = await rejectedTask('Told once');
+      const ask = () => revise('manager', taskId, { deliverableId: d.id, versionId: d.versionId, assigneeId: ids.colleague });
+      expect((await ask()).status).toBe(201);
+      expect((await ask()).status).toBe(200);
+      await settle();
+      expect((await noticesFor(taskId, 'TASK_ASSIGNED')).filter((n: any) => n.userId === ids.colleague)).toHaveLength(1);
+    });
+
+    it('revision subtasks made before this release stay listed, and removing the design keeps them', async () => {
+      const { DesignRevisionSubtask } = await import('../models/design-revision-subtask.model');
+      const { taskId, d } = await rejectedTask('Earlier revision subtask');
+      const sub = await subtasks.createSubtask(...actor('employee'), taskId, { title: 'Earlier revision', assigneeId: ids.colleague });
+      await DesignRevisionSubtask.create({
+        organizationId: orgA,
+        taskId,
+        deliverableId: d.id,
+        versionId: d.versionId,
+        subtaskId: sub.id,
+        idempotencyKey: crypto.randomBytes(12).toString('hex'),
+        createdBy: ids.employee,
+      });
+      const listed = async () =>
+        (await api('manager', 'GET', `/api/tasks/${taskId}/deliverables/${d.id}/revision-subtasks`)).body.data.map((r: any) => r.subtaskId);
+      expect(await listed()).toEqual([sub.id]);
+      expect((await api('employee', 'POST', `/api/tasks/${taskId}/deliverables/${d.id}/withdraw`)).status).toBe(200);
+      expect(await listed()).toEqual([sub.id]);
+    });
+
     it('subtask: its assignee can be kept, or the parent assignee can take the revision over', async () => {
       const kept = await rejectedAbove('Kept below');
       expect((await revise('employee', kept.parentId, { deliverableId: kept.copyId })).body.data).toMatchObject({ taskId: kept.subId, assigneeId: ids.recipient });
