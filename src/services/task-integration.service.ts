@@ -235,6 +235,31 @@ async function parentRecordOf(
   return null;
 }
 
+/**
+ * The higher-level copy each of these subtask versions was integrated into, keyed by the subtask version's id. A row of
+ * task_integrations takes the id of the parent version it created, so that version's own current decision is this
+ * version's applicable higher-level review. Absent from the map: never integrated, so no higher level applies.
+ */
+export async function integratedCopyStatus(
+  organizationId: string,
+  sourceVersionIds: string[],
+): Promise<Map<string, DeliverableApprovalState | null>> {
+  const byVersion = new Map<string, DeliverableApprovalState | null>();
+  if (sourceVersionIds.length === 0) return byVersion;
+  const links = await TaskIntegration.findAll({
+    where: { organizationId, sourceVersionId: { [Op.in]: sourceVersionIds } },
+    attributes: ['id', 'sourceVersionId'],
+  });
+  if (links.length === 0) return byVersion;
+  const copies = await TaskDeliverableVersion.findAll({
+    where: { organizationId, id: { [Op.in]: links.map((l) => l.id) } },
+    attributes: ['id', 'approvalStatus'],
+  });
+  const statusById = new Map(copies.map((c) => [c.id, c.approvalStatus]));
+  for (const link of links) byVersion.set(link.sourceVersionId, statusById.get(link.id) ?? null);
+  return byVersion;
+}
+
 /** A version integrated earlier and never submitted gives way to the newer one. Anyone's own upload is left alone. */
 async function removeUnsubmittedIntegration(
   organizationId: string,

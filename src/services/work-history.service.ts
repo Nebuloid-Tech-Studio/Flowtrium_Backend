@@ -62,6 +62,8 @@ export interface HistoryDesign {
     requestedBy: Person | null;
     at: Date;
     assignee: Person | null;
+    /** Who had the work just before this round, when it changed hands with the request. Null when it was kept. */
+    previousAssignee: Person | null;
     feedback: string | null;
     instructions: string | null;
   }>;
@@ -164,6 +166,8 @@ function revisionRows(entries: RevisionEntry[], names: Names): HistoryDesign['re
     requestedBy: e.formerActor ? { id: null, name: e.formerActor } : names.person(e.by),
     at: e.at,
     assignee: names.person(e.assigneeId),
+    // Null when the work was kept with the same person: nothing changed hands to say.
+    previousAssignee: e.previousAssigneeId !== null && e.previousAssigneeId !== e.assigneeId ? names.person(e.previousAssigneeId) : null,
     feedback: e.feedback,
     instructions: e.instructions,
   }));
@@ -224,7 +228,7 @@ export async function getWorkHistory(
       const d = detailsOf(l);
       return [l.userId, idIn(d.old), idIn(d.new), idIn(d.uploadedBy), idIn(d.contributorId), idIn(d.fromAssigneeId)];
     }),
-    ...[...entries.values()].flat().flatMap((e) => [e.by, e.assigneeId]),
+    ...[...entries.values()].flat().flatMap((e) => [e.by, e.assigneeId, e.previousAssigneeId]),
     ...versions.flatMap((v) => [v.uploadedBy, v.submittedBy, v.decidedBy]),
   ]);
   // A subtask's own part of the history is for those who may open it, and for the person its parent is assigned to.

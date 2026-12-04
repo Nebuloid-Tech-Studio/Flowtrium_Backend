@@ -160,7 +160,41 @@ async function listScope(
        ORDER BY latest."versionNumber" DESC LIMIT 1
     ) v ON TRUE`;
 
-  return { from, conditions, replacements, actionable, mine, decidedByMe };
+  return { from, conditions, replacements, actionable, mine, decidedByMe, effectiveStatus: effectiveStatusSql() };
+}
+
+/**
+ * The status each approved record presents here, in SQL: an open revision round on this exact design and version
+ * (mirrors `isRevisionOpen`) overrides it red for a rejection and amber for anything else; short of that, a higher
+ * level's own live decision on the same version (it was integrated into a parent task) does the same, and leaves it
+ * Pending Review while that level has not decided yet. Anything other than an approved record stands as itself.
+ * Mirrors the pure rule in `design-status.ts`, in SQL so it can group, count and filter here too.
+ */
+function effectiveStatusSql(): string {
+  const openRound = (extra: string) => `EXISTS (
+      SELECT 1 FROM "task_activity_logs" rr
+       WHERE rr."organizationId" = :organizationId AND rr."taskId" = t."id" AND rr."action" = 'UPDATED'
+         AND rr."details"->>'type' IN ('REVISION_REQUESTED', 'SUBTASK_RETURNED')
+         AND rr."details"->>'deliverableId' = d."id"::text
+         AND COALESCE((rr."details"->>'versionNumber')::int, 0) >= COALESCE(d."latestVersionNumber", 0)
+         ${extra}
+    )`;
+  const higherCopy = (status: string) => `EXISTS (
+      SELECT 1 FROM "task_integrations" ti
+       JOIN "task_deliverable_versions" copy ON copy."id" = ti."id"
+       WHERE ti."organizationId" = :organizationId AND ti."sourceVersionId" = v."id" AND copy."approvalStatus" ${status}
+    )`;
+  return `(
+    CASE
+      WHEN v."approvalStatus" IS DISTINCT FROM 'APPROVED' THEN v."approvalStatus"::text
+      WHEN ${openRound(`AND rr."details"->>'decision' = 'REJECTED'`)} THEN 'REJECTED'
+      WHEN ${openRound('')} THEN 'CHANGES_REQUESTED'
+      WHEN ${higherCopy("= 'REJECTED'")} THEN 'REJECTED'
+      WHEN ${higherCopy("= 'CHANGES_REQUESTED'")} THEN 'CHANGES_REQUESTED'
+      WHEN ${higherCopy("IS DISTINCT FROM 'APPROVED'")} THEN 'PENDING_APPROVAL'
+      ELSE 'APPROVED'
+    END
+  )`;
 }
 
 type Scope = Awaited<ReturnType<typeof listScope>>;
@@ -171,8 +205,9 @@ function cardConditions(scope: Scope): Record<ApprovalCard, string> {
     AWAITING_MY_REVIEW: scope.actionable,
     DUE_TODAY: `(${scope.actionable} AND t."deadline" = :today)`,
     OVERDUE: `(${scope.actionable} AND t."deadline" < :today)`,
-    // A timestamp, compared with UTC instants computed from the organization's calendar days.
-    RECENTLY_APPROVED: `(v."approvalStatus" = 'APPROVED' AND v."decidedAt" >= :recentStart AND v."decidedAt" < :recentEnd)`,
+    // A timestamp, compared with UTC instants computed from the organization's calendar days. A design later reopened
+    // by a rejection or a higher level's own decision no longer counts as recently approved.
+    RECENTLY_APPROVED: `(${scope.effectiveStatus} = 'APPROVED' AND v."decidedAt" >= :recentStart AND v."decidedAt" < :recentEnd)`,
   };
 }
 
@@ -216,6 +251,7 @@ function filterConditions(
 interface PageRow {
   id: string;
   versionId: string;
+  effectiveStatus: string | null;
 }
 
 /** Loads the page's designs, in the order the database put them in. */
@@ -273,6 +309,10 @@ async function loadItems(
         requiresApproval: d.requiresApproval,
         deliveryType: latest.deliveryType,
         approvalStatus: latest.approvalStatus,
+        // The badge, section and count this design presents now: `approvalStatus` above stays its own decision,
+        // preserved as history, even while this overrides the display for an open revision round or a higher level's
+        // own live decision on the same version. See `effectiveStatusSql`.
+        effectiveApprovalStatus: row.effectiveStatus,
         latestVersionNumber: latest.versionNumber,
         // The task id lets a Drive-stored file get its signed-in download address.
         latestVersion: toVersionJson(version, d.taskId),
@@ -335,16 +375,16 @@ export async function listApprovals(
   const filters = filterConditions(scope, query, filtered, timezone);
   const matching = [...scope.conditions, ...filters];
   if (query.status && query.status !== 'ALL') {
-    matching.push('v."approvalStatus" = :status');
+    matching.push(`${scope.effectiveStatus} = :status`);
     filtered.status = query.status;
   }
   if (query.card) matching.push(cards[query.card]);
 
   const [rows, totals, byStatus, cardTotals, projects] = await Promise.all([
     select<PageRow>(
-      `SELECT "id", "versionId" FROM (
+      `SELECT "id", "versionId", "effectiveStatus" FROM (
          SELECT d."id" AS "id", v."id" AS "versionId", ${SUBMITTED_ON} AS "submittedOn",
-                t."deadline" AS "deadline", (${scope.actionable}) AS "actionable"
+                t."deadline" AS "deadline", (${scope.actionable}) AS "actionable", ${scope.effectiveStatus} AS "effectiveStatus"
            ${scope.from} ${whereOf(matching)}
        ) listed
        ORDER BY ${orderClause(query.sort ?? 'NEWEST')}
@@ -353,9 +393,9 @@ export async function listApprovals(
     ),
     select<{ total: number }>(`SELECT COUNT(*)::int AS "total" ${scope.from} ${whereOf(matching)}`, filtered),
     select<{ status: string | null; total: number }>(
-      `SELECT v."approvalStatus"::text AS "status", COUNT(*)::int AS "total"
+      `SELECT ${scope.effectiveStatus} AS "status", COUNT(*)::int AS "total"
          ${scope.from} ${whereOf([...scope.conditions, ...filters])}
-        GROUP BY v."approvalStatus"`,
+        GROUP BY ${scope.effectiveStatus}`,
       filtered,
     ),
     // The cards cover everything this person may see here, whatever the list is filtered to.

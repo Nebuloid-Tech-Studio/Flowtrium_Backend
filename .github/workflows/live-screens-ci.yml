@@ -14,6 +14,7 @@ on:
       - hotfix/2026-11-26-task-review-sync
       - hotfix/subtask-assignment-notifications
       - feature/same-subtask-revisions
+      - hotfix/2026-12-04-design-status
   pull_request:
 
 # contents: write is used only by the "Publish results" step, which pushes a small text summary of the job to a throwaway

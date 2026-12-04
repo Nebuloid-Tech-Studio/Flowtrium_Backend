@@ -460,7 +460,15 @@ export interface DesignRevisionState {
   fromSubtask: boolean;
   originSubtaskId: string | null;
   /** The revision this design is waiting for, until its corrected version is submitted. */
-  revisionRequest: { at: Date; round: number; versionNumber: number | null; feedback: string | null; instructions: string | null } | null;
+  revisionRequest: {
+    at: Date;
+    round: number;
+    versionNumber: number | null;
+    feedback: string | null;
+    instructions: string | null;
+    /** The decision that opened this round: the design's own rejection, or a higher level's. Drives the effective status. */
+    decision: string | null;
+  } | null;
 }
 
 /** The revision state of each design, as this viewer may know it. `requestRevision` checks the same rules again. */
@@ -525,6 +533,7 @@ export async function designRevisionStates(
               versionNumber: current.versionNumber,
               feedback: current.feedback,
               instructions: current.instructions,
+              decision: current.decision,
             }
           : null,
     });

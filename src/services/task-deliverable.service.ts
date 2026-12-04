@@ -314,6 +314,35 @@ async function addRevisionState(
   const { designRevisionStates } = await import('./task-revision.service');
   const states = await designRevisionStates(ctx, userRole, userId, organizationId, rows);
   for (const design of designs) Object.assign(design, states.get(design.id as string) ?? {});
+  await addEffectiveStatus(organizationId, designs);
+}
+
+/**
+ * The status each design presents now: `approvalStatus` stays its own latest decision, preserved as history; this
+ * layers in the open revision round `addRevisionState` just attached, and the applicable higher-level review (a
+ * subtask design integrated into its parent task), without changing any stored record. See design-status.ts.
+ */
+async function addEffectiveStatus(
+  organizationId: string,
+  designs: Array<Record<string, unknown>>,
+): Promise<void> {
+  const { effectiveApprovalStatus } = await import('./design-status');
+  const { integratedCopyStatus } = await import('./task-integration.service');
+  const candidateVersionIds = designs
+    .filter((d) => d.approvalStatus === DeliverableApprovalState.APPROVED && !d.revisionRequest)
+    .map((d) => (d.latestVersion as Record<string, unknown> | null)?.id)
+    .filter((id): id is string => typeof id === 'string');
+  const higherByVersion = await integratedCopyStatus(organizationId, candidateVersionIds);
+  for (const design of designs) {
+    const revisionRequest = design.revisionRequest as { decision: string | null } | null | undefined;
+    const latestVersionId = (design.latestVersion as Record<string, unknown> | null)?.id as string | undefined;
+    const higherStatus = latestVersionId !== undefined ? higherByVersion.get(latestVersionId) : undefined;
+    design.effectiveApprovalStatus = effectiveApprovalStatus({
+      ownStatus: (design.approvalStatus as DeliverableApprovalState | null) ?? null,
+      revision: revisionRequest ? { decision: revisionRequest.decision } : null,
+      higher: higherStatus !== undefined ? { exists: true, status: higherStatus } : null,
+    });
+  }
 }
 
 export async function listDeliverables(

@@ -3308,6 +3308,73 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(namesIn(await listAs('colleague', { projectId: matrix }))).toEqual(['by-colleague', 'manager-own']);
     });
 
+    it('presents what a record stands for now, not only what it was once decided: an open revision round or an undecided higher level overrides an approved record here too', async () => {
+      const { TaskIntegration } = await import('../models/task-integration.model');
+
+      const red = await fabricate({ project: matrix, name: 'effective-red', taskTitle: 'effective-red', status: DeliverableApprovalState.APPROVED });
+      await M.ActivityLog.create({
+        organizationId: orgA,
+        taskId: red.taskId,
+        userId: ids.owner,
+        action: 'UPDATED',
+        details: { type: 'REVISION_REQUESTED', deliverableId: red.id, versionNumber: 1, decision: 'REJECTED' },
+      });
+
+      const amber = await fabricate({ project: matrix, name: 'effective-amber', taskTitle: 'effective-amber', status: DeliverableApprovalState.APPROVED });
+      await M.ActivityLog.create({
+        organizationId: orgA,
+        taskId: amber.taskId,
+        userId: ids.owner,
+        action: 'UPDATED',
+        details: { type: 'REVISION_REQUESTED', deliverableId: amber.id, versionNumber: 1, decision: 'CHANGES_REQUESTED' },
+      });
+
+      const pending = await fabricate({ project: matrix, name: 'effective-pending', taskTitle: 'effective-pending', status: DeliverableApprovalState.APPROVED });
+      const pendingCopy = await M.Deliverable.create({
+        organizationId: orgA, taskId: pending.taskId, name: 'effective-pending copy', requiresApproval: true, latestVersionNumber: 1, createdBy: ids.owner,
+      });
+      const pendingCopyVersion = await M.Version.create({
+        organizationId: orgA, deliverableId: pendingCopy.id, versionNumber: 1, deliveryType: 'DESIGN', originalName: 'copy.png',
+        approvalStatus: DeliverableApprovalState.PENDING_APPROVAL, uploadedBy: ids.employee,
+      });
+      await TaskIntegration.create({
+        id: pendingCopyVersion.id, organizationId: orgA, parentTaskId: pending.taskId, subtaskId: pending.taskId,
+        sourceVersionId: pending.versionId, deliverableId: pendingCopy.id, integratedBy: ids.employee,
+      });
+
+      const green = await fabricate({ project: matrix, name: 'effective-green', taskTitle: 'effective-green', status: DeliverableApprovalState.APPROVED });
+      const greenCopy = await M.Deliverable.create({
+        organizationId: orgA, taskId: green.taskId, name: 'effective-green copy', requiresApproval: true, latestVersionNumber: 1, createdBy: ids.owner,
+      });
+      const greenCopyVersion = await M.Version.create({
+        organizationId: orgA, deliverableId: greenCopy.id, versionNumber: 1, deliveryType: 'DESIGN', originalName: 'copy.png',
+        approvalStatus: DeliverableApprovalState.APPROVED, uploadedBy: ids.employee,
+      });
+      await TaskIntegration.create({
+        id: greenCopyVersion.id, organizationId: orgA, parentTaskId: green.taskId, subtaskId: green.taskId,
+        sourceVersionId: green.versionId, deliverableId: greenCopy.id, integratedBy: ids.employee,
+      });
+
+      const byName = (result: { items: any[] }) => new Map(result.items.map((i: any) => [i.name, i]));
+      const all = byName(await listAs('owner', { projectId: matrix }));
+      expect(all.get('effective-red')).toMatchObject({ approvalStatus: 'APPROVED', effectiveApprovalStatus: 'REJECTED' });
+      expect(all.get('effective-amber')).toMatchObject({ approvalStatus: 'APPROVED', effectiveApprovalStatus: 'CHANGES_REQUESTED' });
+      expect(all.get('effective-pending')).toMatchObject({ approvalStatus: 'APPROVED', effectiveApprovalStatus: 'PENDING_APPROVAL' });
+      expect(all.get('effective-green')).toMatchObject({ approvalStatus: 'APPROVED', effectiveApprovalStatus: 'APPROVED' });
+
+      // The counts and the status tabs follow what is presented, not the preserved record: nothing here lets an
+      // owner-rejected or still-pending-above design hide in "Approved", or keeps a fully satisfied one out of it.
+      const approvedOnly = await listAs('owner', { projectId: matrix, status: DeliverableApprovalState.APPROVED });
+      expect(namesIn(approvedOnly)).not.toContain('effective-red');
+      expect(namesIn(approvedOnly)).not.toContain('effective-amber');
+      expect(namesIn(approvedOnly)).not.toContain('effective-pending');
+      expect(namesIn(approvedOnly)).toContain('effective-green');
+      expect(namesIn(await listAs('owner', { projectId: matrix, status: DeliverableApprovalState.REJECTED }))).toContain('effective-red');
+      expect(namesIn(await listAs('owner', { projectId: matrix, status: DeliverableApprovalState.CHANGES_REQUESTED }))).toContain('effective-amber');
+      expect(namesIn(await listAs('owner', { projectId: matrix, status: DeliverableApprovalState.PENDING_APPROVAL }))).toContain('effective-pending');
+      expect(all.get('effective-red').approvalStatus).toBe('APPROVED');
+    });
+
     it('offers nothing to someone whose Edit Approvals permission was reduced', async () => {
       await restricted('manager', 'EDIT_APPROVALS', 'VIEW', async () => {
         const result = await listAs('manager', { projectId: matrix });
@@ -5503,6 +5570,8 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         [2, ids.colleague, [['APPROVED', ids.owner]]],
       ]);
       expect(told.designs[0].revisions).toHaveLength(1);
+      // Whose hands it changed: the history says who had it before, not only who has it now.
+      expect(told.designs[0].revisions[0]).toMatchObject({ assignee: { id: ids.colleague }, previousAssignee: { id: ids.employee } });
       expect(told.reviews.filter((r: any) => r.kind === 'SUBMITTED_FOR_REVIEW')).toHaveLength(2);
     });
 
@@ -5513,6 +5582,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       expect(both.map((r) => r.status).sort()).toEqual([200, 201]);
       expect((await ask()).body.data).toMatchObject({ created: false, round: 1, assigneeId: ids.employee });
       expect(await requestsOn(taskId)).toHaveLength(1);
+      // Kept with the same person: nothing changed hands, so there is no "previous" to name.
+      const kept = (await history('manager', taskId)).designs[0].revisions[0];
+      expect(kept).toMatchObject({ assignee: { id: ids.employee }, previousAssignee: null });
       // A different person for the same round is a reassignment, not a second round.
       expect((await revise('manager', taskId, { deliverableId: d.id, assigneeId: ids.colleague })).status).toBe(400);
 
@@ -5569,6 +5641,10 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       // Version 1 keeps the approval it had on the subtask and the rejection it had above.
       expect(await versionRow(d.versionId)).toMatchObject({ approvalStatus: 'APPROVED', decidedBy: ids.employee });
       expect(await versionRow(copyVersionId)).toMatchObject({ approvalStatus: 'REJECTED', decidedBy: ids.owner, uploadedBy: ids.recipient });
+      // The subtask's own design still stands as approved there, the record kept; what it presents now follows the
+      // Owner's rejection above and the open round it reopened, not that preserved record.
+      const stillApprovedButReopened = (await list('owner', subId)).find((x: any) => x.id === d.id);
+      expect(stillApprovedButReopened).toMatchObject({ approvalStatus: 'APPROVED', effectiveApprovalStatus: 'REJECTED' });
 
       // The person it was taken from: no changes, and only their own contribution to read.
       await expect(upload('recipient', subId, d.id, 'late.png')).rejects.toThrow('Forbidden');
@@ -5603,8 +5679,13 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       await submit('employee', parentId);
       const pending = (await list('owner', parentId))[0].latestVersion;
       expect(pending).toMatchObject({ versionNumber: 2, approvalStatus: 'PENDING_APPROVAL', uploadedBy: ids.colleague, submittedBy: ids.employee });
+      // Approved again on the subtask, but the correction still awaits the Owner above: not green yet.
+      const awaitingAbove = (await list('owner', subId)).find((x: any) => x.id === d.id);
+      expect(awaitingAbove).toMatchObject({ approvalStatus: 'APPROVED', effectiveApprovalStatus: 'PENDING_APPROVAL' });
       await approve('owner', parentId, { id: copyId, versionId: pending.id });
       await reviews.approveTask(...actor('owner'), parentId);
+      const satisfiedAtEveryStage = (await list('owner', subId)).find((x: any) => x.id === d.id);
+      expect(satisfiedAtEveryStage).toMatchObject({ approvalStatus: 'APPROVED', effectiveApprovalStatus: 'APPROVED' });
 
       // One history, whichever page it is read from.
       const fromParent = (await history('owner', parentId)).designs;
