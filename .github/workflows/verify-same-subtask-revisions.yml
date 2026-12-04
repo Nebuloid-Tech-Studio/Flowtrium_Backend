@@ -28,4 +28,9 @@ jobs:
         with: { node-version: 20, cache: npm }
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run build
       - run: npx jest --ci --runInBand -c jest.live-db.config.js src/__tests__/design-workflow.db.test.ts
+      - name: Unit and contract tests
+        if: success() || failure()
+        env: { DESIGN_WORKFLOW_DB_TESTS: '', JWT_ACCESS_SECRET: ci-test-access-secret-not-a-real-secret, JWT_REFRESH_SECRET: ci-test-refresh-secret-not-a-real-secret }
+        run: npx jest --ci --maxWorkers=2
