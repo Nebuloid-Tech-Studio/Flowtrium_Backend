@@ -5660,10 +5660,9 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       await expect(designs.downloadVersion(...actor('recipient'), subId, d.id, d.versionId)).resolves.toBeDefined();
       expect(await annotations.listAnnotations(...actor('recipient'), subId, d.id, d.versionId)).toEqual([]);
 
-      // Nothing goes round the correction: not the subtask, and not the parent.
+      // Nothing goes round the correction merely by submitting: a new version is still required, on whichever task.
       await expect(submit('colleague', subId)).rejects.toThrow('Upload the corrected design');
       await expect(submit('employee', parentId)).rejects.toThrow('Upload the corrected design');
-      await expect(upload('employee', parentId, copyId, 'direct.png')).rejects.toThrow('comes from a subtask');
 
       const v2 = await upload('colleague', subId, d.id, 'two-levels-v2.png');
       await submit('colleague', subId);
@@ -5701,6 +5700,70 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       ).toEqual([
         [1, ids.recipient, [['SUBTASK', 'APPROVED', ids.employee], ['PARENT', 'REJECTED', ids.owner]]],
         [2, ids.colleague, [['SUBTASK', 'APPROVED', ids.employee], ['PARENT', 'APPROVED', ids.owner]]],
+      ]);
+    });
+
+    it('reopening a completed task lets its assignee add a version to a design that stayed approved, with no rejection or revision request of its own', async () => {
+      const taskId = await newTask('employee', 'Two designs reopened');
+      const a = await draft('employee', taskId, 'Design A');
+      const b = await draft('employee', taskId, 'Design B');
+      await submit('employee', taskId);
+      await approve('owner', taskId, a);
+      await approve('owner', taskId, b);
+      await reviews.approveTask(...actor('owner'), taskId);
+      expect(await statusOf(taskId)).toBe(statusIds.Completed);
+
+      // The Owner reopens the task by changing design A's decision; design B is untouched, and stays approved.
+      await designs.reopenVersionDecision(...actor('owner'), taskId, a.id, a.versionId, {
+        status: 'REJECTED',
+        reason: 'Wrong direction after all',
+        expectedStatus: 'APPROVED',
+        reopenTask: true,
+      });
+      expect(await statusOf(taskId)).not.toBe(statusIds.Completed);
+      expect((await versionRow(b.versionId)).approvalStatus).toBe('APPROVED');
+
+      // Someone no longer on the task may not act on it...
+      await expect(upload('colleague', taskId, b.id, 'not-assignee.png')).rejects.toThrow('Forbidden');
+      // ...but design B's own record was never rejected and carries no revision request of its own; the current
+      // assignee may still add a corrected version of it, simply because the work is reopened.
+      const v2 = await upload('employee', taskId, b.id, 'design-b-v2.png');
+      expect(v2).toMatchObject({ versionNumber: 2, uploadedBy: ids.employee, approvalStatus: 'DRAFT' });
+      // The stale approval stands exactly as it was; the new version does not inherit or satisfy it.
+      expect((await versionRow(b.versionId)).approvalStatus).toBe('APPROVED');
+      expect((await M.Deliverable.findByPk(b.id)).latestVersionNumber).toBe(1);
+    });
+
+    it("the main task's current assignee personally corrects an integrated design after a rejection above, without delegating it back to the subtask", async () => {
+      const { parentId, d, copyId, copyVersionId } = await rejectedAbove('Direct correction');
+
+      // The subtask's own assignee, and someone with no part in either task, are both refused: this is the main
+      // task's correction to make.
+      await expect(upload('recipient', parentId, copyId, 'not-assignee.png')).rejects.toThrow('Forbidden');
+      await expect(upload('colleague', parentId, copyId, 'not-assignee.png')).rejects.toThrow('Forbidden');
+
+      // The main task's own assignee corrects it directly: no revision request, no detour through the subtask.
+      const v2 = await upload('employee', parentId, copyId, 'direct-v2.png');
+      expect(v2).toMatchObject({ versionNumber: 2, uploadedBy: ids.employee, approvalStatus: 'DRAFT' });
+      expect(await M.Deliverable.count({ where: { taskId: parentId } })).toBe(1);
+      expect(await M.Task.count({ where: { parentTaskId: parentId } })).toBe(1);
+
+      await submit('employee', parentId);
+      const pending = (await list('owner', parentId)).find((x: any) => x.id === copyId).latestVersion;
+      expect(pending).toMatchObject({ versionNumber: 2, approvalStatus: 'PENDING_APPROVAL', uploadedBy: ids.employee, submittedBy: ids.employee });
+      await approve('owner', parentId, { id: copyId, versionId: pending.id });
+      await reviews.approveTask(...actor('owner'), parentId);
+
+      // Version 1 is still Vidushi-the-contributor's, carrying the Owner's earlier rejection above, exactly as it was;
+      // version 2, the correction, is Prashast-the-main-assignee's alone. The subtask's own design and its approval
+      // there are untouched.
+      expect(await versionRow(copyVersionId)).toMatchObject({ approvalStatus: 'REJECTED', uploadedBy: ids.recipient, decidedBy: ids.owner });
+      expect(await versionRow(d.versionId)).toMatchObject({ approvalStatus: 'APPROVED', uploadedBy: ids.recipient, decidedBy: ids.employee });
+      const historyDesigns = (await history('owner', parentId)).designs;
+      expect(historyDesigns[0].canonicalDeliverableId).toBe(d.id);
+      expect(historyDesigns[0].versions.map((v: any) => [v.versionNumber, v.madeBy.id])).toEqual([
+        [1, ids.recipient],
+        [2, ids.employee],
       ]);
     });
 

@@ -1021,9 +1021,15 @@ export async function createVersion(
         throw new Error('Deliverable not found');
       }
 
-      // A reviewed design that belongs to a subtask is corrected there, so it keeps one history and its first review.
+      // A reviewed design that belongs to a subtask is corrected there — unless the caller is this main task's current
+      // assignee, who is responsible for final delivery and may correct an integrated design directly on their own
+      // task (a new version of the same design; its lineage, version numbers and earlier decisions are unchanged).
       const { designOrigins } = await import('./revision-ledger');
-      if ((await designOrigins(organizationId, taskId, [deliverable], tx)).has(deliverable.id)) {
+      const isMainAssigneeCorrectingIntegration = !lockedTask.parentTaskId && lockedTask.assigneeId === userId;
+      if (
+        !isMainAssigneeCorrectingIntegration &&
+        (await designOrigins(organizationId, taskId, [deliverable], tx)).has(deliverable.id)
+      ) {
         throw new Error(REVISE_AT_SOURCE);
       }
 
