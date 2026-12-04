@@ -1,14 +1,44 @@
 import { Router, Response, NextFunction } from 'express';
-import { param } from 'express-validator';
+import { body, param } from 'express-validator';
 import { authenticate } from '../middlewares/auth.middleware';
 import { validate } from '../middlewares/validation.middleware';
 import * as notifications from '../services/notification.service';
+import { registerPushToken, unregisterPushToken } from '../services/push-notification.service';
 import { sendSuccess, sendError } from '../utils/response';
 import { AuthRequest } from '../types';
 
 const router = Router();
 
 router.use(authenticate);
+
+router.post(
+  '/devices/register',
+  body('token').isString().isLength({ min: 20, max: 255 }),
+  body('platform').optional().isIn(['android', 'ios']),
+  validate,
+  async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+      await registerPushToken(req.user!.userId, req.user!.orgId, req.body.token, req.body.platform ?? 'android');
+      sendSuccess(res, null, 'Push device registered');
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.post(
+  '/devices/unregister',
+  body('token').isString().isLength({ min: 20, max: 255 }),
+  validate,
+  async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+      await unregisterPushToken(req.user!.userId, req.body.token);
+      sendSuccess(res, null, 'Push device unregistered');
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 router.get('/', async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {

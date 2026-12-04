@@ -2,6 +2,7 @@ import { Op } from 'sequelize';
 import { Notification } from '../models/notification.model';
 import { User } from '../models/user.model';
 import { UserPreference } from '../models/user-preference.model';
+import { sendPushToUsers } from './push-notification.service';
 
 export type NotificationType =
   | 'TASK_ASSIGNED'
@@ -72,6 +73,11 @@ export async function notify(input: NotifyInput): Promise<void> {
         projectId: input.projectId ?? null,
       })),
     );
+    await sendPushToUsers(recipients, {
+      title: input.title.slice(0, 255),
+      body: input.message ?? undefined,
+      data: { type: input.type, taskId: input.taskId ?? null, projectId: input.projectId ?? null },
+    });
   } catch (err) {
     console.error('Failed to save notification:', err);
   }
