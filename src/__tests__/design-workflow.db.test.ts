@@ -3311,7 +3311,11 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
     it('presents what a record stands for now, not only what it was once decided: an open revision round or an undecided higher level overrides an approved record here too', async () => {
       const { TaskIntegration } = await import('../models/task-integration.model');
 
-      const red = await fabricate({ project: matrix, name: 'effective-red', taskTitle: 'effective-red', status: DeliverableApprovalState.APPROVED });
+      // Its own project: the fixed six-item lists above and below belong to the shared `matrix` project and must
+      // not gain these extra tasks.
+      const effective = await newProject('Effective status matrix');
+
+      const red = await fabricate({ project: effective, name: 'effective-red', taskTitle: 'effective-red', status: DeliverableApprovalState.APPROVED });
       await M.ActivityLog.create({
         organizationId: orgA,
         taskId: red.taskId,
@@ -3320,7 +3324,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         details: { type: 'REVISION_REQUESTED', deliverableId: red.id, versionNumber: 1, decision: 'REJECTED' },
       });
 
-      const amber = await fabricate({ project: matrix, name: 'effective-amber', taskTitle: 'effective-amber', status: DeliverableApprovalState.APPROVED });
+      const amber = await fabricate({ project: effective, name: 'effective-amber', taskTitle: 'effective-amber', status: DeliverableApprovalState.APPROVED });
       await M.ActivityLog.create({
         organizationId: orgA,
         taskId: amber.taskId,
@@ -3329,7 +3333,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         details: { type: 'REVISION_REQUESTED', deliverableId: amber.id, versionNumber: 1, decision: 'CHANGES_REQUESTED' },
       });
 
-      const pending = await fabricate({ project: matrix, name: 'effective-pending', taskTitle: 'effective-pending', status: DeliverableApprovalState.APPROVED });
+      const pending = await fabricate({ project: effective, name: 'effective-pending', taskTitle: 'effective-pending', status: DeliverableApprovalState.APPROVED });
       const pendingCopy = await M.Deliverable.create({
         organizationId: orgA, taskId: pending.taskId, name: 'effective-pending copy', requiresApproval: true, latestVersionNumber: 1, createdBy: ids.owner,
       });
@@ -3342,7 +3346,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
         sourceVersionId: pending.versionId, deliverableId: pendingCopy.id, integratedBy: ids.employee,
       });
 
-      const green = await fabricate({ project: matrix, name: 'effective-green', taskTitle: 'effective-green', status: DeliverableApprovalState.APPROVED });
+      const green = await fabricate({ project: effective, name: 'effective-green', taskTitle: 'effective-green', status: DeliverableApprovalState.APPROVED });
       const greenCopy = await M.Deliverable.create({
         organizationId: orgA, taskId: green.taskId, name: 'effective-green copy', requiresApproval: true, latestVersionNumber: 1, createdBy: ids.owner,
       });
@@ -3356,7 +3360,7 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       });
 
       const byName = (result: { items: any[] }) => new Map(result.items.map((i: any) => [i.name, i]));
-      const all = byName(await listAs('owner', { projectId: matrix }));
+      const all = byName(await listAs('owner', { projectId: effective }));
       expect(all.get('effective-red')).toMatchObject({ approvalStatus: 'APPROVED', effectiveApprovalStatus: 'REJECTED' });
       expect(all.get('effective-amber')).toMatchObject({ approvalStatus: 'APPROVED', effectiveApprovalStatus: 'CHANGES_REQUESTED' });
       expect(all.get('effective-pending')).toMatchObject({ approvalStatus: 'APPROVED', effectiveApprovalStatus: 'PENDING_APPROVAL' });
@@ -3364,14 +3368,14 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
 
       // The counts and the status tabs follow what is presented, not the preserved record: nothing here lets an
       // owner-rejected or still-pending-above design hide in "Approved", or keeps a fully satisfied one out of it.
-      const approvedOnly = await listAs('owner', { projectId: matrix, status: DeliverableApprovalState.APPROVED });
+      const approvedOnly = await listAs('owner', { projectId: effective, status: DeliverableApprovalState.APPROVED });
       expect(namesIn(approvedOnly)).not.toContain('effective-red');
       expect(namesIn(approvedOnly)).not.toContain('effective-amber');
       expect(namesIn(approvedOnly)).not.toContain('effective-pending');
       expect(namesIn(approvedOnly)).toContain('effective-green');
-      expect(namesIn(await listAs('owner', { projectId: matrix, status: DeliverableApprovalState.REJECTED }))).toContain('effective-red');
-      expect(namesIn(await listAs('owner', { projectId: matrix, status: DeliverableApprovalState.CHANGES_REQUESTED }))).toContain('effective-amber');
-      expect(namesIn(await listAs('owner', { projectId: matrix, status: DeliverableApprovalState.PENDING_APPROVAL }))).toContain('effective-pending');
+      expect(namesIn(await listAs('owner', { projectId: effective, status: DeliverableApprovalState.REJECTED }))).toContain('effective-red');
+      expect(namesIn(await listAs('owner', { projectId: effective, status: DeliverableApprovalState.CHANGES_REQUESTED }))).toContain('effective-amber');
+      expect(namesIn(await listAs('owner', { projectId: effective, status: DeliverableApprovalState.PENDING_APPROVAL }))).toContain('effective-pending');
       expect(all.get('effective-red').approvalStatus).toBe('APPROVED');
     });
 
