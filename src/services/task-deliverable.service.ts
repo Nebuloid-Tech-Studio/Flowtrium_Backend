@@ -1927,6 +1927,23 @@ export async function returnDesignToContributor(
     const givenDesign = await TaskDeliverable.findOne({ where: { id: designId, taskId, organizationId } });
     const origin = givenDesign ? (await designOrigins(organizationId, taskId, [givenDesign])).get(givenDesign.id) : undefined;
     if (origin && givenDesign) {
+      // Approved integrations on an explicitly reopened parent use the same locked revision operation as reassignment.
+      if (givenDesign.approvalStatus === DeliverableApprovalState.APPROVED) {
+        if (!ctx.isAssignee) throw new Error('Forbidden');
+        const { requestRevision } = await import('./task-revision.service');
+        const first = await TaskDeliverableVersion.findOne({
+          where: { organizationId, deliverableId: origin.deliverableId, submittedBy: { [Op.ne]: null } },
+          order: [['versionNumber', 'ASC']],
+        });
+        if (!first?.submittedBy) throw new Error(RETURN_NO_CONTRIBUTOR);
+        // Reuse eligibility checks even if the original contributor is still the assignee.
+        const { assertAssigneeEligible } = await import('./task-subtask.service');
+        await assertAssigneeEligible(organizationId, first.submittedBy, userId, userRole, { managesTask: false, projectId: ctx.task!.projectId });
+        const result = await requestRevision(userRole, userId, organizationId, taskId, {
+          deliverableId: designId, assigneeId: first.submittedBy,
+        });
+        return { subtaskId: result.taskId, deliverableId: origin.deliverableId, contributorId: result.assigneeId };
+      }
       givenStatus = givenDesign.approvalStatus;
       subtaskId = origin.subtaskId;
       deliverableId = origin.deliverableId;
@@ -2047,7 +2064,7 @@ export async function returnDesignToContributor(
     // Reopening a completed subtask starts a fresh work and approval cycle: its progress, left at 100 when it
     // completed, is reset. Returning a subtask that was never completed keeps whatever progress it already had.
     await subtask.update(
-      { statusId: assigned.id, updatedBy: userId, ...(reopened ? { progress: 0 } : {}) },
+      { statusId: assigned.id, updatedBy: userId, progress: 0 },
       { transaction: tx },
     );
     await TaskComment.create(

@@ -5708,6 +5708,82 @@ live('private design drafts, explicit submission and review rounds (PostgreSQL)'
       ]);
     });
 
+    async function completedThenReopened(title: string) {
+      const parentId = await newTask('employee', title);
+      await M.Task.update({ assignedBy: ids.owner, createdBy: ids.owner }, { where: { id: parentId } });
+      const sub = await subtasks.createSubtask(...actor('employee'), parentId, { title: `${title} source`, assigneeId: ids.recipient });
+      await settle();
+      const d = await draft('recipient', sub.id, 'Original V1');
+      await submit('recipient', sub.id);
+      await approve('employee', sub.id, d);
+      await reviews.approveTask(...actor('employee'), sub.id);
+      const { deliverableId: copyId } = await integration.integrateSubtaskDesign(...actor('employee'), sub.id, d.id, d.versionId);
+      await submit('employee', parentId);
+      const copy = await M.Version.findOne({ where: { deliverableId: copyId } });
+      await approve('owner', parentId, { id: copyId, versionId: copy.id });
+      await reviews.approveTask(...actor('owner'), parentId);
+      await reviews.rejectTask(...actor('owner'), parentId, 'Reopen whole task without rejecting its approved design');
+      expect((await M.Task.findByPk(parentId)).progress).toBe(0);
+      expect(await versionRow(copy.id)).toMatchObject({ approvalStatus: 'APPROVED' });
+      return { parentId, subId: sub.id, d, copyId, copy };
+    }
+
+    it('completed parent reopened alone: its assignee reassigns the original subtask and every corrected approval is fresh', async () => {
+      const { parentId, subId, d, copyId, copy } = await completedThenReopened('Production reopening');
+      const before = await tasksInOrg();
+      expect((await list('employee', parentId)).find((x: any) => x.id === copyId)).toMatchObject({ canRequestRevision: true, historicalApproval: true });
+      const result = await revise('employee', parentId, { deliverableId: copyId, assigneeId: ids.colleague });
+      expect(result.status).toBe(201);
+      expect(result.body.data.taskId).toBe(subId);
+      expect(await tasksInOrg()).toBe(before);
+      expect(await M.Task.findByPk(subId)).toMatchObject({ assigneeId: ids.colleague, progress: 0, statusId: statusIds.Assigned });
+      expect((await list('employee', parentId)).find((x: any) => x.id === copyId)).toMatchObject({ effectiveApprovalStatus: 'CHANGES_REQUESTED', historicalApproval: false });
+      await expect(submit('employee', parentId)).rejects.toThrow();
+      await expect(upload('recipient', subId, d.id, 'former.png')).rejects.toThrow('Forbidden');
+      await expect(submit('recipient', subId)).rejects.toThrow('Forbidden');
+      const v2 = await upload('colleague', subId, d.id, 'corrected.png');
+      await submit('colleague', subId);
+      expect(await versionRow(v2.id)).toMatchObject({ approvalStatus: 'PENDING_APPROVAL', uploadedBy: ids.colleague });
+      await approve('employee', subId, { id: d.id, versionId: v2.id });
+      await reviews.approveTask(...actor('employee'), subId);
+      await expect(submit('employee', parentId)).rejects.toThrow();
+      expect((await list('employee', parentId)).find((x: any) => x.id === copyId).effectiveApprovalStatus).toBe('CHANGES_REQUESTED');
+      await integration.integrateSubtaskDesign(...actor('employee'), subId, d.id, v2.id);
+      await submit('employee', parentId);
+      const pending = (await list('employee', parentId)).find((x: any) => x.id === copyId).latestVersion;
+      expect(pending.approvalStatus).toBe('PENDING_APPROVAL');
+      await approve('owner', parentId, { id: copyId, versionId: pending.id });
+      await reviews.approveTask(...actor('owner'), parentId);
+      expect(await versionRow(d.versionId)).toMatchObject({ approvalStatus: 'APPROVED', uploadedBy: ids.recipient });
+      expect(await versionRow(copy.id)).toMatchObject({ approvalStatus: 'APPROVED' });
+      expect(await numbers(d.id)).toEqual([1, 2]);
+      expect(await M.Task.count({ where: { parentTaskId: parentId } })).toBe(1);
+    });
+
+    it('completed parent reopened alone: return to original contributor or correct personally, without invalidating the completed source', async () => {
+      const returned = await completedThenReopened('Return original');
+      await designs.returnDesignToContributor(...actor('employee'), returned.parentId, returned.copyId);
+      expect(await M.Task.findByPk(returned.subId)).toMatchObject({ assigneeId: ids.recipient, progress: 0, statusId: statusIds.Assigned });
+      const personal = await completedThenReopened('Personal correction');
+      await expect(designs.returnDesignToContributor(...actor('recipient'), personal.parentId, personal.copyId)).rejects.toThrow('Forbidden');
+      const v2 = await upload('employee', personal.parentId, personal.copyId, 'personal-v2.png');
+      expect(v2).toMatchObject({ uploadedBy: ids.employee, approvalStatus: 'DRAFT' });
+      expect(await statusOf(personal.subId)).toBe(statusIds.Completed);
+      await submit('employee', personal.parentId);
+      const current = (await list('employee', personal.parentId)).find((x: any) => x.id === personal.copyId).latestVersion;
+      expect(current).toMatchObject({ approvalStatus: 'PENDING_APPROVAL', uploadedBy: ids.employee });
+      expect(await versionRow(personal.copy.id)).toMatchObject({ approvalStatus: 'APPROVED', uploadedBy: ids.recipient });
+    });
+
+    it('a parent reassignment immediately revokes the former parent assignee revision writes', async () => {
+      const { parentId, copyId } = await completedThenReopened('Parent authority revoked');
+      await M.Task.update({ assigneeId: ids.colleague }, { where: { id: parentId } });
+      await expect(upload('employee', parentId, copyId, 'former-parent.png')).rejects.toThrow('Forbidden');
+      await expect(designs.returnDesignToContributor(...actor('employee'), parentId, copyId)).rejects.toThrow('Forbidden');
+      const denied = await revise('employee', parentId, { deliverableId: copyId, assigneeId: ids.recipient });
+      expect(denied.status).toBe(403);
+    });
+
     it("the main task's current assignee returns an integrated design to its original contributor directly from the parent, without a subtask-only route", async () => {
       const { RETURN_ALREADY } = await import('../services/design-withdrawal-rules');
       const { parentId, subId, d, copyId } = await rejectedAbove('Direct return');

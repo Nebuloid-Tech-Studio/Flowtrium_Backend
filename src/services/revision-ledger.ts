@@ -98,6 +98,14 @@ export async function assertRevisionsAnswered(organizationId: string, taskId: st
   if (entries.some((e) => e.deliverableId !== null && isRevisionOpen(e, byId.get(e.deliverableId)))) {
     throw new Error(REVISION_UNANSWERED);
   }
+  // Delegated corrections must be integrated before the parent can be resubmitted, even while its V1 stays approved.
+  const origins = await designOrigins(organizationId, taskId, designs, tx);
+  const sourceEntries = await revisionEntriesByTask(organizationId, [...new Set([...origins.values()].map((o) => o.subtaskId))], tx);
+  for (const origin of origins.values()) {
+    if ((sourceEntries.get(origin.subtaskId) ?? []).some((e) => e.deliverableId === origin.deliverableId && e.versionNumber === origin.versionNumber)) {
+      throw new Error(REVISION_UNANSWERED);
+    }
+  }
   const required = designs.filter((d) => d.requiresApproval);
   const sentBack = required.some(
     (d) =>

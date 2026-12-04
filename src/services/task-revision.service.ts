@@ -133,6 +133,15 @@ const reasonOf = (log: TaskActivityLog | null): string | null => {
   return typeof reason === 'string' && reason.trim() ? reason : null;
 };
 
+/** A completed parent was explicitly reopened, with no subsequent submission/approval. */
+export async function reopenedParentReturn(organizationId: string, task: Task, tx?: Transaction) {
+  if (task.parentTaskId) return null;
+  const status = await TaskStatus.findOne({ where: { id: task.statusId, organizationId }, transaction: tx });
+  if (status?.isCompleted || (status?.name ?? '').trim().toLowerCase() === 'under review') return null;
+  const log = await lastReturn(organizationId, task.id, tx);
+  return (log?.details as { reopened?: boolean } | null)?.reopened === true ? log : null;
+}
+
 export interface RevisionInput {
   /** The sent-back design to revise. Left out for work that was sent back as a whole. */
   deliverableId?: string | null;
@@ -183,6 +192,7 @@ export async function requestRevision(
       ? await designTarget(organizationId, locked, input.deliverableId, input.versionId ?? null, tx)
       : await wholeTarget(organizationId, locked, tx);
     const { work, trigger } = target;
+    if (target.reopenedParentAssigneeOnly && locked.assigneeId !== userId) throw new Error('Forbidden');
 
     // Read while the rows are locked, so a reassignment made meanwhile is seen.
     const rights = await assignmentRights(userRole, userId, organizationId, work);
@@ -302,6 +312,7 @@ export async function requestRevision(
 }
 
 interface RevisionTarget {
+  reopenedParentAssigneeOnly?: boolean;
   work: Task;
   trigger: string;
   /** Why it may not be revised now, checked after the request is known not to be a retry. */
@@ -360,14 +371,18 @@ async function designTarget(
 
   const origin = (await designOrigins(organizationId, reviewed.id, [design], tx)).get(design.id);
   if (origin) {
+    const reopening = version.versionNumber === design.latestVersionNumber
+      && version.approvalStatus === DeliverableApprovalState.APPROVED
+      ? await reopenedParentReturn(organizationId, reviewed, tx) : null;
     const work = await lockRow(organizationId, origin.subtaskId, tx);
     const source = await lockDesign(origin.deliverableId, origin.subtaskId);
     if (!source) throw new Error('Deliverable not found');
     const superseded = (source.latestVersionNumber ?? 0) > origin.versionNumber;
     return {
       ...decision,
+      ...(reopening ? { trigger: `${reopening.id}:${version.id}`, decision: 'CHANGES_REQUESTED', feedback: reasonOf(reopening), reopenedParentAssigneeOnly: true } : {}),
       work,
-      refusal: refusal ?? (source.withdrawnAt !== null ? WITHDRAWN_NO_REVISION : superseded ? REVISION_NEWER_VERSION : null),
+      refusal: (reopening ? null : refusal) ?? (source.withdrawnAt !== null ? WITHDRAWN_NO_REVISION : superseded ? REVISION_NEWER_VERSION : null),
       sendBack: true,
       deliverableId: source.id,
       versionId: origin.versionId,
@@ -455,6 +470,7 @@ async function wholeTarget(organizationId: string, work: Task, tx: Transaction):
 }
 
 export interface DesignRevisionState {
+  historicalApproval?: boolean;
   canRequestRevision: boolean;
   /** The design comes from a subtask and is corrected there. */
   fromSubtask: boolean;
@@ -494,6 +510,7 @@ export async function designRevisionStates(
     origins.size > 0 ? subtaskScope(userRole, userId, organizationId) : null,
   ]);
   const open = !ctx.projectCompleted && !ctx.projectArchived;
+  const reopening = open ? await reopenedParentReturn(organizationId, task) : null;
   const underReview = (status?.name ?? '').trim().toLowerCase() === 'under review';
   const rightsOf = new Map<string, Promise<AssignmentRights>>();
   const mayReassign = async (work: Task) => {
@@ -507,7 +524,8 @@ export async function designRevisionStates(
     const work = origin ? subtasks.find((s) => s.id === origin.subtaskId) : task;
     const revised = origin ? sources.find((d) => d.id === origin.deliverableId) : design;
     const own: RevisionEntry[] = work && revised ? (entries.get(work.id) ?? []).filter((e) => e.deliverableId === revised.id) : [];
-    const current = [...own].reverse().find((e) => isRevisionOpen(e, revised)) ?? null;
+    const current = [...own].reverse().find((e) => isRevisionOpen(e, revised)
+      || (!!origin && e.versionNumber === origin.versionNumber)) ?? null;
     // Answered on the subtask, but the correction has not been added here yet: the design is still to be revised here.
     const answered = !!origin && (revised?.latestVersionNumber ?? 0) > origin.versionNumber;
     const candidate =
@@ -516,12 +534,13 @@ export async function designRevisionStates(
       !!revised &&
       design.withdrawnAt === null &&
       revised.withdrawnAt === null &&
-      SENT_BACK.includes(design.approvalStatus) &&
+      (SENT_BACK.includes(design.approvalStatus) || (!!origin && !!reopening && ctx.isAssignee && design.approvalStatus === DeliverableApprovalState.APPROVED)) &&
       !current &&
       !answered &&
       (!!origin || (!underReview && (status?.isCompleted !== true || !!task.parentTaskId)));
     const mayKnow = !origin || (!!work && (mayOpenSubtask(scope, work) || ctx.isAssignee));
     states.set(design.id, {
+      historicalApproval: !!reopening && !current && design.approvalStatus === DeliverableApprovalState.APPROVED,
       canRequestRevision: candidate && work ? await mayReassign(work) : false,
       fromSubtask: !!origin,
       originSubtaskId: origin && mayKnow ? origin.subtaskId : null,

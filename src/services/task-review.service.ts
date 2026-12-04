@@ -215,7 +215,7 @@ export function buildReviewTimeline(task: Record<string, any>, logs: ReviewLog[]
     if (d.transition === 'SUBMITTED_FOR_REVIEW') {
       settle();
       add('Review', 'current', log.createdAt, log.user ?? null);
-    } else if (d.transition === 'REJECTED') {
+    } else if (d.transition === 'REJECTED' || d.type === 'SUBTASK_RETURNED') {
       const review = lastNamed('Review');
       if (review && review.state === 'current') review.state = 'sent_back';
       if (d.reopened === true) {
@@ -851,7 +851,7 @@ export async function sendTaskBackInTransaction(
   // Reopening a completed task starts a fresh work and approval cycle: its progress, left at 100 when it completed,
   // is reset. A send-back that was never completed keeps whatever progress it already had.
   await task.update(
-    { statusId: assigned.id, updatedBy: userId, ...(args.reopened ? { progress: 0 } : {}) },
+    { statusId: assigned.id, updatedBy: userId, progress: 0 },
     { transaction: tx },
   );
   await createActivityLog(
