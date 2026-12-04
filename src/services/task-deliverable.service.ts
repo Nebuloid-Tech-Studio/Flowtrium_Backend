@@ -1079,7 +1079,8 @@ function assertDecisionAllowed(deliverable: TaskDeliverable, version: TaskDelive
  *
  * The task row is locked before the designs are counted. Concurrent decisions on different designs therefore run one
  * after another, and each one sees the others' committed decisions. Nothing happens while a design still awaits a
- * decision, when the task is not under review, or when the task no longer exists. Progress is left unchanged, as in a
+ * decision, when the task is not under review, or when the task no longer exists. A design its assignee removed counts
+ * for nothing here, as in the approval gate. Progress is left unchanged, as in a
  * task-level rejection. Resubmitting through the normal review submission returns the task to Under Review.
  */
 export async function returnTaskForRevision(
@@ -1096,7 +1097,7 @@ export async function returnTaskForRevision(
   if (task.statusId !== underReview.id) return;
 
   const awaiting = await TaskDeliverable.count({
-    where: { organizationId, taskId, requiresApproval: true, approvalStatus: DeliverableApprovalState.PENDING_APPROVAL },
+    where: { organizationId, taskId, requiresApproval: true, withdrawnAt: null, approvalStatus: DeliverableApprovalState.PENDING_APPROVAL },
     transaction: tx,
   });
   if (awaiting > 0) return;
@@ -1106,6 +1107,7 @@ export async function returnTaskForRevision(
       organizationId,
       taskId,
       requiresApproval: true,
+      withdrawnAt: null,
       approvalStatus: { [Op.in]: [DeliverableApprovalState.REJECTED, DeliverableApprovalState.CHANGES_REQUESTED] },
     },
     order: [['updatedAt', 'DESC']],
