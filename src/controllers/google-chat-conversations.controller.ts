@@ -75,8 +75,17 @@ export const listMessages = handle(async (req, orgId, userId) => ({
   message: 'Messages fetched successfully',
 }));
 
+export const listMembers = handle(async (req, orgId, userId) => ({
+  data: { members: await conversations.listConversationMembers(orgId, userId, req.params.spaceId as string) },
+  message: 'Members fetched successfully',
+}));
+
 export const sendMessage = handle(async (req, orgId, userId) => {
   const text = typeof req.body?.text === 'string' ? req.body.text : '';
+  let mentions: unknown = req.body?.mentions ?? [];
+  if (typeof mentions === 'string') {
+    try { mentions = JSON.parse(mentions); } catch { throw new Error('Invalid mentions'); }
+  }
   const file = req.file
     ? { originalname: req.file.originalname, mimetype: req.file.mimetype, buffer: req.file.buffer }
     : undefined;
@@ -84,7 +93,7 @@ export const sendMessage = handle(async (req, orgId, userId) => {
     throw new Error('Message text is required');
   }
   return {
-    data: await conversations.sendConversationMessage(orgId, userId, req.params.spaceId as string, text, file),
+    data: await conversations.sendConversationMessage(orgId, userId, req.params.spaceId as string, text, file, mentions),
     message: 'Message sent',
     status: 201,
   };

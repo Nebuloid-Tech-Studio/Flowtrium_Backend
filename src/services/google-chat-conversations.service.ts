@@ -1,6 +1,7 @@
 import { User } from '../models/user.model';
 import { extractGaxiosDetails, logGoogleApiError } from './google-drive.service';
-import { ChatAttachment, ChatMessage, getAuthenticatedChatClient, getValidAccessToken } from './google-chat.service';
+import { ChatAttachment, ChatMessage, getAuthenticatedChatClient, getValidAccessToken, listMembers } from './google-chat.service';
+import { mentionText, mentionedMembers } from './google-chat-mentions';
 import { Readable } from 'stream';
 import { Op } from 'sequelize';
 import { google } from 'googleapis';
@@ -295,6 +296,12 @@ type RawMessage = {
   name?: string | null;
   sender?: { name?: string | null; displayName?: string | null } | null;
   text?: string | null;
+  annotations?: Array<{
+    type?: string | null;
+    startIndex?: number | null;
+    length?: number | null;
+    userMention?: { user?: { name?: string | null; displayName?: string | null } | null } | null;
+  }> | null;
   createTime?: string | null;
   lastUpdateTime?: string | null;
   thread?: { name?: string | null } | null;
@@ -323,6 +330,13 @@ function toChatMessage(msg: RawMessage): ChatMessage {
     name: msg.name ?? '',
     sender: { name: msg.sender?.name ?? '', displayName: msg.sender?.displayName ?? '' },
     text: msg.text ?? '',
+    mentions: msg.annotations?.filter((a) => a.type === 'USER_MENTION' && a.userMention?.user?.name)
+      .map((a) => ({
+        startIndex: a.startIndex ?? 0,
+        length: a.length ?? 0,
+        memberName: a.userMention!.user!.name!,
+        displayName: a.userMention!.user!.displayName ?? undefined,
+      })),
     createTime: msg.createTime ?? '',
     lastUpdateTime: msg.lastUpdateTime ?? undefined,
     thread: msg.thread ? { name: msg.thread.name ?? '' } : undefined,
@@ -361,6 +375,14 @@ export interface ChatFileUpload {
   buffer: Buffer;
 }
 
+/** Google checks the caller's own access; only joined humans with canonical Google IDs are selectable. */
+export async function listConversationMembers(orgId: string, userId: number, spaceId: string) {
+  spaceName(spaceId);
+  return (await listMembers(orgId, userId, spaceId))
+    .filter((m) => m.state === 'JOINED' && m.memberType === 'HUMAN' && /^users\/\d+$/.test(m.memberName))
+    .map((m) => ({ memberName: m.memberName, displayName: m.displayName || m.memberName }));
+}
+
 /** Sends text, a file, or both. The file is uploaded to Google Chat, so it lives in Google like any Chat attachment. */
 export async function sendConversationMessage(
   orgId: string,
@@ -368,8 +390,9 @@ export async function sendConversationMessage(
   spaceId: string,
   text: string,
   file?: ChatFileUpload,
+  mentions: unknown = [],
 ): Promise<ChatMessage> {
-  const trimmed = text.trim();
+  const trimmed = mentionText(text, mentions).trim();
   if (!trimmed && !file) {
     throw new Error('Message text cannot be empty');
   }
@@ -378,6 +401,14 @@ export async function sendConversationMessage(
   }
   const parent = spaceName(spaceId);
   const chat = await getAuthenticatedChatClient(orgId, userId);
+  const targets = mentionedMembers(trimmed);
+  if (targets.length > 0) {
+    // Never trust client IDs, email aliases, or a cached picker list. Validate before uploading a file.
+    const members = new Set((await listConversationMembers(orgId, userId, spaceId)).map((m) => m.memberName));
+    if (targets.some((name) => !members.has(name))) {
+      throw new Error('A mentioned person is no longer a member of this conversation. Remove the mention and try again.');
+    }
+  }
   try {
     const requestBody: { text?: string; attachment?: Array<{ attachmentDataRef: unknown }> } = {};
     if (trimmed) requestBody.text = trimmed;

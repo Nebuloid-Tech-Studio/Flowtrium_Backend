@@ -7,6 +7,7 @@ import { UserGoogleChatCredential } from '../models/user-google-chat-credential.
 import { OrganizationChatSpace } from '../models/organization-chat-space.model';
 import { OrganizationSetting } from '../models/organization.model';
 import { extractGaxiosDetails, logGoogleApiError } from './google-drive.service';
+import type { ChatMention } from './google-chat-mentions';
 
 const SCOPES = [
   'https://www.googleapis.com/auth/chat.spaces',
@@ -441,6 +442,7 @@ export interface ChatMessage {
     name: string;
   };
   attachments?: ChatAttachment[];
+  mentions?: ChatMention[];
 }
 
 export async function listMessages(
@@ -567,6 +569,7 @@ export interface ChatMembership {
   displayName: string;
   role: string;
   state: string;
+  memberType?: string;
 }
 
 export async function ensureMembership(
@@ -632,8 +635,10 @@ export async function ensureMembership(
 export async function listMembers(
   orgId: string,
   userId: number,
+  spaceId?: string,
 ): Promise<ChatMembership[]> {
-  const chatSpace = await OrganizationChatSpace.findOne({
+  if (spaceId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(spaceId)) throw new Error('Invalid conversation');
+  const chatSpace = spaceId ? { spaceId } : await OrganizationChatSpace.findOne({
     where: { organizationId: orgId },
   });
 
@@ -644,17 +649,25 @@ export async function listMembers(
   const chat = await getAuthenticatedChatClient(orgId, userId);
 
   try {
-    const response = await chat.spaces.members.list({
-      parent: `spaces/${chatSpace.spaceId}`,
-    });
-
-    return (response.data.memberships ?? []).map((m) => ({
-      name: m.name ?? '',
-      memberName: m.member?.name ?? '',
-      displayName: m.member?.displayName ?? '',
-      role: m.role ?? '',
-      state: m.state ?? '',
-    }));
+    const members: ChatMembership[] = [];
+    let pageToken: string | undefined;
+    do {
+      const response = await chat.spaces.members.list({
+        parent: `spaces/${chatSpace.spaceId}`,
+        pageSize: 1000,
+        pageToken,
+      });
+      members.push(...(response.data.memberships ?? []).map((m) => ({
+        name: m.name ?? '',
+        memberName: m.member?.name ?? '',
+        displayName: m.member?.displayName ?? '',
+        role: m.role ?? '',
+        state: m.state ?? '',
+        memberType: m.member?.type ?? '',
+      })));
+      pageToken = response.data.nextPageToken ?? undefined;
+    } while (pageToken);
+    return members;
   } catch (err) {
     const details = extractGaxiosDetails(err);
     const httpStatus = details.httpStatus as number | undefined;

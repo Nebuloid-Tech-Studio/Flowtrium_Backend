@@ -40,6 +40,11 @@ router.post(
   conversationsController.createSpace,
 );
 router.get(
+  "/conversations/:spaceId/members",
+  authenticate,
+  conversationsController.listMembers,
+);
+router.get(
   "/conversations/:spaceId/messages",
   authenticate,
   conversationsController.listMessages,
